@@ -13,7 +13,7 @@ import { errorMessage, grantIfListed, reconcileSpace } from './colibri/grant.js'
 import { findRoleKey } from './colibri/roles.js';
 
 const log = (message: string): void => {
-	console.log(`[supporter-role ${new Date().toISOString()}] ${message}`);
+	console.log(`[colibri-bot ${new Date().toISOString()}] ${message}`);
 };
 
 async function main(): Promise<void> {
@@ -97,6 +97,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-	console.error(`[supporter-role] fatal: ${errorMessage(error)}`);
+	console.error(`[colibri-bot] fatal: ${errorMessage(error)}`);
 	process.exit(1);
 });
