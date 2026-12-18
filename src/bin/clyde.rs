@@ -154,7 +154,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
         Some("set") => {
             let [_, role, list] = args else { bail!("usage: clyde settings set ROLE LIST_AT_URI") };
             let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, list).await? };
-            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list };
+            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list, dids: vec![] };
             match settings::put(&client, &session, &record).await? {
                 Write::Applied => log("stored settings for this space"),
                 Write::DryRun => log("[dry run] would store settings for this space"),

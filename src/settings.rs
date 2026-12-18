@@ -20,6 +20,9 @@ pub struct SpaceSettings {
     pub role_name: String,
     /// AT-URI of the Bluesky list whose members get the role.
     pub list: String,
+    /// Extra accounts to follow, by DID, on top of the list. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dids: Vec<String>,
 }
 
 impl SpaceSettings {
@@ -34,7 +37,16 @@ impl SpaceSettings {
         if !self.list.starts_with("at://") {
             bail!("list must be an at:// URI, got \"{}\"", self.list);
         }
+        if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
+            bail!("dids must all be DIDs, got \"{bad}\"");
+        }
         Ok(())
+    }
+
+    /// The accounts this space follows: the list's members plus the explicit DIDs, without repeats.
+    pub fn follow_set(&self, list_members: &[String]) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        list_members.iter().chain(self.dids.iter()).filter(|d| seen.insert((*d).clone())).cloned().collect()
     }
 
     /// The record body, with `$type` set.
@@ -102,6 +114,7 @@ mod tests {
             space: "did:plc:space".into(),
             role_name: "Supporter".into(),
             list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
+            dids: vec![],
         }
     }
 
@@ -142,5 +155,20 @@ mod tests {
         let mut bad = sample();
         bad.list = "nope".into();
         assert!(put(&http, &s, &bad).await.is_err());
+    }
+
+    #[test]
+    fn follow_set_joins_list_and_explicit_dids_without_repeats() {
+        let mut s = sample();
+        s.dids = vec!["did:plc:a".into(), "did:plc:b".into()];
+        let list = vec!["did:plc:b".to_string(), "did:plc:c".to_string()];
+        assert_eq!(s.follow_set(&list), vec!["did:plc:b", "did:plc:c", "did:plc:a"]);
+    }
+
+    #[test]
+    fn explicit_dids_must_be_dids() {
+        let mut s = sample();
+        s.dids = vec!["alice.example".into()];
+        assert!(s.validate().is_err());
     }
 }
