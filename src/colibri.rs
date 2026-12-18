@@ -255,6 +255,18 @@ pub async fn unban(http: &reqwest::Client, s: &Session, space: &str, subject: &s
     Ok(Write::Applied)
 }
 
+/// The space-refs of a community's text channels.
+pub async fn text_channels(http: &reqwest::Client, s: &Session, space: &str) -> Result<Vec<String>> {
+    let page = appview_get(http, s, "social.colibri.beta.community.listChannels", &[("community", space.to_string())]).await?;
+    Ok(page["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"].as_str() == Some("social.colibri.beta.channel.text"))
+        .filter_map(|c| c["space"].as_str().map(str::to_string))
+        .collect())
+}
+
 /// Joins a space with an invite code.
 pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: &str) -> Result<Write> {
     if s.dry_run {

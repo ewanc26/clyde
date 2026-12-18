@@ -5,11 +5,13 @@
 //!   clyde set-avatar   set the bot's profile picture to its avatar
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 //!   clyde mod ACTION DID [REASON] warn, kick, ban or unban a member and log a case
+//!   clyde automod      log word-list and spam hits in text channels (never acts)
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
 
 use anyhow::{anyhow, bail, Context, Result};
 use clyde::cases;
+use clyde::automod;
 use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
@@ -55,6 +57,7 @@ async fn main() -> Result<()> {
         Some("jetstream") => jetstream_listen().await,
         Some("settings") => settings_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
+        Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
         Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream or run"),
     }
@@ -138,6 +141,51 @@ async fn mod_command(args: &[String]) -> Result<()> {
         Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
     }
     Ok(())
+}
+
+/// `clyde automod`: subscribes to the space's text channels and logs automod
+/// hits. Log-only: it never deletes, mutes or kicks anything.
+async fn automod_listen() -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http()?;
+    let session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let words: Vec<String> = std::env::var("COLIBRI_BOT_AUTOMOD_WORDS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let rules = automod::Rules { words, max_messages: 5, window_ms: 10_000 };
+    let channels = colibri::text_channels(&client, &session, &cfg.space_did).await?;
+    log(&format!("automod (log-only) watching {} text channel(s), {} word(s)", channels.len(), rules.words.len()));
+
+    let token = colibri::events_token(&client, &session).await?;
+    let socket = events::connect(&token).await?;
+    let (mut writer, mut reader) = socket.split();
+    events::subscribe(&mut writer, &cfg.space_did).await?;
+    events::subscribe_channels(&mut writer, &channels).await?;
+    let mut history = automod::History::default();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+    loop {
+        tokio::select! {
+            _ = heartbeat.tick() => events::heartbeat(&mut writer).await?,
+            frame = events::next_frame(&mut reader) => match frame {
+                None => bail!("events socket closed"),
+                Some(Err(e)) => return Err(e),
+                Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) => {
+                    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+                    for hit in automod::check(&rules, &mut history, &did, &text, now_ms) {
+                        log(&format!("[automod log-only] {hit:?} by {did} in {channel}: {uri}"));
+                    }
+                }
+                Some(Ok(_)) => {}
+            },
+            _ = tokio::signal::ctrl_c() => {
+                log("stopped");
+                return Ok(());
+            }
+        }
+    }
 }
 
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.

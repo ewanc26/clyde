@@ -27,6 +27,8 @@ pub type Reader = SplitStream<Socket>;
 pub enum Frame {
     Subscribed,
     MemberJoin { community: String, did: String, roles: Vec<String> },
+    /// A message was created in a subscribed channel.
+    MessageCreate { channel: String, did: String, text: String, uri: String, created_at: String },
     Error(String),
     Other,
 }
@@ -52,6 +54,22 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                 Frame::MemberJoin { community, did, roles }
             }
         }
+        "social.colibri.beta.sync.defs#messageEvent" if v["event"].as_str() == Some("create") => {
+            let msg = &v["message"];
+            let did = msg["author"]["did"].as_str().unwrap_or_default().to_string();
+            let channel = v["channel"].as_str().unwrap_or_default().to_string();
+            if did.is_empty() || channel.is_empty() {
+                Frame::Other
+            } else {
+                Frame::MessageCreate {
+                    channel,
+                    did,
+                    text: msg["text"].as_str().unwrap_or_default().to_string(),
+                    uri: msg["uri"].as_str().unwrap_or_default().to_string(),
+                    created_at: msg["createdAt"].as_str().unwrap_or_default().to_string(),
+                }
+            }
+        }
         k if k.ends_with("#error") => Frame::Error(v["error"].as_str().unwrap_or("unknown").to_string()),
         _ => Frame::Other,
     })
@@ -68,6 +86,13 @@ pub async fn connect(token: &str) -> Result<Socket> {
 
 pub async fn subscribe(writer: &mut Writer, space: &str) -> Result<()> {
     let frame = json!({ "$type": "social.colibri.beta.sync.defs#subscribe", "communities": [space] });
+    writer.send(Message::Text(frame.to_string().into())).await?;
+    Ok(())
+}
+
+/// Subscribes to the messages of the given channels (space-refs).
+pub async fn subscribe_channels(writer: &mut Writer, channels: &[String]) -> Result<()> {
+    let frame = json!({ "$type": "social.colibri.beta.sync.defs#subscribe", "channels": channels });
     writer.send(Message::Text(frame.to_string().into())).await?;
     Ok(())
 }
@@ -122,5 +147,24 @@ mod tests {
         assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#error","error":"Forbidden"}"#), Some(Frame::Error("Forbidden".into())));
         assert_eq!(parse_frame("not json"), None);
         assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#heartbeat"}"#), Some(Frame::Other));
+    }
+
+    #[test]
+    fn parses_a_message_create_and_ignores_edits_and_deletes() {
+        let create = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"did:plc:ch",
+            "message":{"uri":"at://did:plc:a/social.colibri.beta.message/3k","rkey":"3k","channel":"did:plc:ch",
+            "author":{"did":"did:plc:a"},"text":"hello","createdAt":"2026-12-18T20:00:00Z"}}"#;
+        assert_eq!(
+            parse_frame(create),
+            Some(Frame::MessageCreate {
+                channel: "did:plc:ch".into(),
+                did: "did:plc:a".into(),
+                text: "hello".into(),
+                uri: "at://did:plc:a/social.colibri.beta.message/3k".into(),
+                created_at: "2026-12-18T20:00:00Z".into(),
+            })
+        );
+        let delete = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"delete","channel":"did:plc:ch"}"#;
+        assert_eq!(parse_frame(delete), Some(Frame::Other));
     }
 }
