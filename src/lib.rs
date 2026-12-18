@@ -2,6 +2,7 @@
 //! of a Bluesky list, and generates the bot's own avatar.
 
 pub mod avatar;
+pub mod cases;
 pub mod bluesky;
 pub mod colibri;
 pub mod config;
@@ -12,5 +13,6 @@ pub mod noise;
 pub mod png;
 pub mod profile;
 pub mod settings;
+pub mod time;
 
 pub const PLC_URL: &str = "https://plc.directory";

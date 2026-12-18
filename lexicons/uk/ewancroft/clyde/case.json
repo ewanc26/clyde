@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "uk.ewancroft.clyde.case",
+  "description": "A moderation case written by clyde: one per warn, kick, ban or unban it performed. Stored in the bot account's repo.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "action", "subject", "moderator", "createdAt"],
+        "properties": {
+          "space": { "type": "string", "format": "did" },
+          "action": { "type": "string", "knownValues": ["warn", "kick", "ban", "unban"] },
+          "subject": { "type": "string", "format": "did" },
+          "moderator": { "type": "string", "format": "did", "description": "The moderator on whose behalf clyde acted." },
+          "reason": { "type": "string", "maxLength": 512 },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

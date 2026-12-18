@@ -4,10 +4,12 @@
 //!   clyde avatar FILE  write the bot's avatar to FILE (changes nothing)
 //!   clyde set-avatar   set the bot's profile picture to its avatar
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
+//!   clyde mod ACTION DID [REASON] warn, kick, ban or unban a member and log a case
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
 
 use anyhow::{anyhow, bail, Context, Result};
+use clyde::cases;
 use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
@@ -20,27 +22,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 fn log(message: &str) {
-    println!("[clyde {}] {message}", timestamp());
-}
-
-/// ISO-8601 UTC timestamp, computed from the Unix time without a date crate.
-fn timestamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    println!("[clyde {}] {message}", clyde::time::now_iso());
 }
 
 fn http() -> Result<reqwest::Client> {
@@ -72,6 +54,7 @@ async fn main() -> Result<()> {
         }
         Some("jetstream") => jetstream_listen().await,
         Some("settings") => settings_command(&args[1..]).await,
+        Some("mod") => mod_command(&args[1..]).await,
         None | Some("run") => run().await,
         Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream or run"),
     }
@@ -102,6 +85,59 @@ async fn jetstream_listen() -> Result<()> {
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(300));
     }
+}
+
+/// `clyde mod warn|kick|ban|unban DID [REASON...] [--hide-messages]`.
+/// Performs the action (kick, ban, unban; warn is case-only), then writes a case
+/// record to the bot's repo. Both steps honour COLIBRI_BOT_DRY_RUN.
+async fn mod_command(args: &[String]) -> Result<()> {
+    let hide_messages = args.iter().any(|a| a == "--hide-messages");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--hide-messages").collect();
+    let (action, subject) = match (rest.first().map(|s| s.as_str()), rest.get(1)) {
+        (Some("warn"), Some(d)) => (cases::CaseAction::Warn, d.to_string()),
+        (Some("kick"), Some(d)) => (cases::CaseAction::Kick, d.to_string()),
+        (Some("ban"), Some(d)) => (cases::CaseAction::Ban, d.to_string()),
+        (Some("unban"), Some(d)) => (cases::CaseAction::Unban, d.to_string()),
+        _ => bail!("usage: clyde mod warn|kick|ban|unban DID [REASON...] [--hide-messages]"),
+    };
+    if !subject.starts_with("did:") {
+        bail!("the member must be given as a DID");
+    }
+    let reason = Some(rest[2..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
+
+    let cfg: Config = config::from_env()?;
+    let client = http()?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    session.dry_run = cfg.dry_run;
+    let space = cfg.space_did.clone();
+    let reason_ref = reason.as_deref();
+
+    let performed = match action {
+        cases::CaseAction::Warn => Write::Applied,
+        cases::CaseAction::Kick => colibri::kick(&client, &session, &space, &subject, reason_ref).await?,
+        cases::CaseAction::Ban => colibri::ban(&client, &session, &space, &subject, reason_ref, hide_messages).await?,
+        cases::CaseAction::Unban => colibri::unban(&client, &session, &space, &subject, reason_ref).await?,
+    };
+    let verb = format!("{action:?}").to_lowercase();
+    match (action, performed) {
+        (cases::CaseAction::Warn, _) => log(&format!("warning recorded for {subject} (no Colibri action)")),
+        (_, Write::Applied) => log(&format!("{verb} applied to {subject}")),
+        (_, Write::DryRun) => log(&format!("[dry run] would {verb} {subject}")),
+    }
+
+    let case = cases::Case {
+        space,
+        action,
+        subject: subject.clone(),
+        moderator: session.did.clone(),
+        reason,
+        created_at: clyde::time::now_iso(),
+    };
+    match cases::record(&client, &session, &case, &cases::rkey_now()).await? {
+        Write::Applied => log(&format!("case logged for {verb} on {subject}")),
+        Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
+    }
+    Ok(())
 }
 
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.

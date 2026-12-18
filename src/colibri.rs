@@ -212,6 +212,45 @@ pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, 
     Ok(Write::Applied)
 }
 
+/// Removes a member from a space. The member may rejoin unless approval is required.
+pub async fn kick(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let mut body = json!({ "community": space, "subject": subject });
+    if let Some(r) = reason {
+        body["reason"] = json!(r);
+    }
+    appview_post(http, s, "social.colibri.beta.community.kick", &body).await?;
+    Ok(Write::Applied)
+}
+
+/// Bans a member from a space, optionally hiding their messages there.
+pub async fn ban(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>, hide_messages: bool) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let mut body = json!({ "community": space, "subject": subject, "hideMessages": hide_messages });
+    if let Some(r) = reason {
+        body["reason"] = json!(r);
+    }
+    appview_post(http, s, "social.colibri.beta.community.ban", &body).await?;
+    Ok(Write::Applied)
+}
+
+/// Lifts a ban.
+pub async fn unban(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let mut body = json!({ "community": space, "subject": subject });
+    if let Some(r) = reason {
+        body["reason"] = json!(r);
+    }
+    appview_post(http, s, "social.colibri.beta.community.unban", &body).await?;
+    Ok(Write::Applied)
+}
+
 /// Joins a space with an invite code.
 pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: &str) -> Result<Write> {
     if s.dry_run {
