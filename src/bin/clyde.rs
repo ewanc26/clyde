@@ -185,8 +185,16 @@ async fn run() -> Result<()> {
         }
     }
 
-    let role_key = grant::find_role_key(&colibri::list_roles(&client, &session, &space).await?, &cfg.role_name)?;
-    let list_uri = bluesky::resolve_list_uri(&client, &cfg.list).await?;
+    // A stored per-space settings record overrides the environment's role and list.
+    let (role_name, list) = match settings::get(&client, &session, &space).await? {
+        Some(stored) => {
+            log(&format!("using stored settings for this space (role \"{}\")", stored.role_name));
+            (stored.role_name, stored.list)
+        }
+        None => (cfg.role_name.clone(), cfg.list.clone()),
+    };
+    let role_key = grant::find_role_key(&colibri::list_roles(&client, &session, &space).await?, &role_name)?;
+    let list_uri = bluesky::resolve_list_uri(&client, &list).await?;
     let bot = Bot { client, session, space, role_key, list_uri };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
