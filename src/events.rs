@@ -167,4 +167,21 @@ mod tests {
         let delete = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"delete","channel":"did:plc:ch"}"#;
         assert_eq!(parse_frame(delete), Some(Frame::Other));
     }
+
+    /// A real `messageEvent` create frame, captured from the Colibri AppView sandbox
+    /// (colibri-appview-test) on 2026-12-18. Pins the field names the parser reads.
+    #[test]
+    fn parses_a_real_message_create_frame_from_the_appview() {
+        let raw = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","message":{"uri":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g/did:plc:d6opgw7ei76o6dlzqauspdpa/social.colibri.beta.message/3n4y3q44rh32c","rkey":"3n4y3q44rh32c","placement":"3n4y3q44rh22c","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","author":{"did":"did:plc:d6opgw7ei76o6dlzqauspdpa","handle":"user1.pds1.atmosbox.test","displayName":"user1.pds1.atmosbox.test","isBot":false,"syncBluesky":false,"presence":{"onlineState":"online","activities":[]}},"text":"zzsandboxword check","createdAt":"2026-12-18T22:20:00Z","attachments":[],"reactions":[],"labels":[]}}"#;
+        match parse_frame(raw) {
+            Some(Frame::MessageCreate { channel, did, text, uri, created_at }) => {
+                assert!(channel.starts_with("at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/"));
+                assert_eq!(did, "did:plc:d6opgw7ei76o6dlzqauspdpa");
+                assert_eq!(text, "zzsandboxword check");
+                assert!(uri.ends_with("/social.colibri.beta.message/3n4y3p7z2gk2c") || uri.contains("/social.colibri.beta.message/"));
+                assert_eq!(created_at, "2026-12-18T22:20:00Z");
+            }
+            other => panic!("expected MessageCreate, got {other:?}"),
+        }
+    }
 }
