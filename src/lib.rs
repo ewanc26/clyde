@@ -15,5 +15,6 @@ pub mod png;
 pub mod profile;
 pub mod settings;
 pub mod time;
+pub mod tls;
 
 pub const PLC_URL: &str = "https://plc.directory";

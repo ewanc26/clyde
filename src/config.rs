@@ -20,7 +20,14 @@ pub struct Config {
     pub reconcile_minutes: u64,
     /// Optional sandbox overrides.
     pub pds_url: Option<String>,
-    pub appview: Option<String>,
+    /// DID of the Colibri AppView, with its service fragment. Default is production.
+    pub appview_did: String,
+    /// PLC directory used to resolve DIDs. Default is plc.directory.
+    pub plc_url: String,
+    /// Host of the events socket. Default is production.
+    pub events_host: String,
+    /// Extra CA certificate (PEM) to trust, for sandboxes with a private CA.
+    pub ca_file: Option<String>,
     /// When true, every write is logged as "would ..." and not sent.
     pub dry_run: bool,
 }
@@ -55,7 +62,10 @@ pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
         invite: optional(&get, "COLIBRI_BOT_INVITE"),
         reconcile_minutes,
         pds_url: optional(&get, "COLIBRI_BOT_PDS_URL"),
-        appview: optional(&get, "COLIBRI_BOT_APPVIEW"),
+        appview_did: optional(&get, "COLIBRI_BOT_APPVIEW").unwrap_or_else(|| crate::colibri::DEFAULT_APPVIEW_DID.into()),
+        plc_url: optional(&get, "COLIBRI_BOT_PLC_URL").unwrap_or_else(|| crate::PLC_URL.into()),
+        events_host: optional(&get, "COLIBRI_BOT_EVENTS_HOST").unwrap_or_else(|| crate::events::EVENTS_HOST.into()),
+        ca_file: optional(&get, "COLIBRI_BOT_CA_FILE"),
         dry_run: parse_dry_run(optional(&get, "COLIBRI_BOT_DRY_RUN"))?,
     })
 }
@@ -93,5 +103,40 @@ mod tests {
         assert!(parse_dry_run(Some("TRUE".into())).unwrap());
         assert!(parse_dry_run(Some("1".into())).unwrap());
         assert!(parse_dry_run(Some("ture".into())).is_err());
+    }
+
+    fn base(k: &str) -> Option<String> {
+        match k {
+            "COLIBRI_BOT_SPACE_DID" => Some("did:plc:space".to_string()),
+            "COLIBRI_BOT_HANDLE" => Some("bot.test".to_string()),
+            "COLIBRI_BOT_PASSWORD" => Some("pw".to_string()),
+            "COLIBRI_BOT_LIST" => Some("at://did:plc:x/app.bsky.graph.list/1".to_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn endpoints_default_to_production() {
+        let cfg = parse_config(base).unwrap();
+        assert_eq!(cfg.plc_url, "https://plc.directory");
+        assert_eq!(cfg.events_host, "api.colibri.social");
+        assert_eq!(cfg.appview_did, crate::colibri::DEFAULT_APPVIEW_DID);
+        assert_eq!(cfg.ca_file, None);
+    }
+
+    #[test]
+    fn sandbox_overrides_take_effect() {
+        let sandbox = |k: &str| match k {
+            "COLIBRI_BOT_PLC_URL" => Some("https://plc.atmosbox.test".to_string()),
+            "COLIBRI_BOT_EVENTS_HOST" => Some("appview.atmosbox.test".to_string()),
+            "COLIBRI_BOT_APPVIEW" => Some("did:web:appview.atmosbox.test#colibri_appview".to_string()),
+            "COLIBRI_BOT_CA_FILE" => Some("/ca/root.crt".to_string()),
+            other => base(other),
+        };
+        let cfg = parse_config(sandbox).unwrap();
+        assert_eq!(cfg.plc_url, "https://plc.atmosbox.test");
+        assert_eq!(cfg.events_host, "appview.atmosbox.test");
+        assert_eq!(cfg.appview_did, "did:web:appview.atmosbox.test#colibri_appview");
+        assert_eq!(cfg.ca_file.as_deref(), Some("/ca/root.crt"));
     }
 }

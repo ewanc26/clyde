@@ -27,8 +27,8 @@ fn log(message: &str) {
     println!("[clyde {}] {message}", clyde::time::now_iso());
 }
 
-fn http() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().user_agent("clyde").build()?)
+fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
+    Ok(clyde::tls::http_builder(reqwest::Client::builder().user_agent("clyde"), ca_file)?.build()?)
 }
 
 #[tokio::main]
@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
         Some("avatar") => {
             let out = args.get(1).map(String::as_str).unwrap_or("avatar.png");
             let identifier = std::env::var("COLIBRI_BOT_HANDLE").context("Set COLIBRI_BOT_HANDLE to the bot account")?;
-            let (account, png) = profile::avatar_png(&http()?, &identifier).await?;
+            let (account, png) = profile::avatar_png(&http(None)?, &identifier).await?;
             std::fs::write(out, png)?;
             log(&format!("wrote avatar for {} to {out} (not uploaded)", account.handle));
             Ok(())
@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
             let identifier = std::env::var("COLIBRI_BOT_HANDLE").context("Set COLIBRI_BOT_HANDLE")?;
             let password = std::env::var("COLIBRI_BOT_PASSWORD").context("Set COLIBRI_BOT_PASSWORD")?;
             let dry_run = config::parse_dry_run(std::env::var("COLIBRI_BOT_DRY_RUN").ok())?;
-            let (account, cid) = profile::set_avatar(&http()?, &identifier, &password, dry_run).await?;
+            let (account, cid) = profile::set_avatar(&http(None)?, &identifier, &password, dry_run).await?;
             match cid {
                 Some(cid) => log(&format!("set avatar for {} (blob {cid})", account.handle)),
                 None => log(&format!("[dry run] would set avatar for {}; nothing uploaded", account.handle)),
@@ -248,8 +248,9 @@ impl Bot {
 
 async fn run() -> Result<()> {
     let cfg: Config = config::from_env()?;
-    let client = http()?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url).await?;
+    session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     if cfg.dry_run {
         log("DRY RUN: writes are logged as \"would ...\" and not sent");
@@ -297,7 +298,7 @@ async fn run() -> Result<()> {
 /// socket drops (an error) or Ctrl-C is pressed (`Ok`).
 async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
     let token = colibri::events_token(&bot.client, &bot.session).await?;
-    let socket = events::connect(&token).await?;
+    let socket = events::connect(&cfg.events_host, &token, cfg.ca_file.as_deref()).await?;
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &bot.space).await?;
     log("subscribed to member events");

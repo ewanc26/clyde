@@ -10,7 +10,6 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
-    connect_async,
     tungstenite::{client::IntoClientRequest, Message},
     MaybeTlsStream, WebSocketStream,
 };
@@ -75,12 +74,16 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
     })
 }
 
-/// Opens the socket, authenticated with a service-auth token for the events method.
-pub async fn connect(token: &str) -> Result<Socket> {
-    let url = format!("wss://{EVENTS_HOST}/xrpc/{EVENTS_NSID}");
+/// Opens the socket on `host`, authenticated with a service-auth token for the events method.
+/// `ca_file` adds an extra trusted CA (sandboxes only).
+pub async fn connect(host: &str, token: &str, ca_file: Option<&str>) -> Result<Socket> {
+    let url = format!("wss://{host}/xrpc/{EVENTS_NSID}");
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
-    let (socket, _) = connect_async(request).await.map_err(|e| anyhow!("events socket connect failed: {e}"))?;
+    let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
+    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+        .await
+        .map_err(|e| anyhow!("events socket connect failed: {e}"))?;
     Ok(socket)
 }
 
