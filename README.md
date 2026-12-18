@@ -15,19 +15,21 @@ A small bot that keeps a role on a [Colibri Social](https://colibri.social) spac
 
 ## Setup
 
+Rust 1.80 or later.
+
 ```sh
-pnpm install
 cp .env.example .env   # then fill it in; keep .env out of git
 ```
 
-Settings are read from environment variables. See `.env.example` for each one. Nothing is written to disk except the Colibri session file (`.colibri-bot.json` by default, git-ignored).
+Settings are read from environment variables. See `.env.example` for each one. The bot signs in fresh on each start and writes no session file.
 
 ## Running
 
 ```sh
-pnpm build
 set -a; . ./.env; set +a
-pnpm start
+cargo run --release           # run the role bot until stopped
+cargo run --release -- avatar avatar.png   # write its avatar (changes nothing)
+cargo run --release -- set-avatar         # set the profile picture
 ```
 
 The bot logs what it grants. It runs until stopped, and it closes the connection cleanly on `SIGINT` or `SIGTERM`.
@@ -43,7 +45,7 @@ The bot logs what it grants. It runs until stopped, and it closes the connection
 The bot can render a deterministic avatar from its own account details: the DID and the lower-cased handle. The same account always gets the same image, and the image changes only if the handle changes.
 
 ```sh
-COLIBRI_BOT_HANDLE=did:plc:... pnpm build && node dist/bin.js avatar avatar.png
+COLIBRI_BOT_HANDLE=did:plc:... cargo run --release -- avatar avatar.png
 ```
 
 This writes a PNG and changes nothing on the account. Setting it as the profile picture is a separate step, not yet included.
@@ -51,10 +53,10 @@ This writes a PNG and changes nothing on the account. Setting it as the profile 
 ## Testing
 
 ```sh
-pnpm test
+cargo test
 ```
 
-The tests cover config parsing, list URL handling, pagination, role lookup, the grant decision, and a multi-page reconcile with fake members. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, the grant decision, invite parsing, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 
