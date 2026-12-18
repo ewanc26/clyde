@@ -26,8 +26,6 @@ pub async fn avatar_png(http: &reqwest::Client, identifier: &str) -> Result<(Ava
     Ok((account, png))
 }
 
-/// Renders the avatar and sets it as the profile picture, keeping the rest of
-/// the profile record.
 /// Renders the avatar and sets it on the profile. With `dry_run`, signs in and
 /// renders, then returns `None` without uploading or writing anything.
 pub async fn set_avatar(
