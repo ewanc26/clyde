@@ -12,6 +12,7 @@ import { parseConfig } from './config.js';
 import { errorMessage, grantIfListed, reconcileSpace } from './colibri/grant.js';
 import { findRoleKey } from './colibri/roles.js';
 import { writeAvatarPng } from './avatar/command.js';
+import { setAvatarFromEnv } from './avatar/upload.js';
 
 const log = (message: string): void => {
 	console.log(`[colibri-bot ${new Date().toISOString()}] ${message}`);
@@ -24,6 +25,11 @@ async function main(): Promise<void> {
 		if (!identifier) throw new Error('Set COLIBRI_BOT_HANDLE to the bot account (handle or DID)');
 		const account = await writeAvatarPng(identifier, out);
 		log(`wrote avatar for ${account.handle} to ${out} (not uploaded)`);
+		return;
+	}
+
+	if (process.argv[2] === 'set-avatar') {
+		await setAvatarFromEnv(process.env);
 		return;
 	}
 
