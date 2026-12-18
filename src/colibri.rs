@@ -225,12 +225,16 @@ pub async fn kick(http: &reqwest::Client, s: &Session, space: &str, subject: &st
     Ok(Write::Applied)
 }
 
-/// Bans a member from a space, optionally hiding their messages there.
+/// Bans a member from a space. `hide_messages` hides all of their messages there
+/// (the lexicon takes a window string: "all" here). Left out when false.
 pub async fn ban(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>, hide_messages: bool) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
-    let mut body = json!({ "community": space, "subject": subject, "hideMessages": hide_messages });
+    let mut body = json!({ "community": space, "subject": subject });
+    if hide_messages {
+        body["hideMessages"] = json!("all");
+    }
     if let Some(r) = reason {
         body["reason"] = json!(r);
     }
