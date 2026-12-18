@@ -93,7 +93,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "colibri-bot"
+name = "clyde"
 version = "0.1.0"
 dependencies = [
  "anyhow",

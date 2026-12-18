@@ -1,4 +1,4 @@
-# colibri-bot
+# clyde
 
 A small bot that keeps a role on a [Colibri Social](https://colibri.social) space in step with the members of a Bluesky list. Point it at any public list and any role in a space you can manage.
 

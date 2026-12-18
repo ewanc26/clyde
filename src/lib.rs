@@ -1,4 +1,4 @@
-//! colibri-bot: keeps a role on a Colibri Social space in step with the members
+//! clyde: keeps a role on a Colibri Social space in step with the members
 //! of a Bluesky list, and generates the bot's own avatar.
 
 pub mod avatar;
