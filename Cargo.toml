@@ -1,0 +1,23 @@
+[package]
+name = "colibri-bot"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Keep a role on a Colibri Social space in step with the members of a Bluesky list"
+publish = false
+
+[dependencies]
+anyhow = "1"
+crc32fast = "1"
+flate2 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal"] }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "colibri-bot"
+path = "src/bin/colibri-bot.rs"
