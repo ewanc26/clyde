@@ -14,6 +14,9 @@ importers:
       '@colibri-social/sdk':
         specifier: 0.1.3
         version: 0.1.3
+      '@ewanc26/noise':
+        specifier: 0.1.5
+        version: 0.1.5
     devDependencies:
       '@types/node':
         specifier: ^25.5.0
@@ -152,6 +155,9 @@ packages:
   '@colibri-social/sdk@0.1.3':
     resolution: {integrity: sha512-veVQHPqoQEJ9upuRJdHb8zE+ncnjzpwlBfi9KUTq0trl1fZQ9biYdu6LF3V426rA4Hqe5GaBewd2RU7lAcbf8A==}
     engines: {node: '>=22'}
+
+  '@ewanc26/noise@0.1.5':
+    resolution: {integrity: sha512-5ONwwqtFnID1RjXP9N350VK+AzrfjKczl3Tb9j7rG67Vnsa7GjQ7oJrjmuBw9q9M9DRU6q4QWFiZlW/H1Qh11Q==}
 
   '@noble/curves@1.9.7':
     resolution: {integrity: sha512-gbKGcRUYIjA3/zCCNaWDciTMFI0dCkvou3TL8Zmy5Nc7sJ47a0jtOeZoTaMxkuqRo9cRhjOdZJXegxYE5FN/xw==}
@@ -739,6 +745,8 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
+
+  '@ewanc26/noise@0.1.5': {}
 
   '@noble/curves@1.9.7':
     dependencies:

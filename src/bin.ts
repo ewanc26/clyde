@@ -11,12 +11,22 @@ import { fetchListMemberDids, resolveListUri } from './bluesky/list.js';
 import { parseConfig } from './config.js';
 import { errorMessage, grantIfListed, reconcileSpace } from './colibri/grant.js';
 import { findRoleKey } from './colibri/roles.js';
+import { writeAvatarPng } from './avatar/command.js';
 
 const log = (message: string): void => {
 	console.log(`[colibri-bot ${new Date().toISOString()}] ${message}`);
 };
 
 async function main(): Promise<void> {
+	if (process.argv[2] === 'avatar') {
+		const out = process.argv[3] ?? 'avatar.png';
+		const identifier = process.env.COLIBRI_BOT_HANDLE?.trim();
+		if (!identifier) throw new Error('Set COLIBRI_BOT_HANDLE to the bot account (handle or DID)');
+		const account = await writeAvatarPng(identifier, out);
+		log(`wrote avatar for ${account.handle} to ${out} (not uploaded)`);
+		return;
+	}
+
 	const config = parseConfig(process.env);
 
 	const client = await ColibriClient.login({

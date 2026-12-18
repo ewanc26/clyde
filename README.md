@@ -38,6 +38,16 @@ The bot logs what it grants. It runs until stopped, and it closes the connection
 - If a member already holds the role, nothing is written.
 - A failure on one member is logged, and the run carries on.
 
+## Avatar
+
+The bot can render a deterministic avatar from its own account details: the DID and the lower-cased handle. The same account always gets the same image, and the image changes only if the handle changes.
+
+```sh
+COLIBRI_BOT_HANDLE=did:plc:... pnpm build && node dist/bin.js avatar avatar.png
+```
+
+This writes a PNG and changes nothing on the account. Setting it as the profile picture is a separate step, not yet included.
+
 ## Testing
 
 ```sh
