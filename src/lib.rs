@@ -11,5 +11,6 @@ pub mod jetstream;
 pub mod noise;
 pub mod png;
 pub mod profile;
+pub mod settings;
 
 pub const PLC_URL: &str = "https://plc.directory";

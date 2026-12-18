@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "uk.ewancroft.clyde.spaceSettings",
+  "description": "clyde's settings for one Colibri space. Stored in the bot account's repo, with the space DID as the record key.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "roleName", "list"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the Colibri space these settings apply to. Matches the record key."
+          },
+          "roleName": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Role granted to members of the list, matched exactly by name."
+          },
+          "list": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "AT-URI of the Bluesky list whose members get the role."
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,13 +4,16 @@
 //!   clyde avatar FILE  write the bot's avatar to FILE (changes nothing)
 //!   clyde set-avatar   set the bot's profile picture to its avatar
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
+//!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
+//!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
 
 use anyhow::{anyhow, bail, Context, Result};
-use clyde::colibri::Session;
+use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::jetstream;
+use clyde::settings;
 use clyde::{bluesky, colibri, config, profile, PLC_URL};
 use futures_util::StreamExt;
 use std::collections::HashSet;
@@ -68,6 +71,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some("jetstream") => jetstream_listen().await,
+        Some("settings") => settings_command(&args[1..]).await,
         None | Some("run") => run().await,
         Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream or run"),
     }
@@ -98,6 +102,31 @@ async fn jetstream_listen() -> Result<()> {
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(300));
     }
+}
+
+/// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.
+async fn settings_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http()?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    session.dry_run = cfg.dry_run;
+    match args.first().map(String::as_str) {
+        Some("show") => match settings::get(&client, &session, &cfg.space_did).await? {
+            Some(s) => println!("{}", serde_json::to_string_pretty(&s.to_record())?),
+            None => log("no settings stored for this space"),
+        },
+        Some("set") => {
+            let [_, role, list] = args else { bail!("usage: clyde settings set ROLE LIST_AT_URI") };
+            let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, list).await? };
+            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list };
+            match settings::put(&client, &session, &record).await? {
+                Write::Applied => log("stored settings for this space"),
+                Write::DryRun => log("[dry run] would store settings for this space"),
+            }
+        }
+        _ => bail!("usage: clyde settings show | clyde settings set ROLE LIST"),
+    }
+    Ok(())
 }
 
 /// Everything the bot needs to grant roles, resolved once at start-up.

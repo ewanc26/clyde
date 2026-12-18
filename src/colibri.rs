@@ -130,6 +130,17 @@ pub async fn appview_post(http: &reqwest::Client, s: &Session, nsid: &str, body:
     check(reply, nsid).await
 }
 
+/// A procedure on the PDS itself (no proxy header), such as a repo write.
+pub async fn pds_post(http: &reqwest::Client, s: &Session, nsid: &str, body: &Value) -> Result<Value> {
+    let reply = http
+        .post(format!("{}/xrpc/{nsid}", s.pds))
+        .bearer_auth(&s.jwt)
+        .json(body)
+        .send()
+        .await?;
+    check(reply, nsid).await
+}
+
 async fn check(reply: reqwest::Response, nsid: &str) -> Result<Value> {
     let status = reply.status();
     let text = reply.text().await?;
