@@ -62,4 +62,4 @@ Live joins and role writes need a Colibri AppView. Test them against a sandbox y
 
 ## Licence
 
-AGPL-3.0-only. See [LICENCE](LICENCE).
+MIT. See [LICENSE](LICENSE).

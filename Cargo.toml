@@ -2,9 +2,10 @@
 name = "clyde"
 version = "0.1.0"
 edition = "2021"
-license = "AGPL-3.0-only"
+license = "MIT"
 description = "Keep a role on a Colibri Social space in step with the members of a Bluesky list"
 publish = false
+authors = ["Ewan Croft"]
 
 [dependencies]
 anyhow = "1"
