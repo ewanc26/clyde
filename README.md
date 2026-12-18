@@ -1,6 +1,6 @@
 # clyde
 
-A small bot that keeps a role on a [Colibri Social](https://colibri.social) space in step with the members of a Bluesky list. Point it at any public list and any role in a space you can manage.
+A general-purpose bot for Colibri Social: auto-roles, moderation and Atmosphere announcements. Today it keeps a role on a space in step with the members of a Bluesky list; the rest of the plan is in the issues.
 
 - When someone joins the space and is on the list, the bot grants the role straight away.
 - Every `COLIBRI_BOT_RECONCILE_MINUTES` (default 15) it walks the whole space and grants the role to any listed member who lacks it. Colibri does not replay membership events, so this catches joins that happened while the bot was offline.
