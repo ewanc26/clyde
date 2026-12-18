@@ -30,6 +30,8 @@ pub struct Config {
     pub ca_file: Option<String>,
     /// When true, every write is logged as "would ..." and not sent.
     pub dry_run: bool,
+    /// Bluesky AppView used for list members and handles. Default is production.
+    pub bsky_api: String,
 }
 
 fn optional(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
@@ -67,6 +69,7 @@ pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
         events_host: optional(&get, "COLIBRI_BOT_EVENTS_HOST").unwrap_or_else(|| crate::events::EVENTS_HOST.into()),
         ca_file: optional(&get, "COLIBRI_BOT_CA_FILE"),
         dry_run: parse_dry_run(optional(&get, "COLIBRI_BOT_DRY_RUN"))?,
+        bsky_api: optional(&get, "COLIBRI_BOT_BSKY_API").unwrap_or_else(|| crate::bluesky::PUBLIC_APPVIEW.into()),
     })
 }
 
@@ -122,6 +125,7 @@ mod tests {
         assert_eq!(cfg.events_host, "api.colibri.social");
         assert_eq!(cfg.appview_did, crate::colibri::DEFAULT_APPVIEW_DID);
         assert_eq!(cfg.ca_file, None);
+        assert_eq!(cfg.bsky_api, "https://public.api.bsky.app");
     }
 
     #[test]

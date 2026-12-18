@@ -76,11 +76,11 @@ pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result
 }
 
 /// Signs in with the account's password and returns the session.
-pub async fn login(http: &reqwest::Client, identifier: &str, password: &str, plc_url: &str) -> Result<Session> {
+pub async fn login(http: &reqwest::Client, identifier: &str, password: &str, plc_url: &str, bsky_api: &str) -> Result<Session> {
     let did = if identifier.starts_with("did:") {
         identifier.to_string()
     } else {
-        crate::bluesky::resolve_handle(http, identifier).await?
+        crate::bluesky::resolve_handle(http, bsky_api, identifier).await?
     };
     let pds = pds_for(http, &did, plc_url).await?;
     let reply: SessionReply = http

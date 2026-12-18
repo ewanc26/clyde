@@ -18,7 +18,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::jetstream;
 use clyde::settings;
-use clyde::{bluesky, colibri, config, profile, PLC_URL};
+use clyde::{bluesky, colibri, config, profile};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -109,8 +109,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
     let reason = Some(rest[2..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
 
     let cfg: Config = config::from_env()?;
-    let client = http()?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
     session.dry_run = cfg.dry_run;
     let space = cfg.space_did.clone();
     let reason_ref = reason.as_deref();
@@ -147,8 +147,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
 /// hits. Log-only: it never deletes, mutes or kicks anything.
 async fn automod_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
-    let client = http()?;
-    let session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
     let words: Vec<String> = std::env::var("COLIBRI_BOT_AUTOMOD_WORDS")
         .unwrap_or_default()
         .split(',')
@@ -160,7 +160,7 @@ async fn automod_listen() -> Result<()> {
     log(&format!("automod (log-only) watching {} text channel(s), {} word(s)", channels.len(), rules.words.len()));
 
     let token = colibri::events_token(&client, &session).await?;
-    let socket = events::connect(&token).await?;
+    let socket = events::connect(&cfg.events_host, &token, cfg.ca_file.as_deref()).await?;
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &cfg.space_did).await?;
     events::subscribe_channels(&mut writer, &channels).await?;
@@ -191,8 +191,8 @@ async fn automod_listen() -> Result<()> {
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
-    let client = http()?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
     session.dry_run = cfg.dry_run;
     match args.first().map(String::as_str) {
         Some("show") => match settings::get(&client, &session, &cfg.space_did).await? {
@@ -201,7 +201,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
         },
         Some("set") => {
             let [_, role, list] = args else { bail!("usage: clyde settings set ROLE LIST_AT_URI") };
-            let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, list).await? };
+            let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, &cfg.bsky_api, list).await? };
             let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list, dids: vec![] };
             match settings::put(&client, &session, &record).await? {
                 Write::Applied => log("stored settings for this space"),
@@ -220,19 +220,20 @@ struct Bot {
     space: String,
     role_key: String,
     list_uri: String,
+    bsky_api: String,
 }
 
 impl Bot {
     /// Reads the list afresh and grants the role to every listed member who lacks it.
     async fn reconcile(&self) -> Result<Outcome> {
-        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.list_uri).await?.into_iter().collect();
+        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
         log(&format!("listed {} member(s)", listed.len()));
         grant::reconcile(&self.client, &self.session, &self.space, &listed, &self.role_key, &log).await
     }
 
     /// Grants the role to one member who has just joined, if they are listed.
     async fn on_join(&self, did: &str, roles: &[String]) -> Result<()> {
-        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.list_uri).await?.into_iter().collect();
+        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
         if !listed.contains(did) {
             return Ok(());
         }
@@ -249,7 +250,7 @@ impl Bot {
 async fn run() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url).await?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     if cfg.dry_run {
@@ -279,8 +280,8 @@ async fn run() -> Result<()> {
         None => (cfg.role_name.clone(), cfg.list.clone()),
     };
     let role_key = grant::find_role_key(&colibri::list_roles(&client, &session, &space).await?, &role_name)?;
-    let list_uri = bluesky::resolve_list_uri(&client, &list).await?;
-    let bot = Bot { client, session, space, role_key, list_uri };
+    let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
+    let bot = Bot { client, session, space, role_key, list_uri, bsky_api: cfg.bsky_api.clone() };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
     let mut backoff = Duration::from_secs(5);
