@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 
 pub const AVATAR_SIZE: usize = 400;
 
+/// The only profile collection Clyde reads or writes: Colibri's actor profile.
+pub const PROFILE_NSID: &str = "social.colibri.beta.actor.profile";
+
 /// The account's DID and handle, looked up from the public profile.
 pub async fn account_for(http: &reqwest::Client, identifier: &str) -> Result<AvatarAccount> {
     let (did, handle) = lookup_account(http, identifier).await?;
@@ -55,7 +58,7 @@ pub async fn set_avatar(http: &reqwest::Client, identifier: &str, password: &str
         "com.atproto.repo.getRecord",
         &[
             ("repo", session.did.clone()),
-            ("collection", "app.bsky.actor.profile".into()),
+            ("collection", PROFILE_NSID.into()),
             ("rkey", "self".into()),
         ],
     )
@@ -65,14 +68,14 @@ pub async fn set_avatar(http: &reqwest::Client, identifier: &str, password: &str
         Err(_) => json!({}),
     };
     let mut record = existing.as_object().cloned().unwrap_or_default();
-    record.insert("$type".into(), json!("app.bsky.actor.profile"));
+    record.insert("$type".into(), json!(PROFILE_NSID));
     record.insert("avatar".into(), blob);
 
     http.post(format!("{}/xrpc/com.atproto.repo.putRecord", session.pds))
         .bearer_auth(&session.jwt)
         .json(&json!({
             "repo": session.did,
-            "collection": "app.bsky.actor.profile",
+            "collection": PROFILE_NSID,
             "rkey": "self",
             "record": Value::Object(record),
         }))
