@@ -13,6 +13,15 @@ pub struct Session {
     pub did: String,
     pub pds: String,
     pub appview_did: String,
+    /// Set from `COLIBRI_BOT_DRY_RUN`. Writes check it and return `Write::DryRun`.
+    pub dry_run: bool,
+}
+
+/// Whether a write reached the server, or was skipped because the session is a dry run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Write {
+    Applied,
+    DryRun,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +91,7 @@ pub async fn login(http: &reqwest::Client, identifier: &str, password: &str, plc
         .json()
         .await?;
     match (reply.access_jwt, reply.did) {
-        (Some(jwt), Some(did)) => Ok(Session { jwt, did, pds, appview_did: DEFAULT_APPVIEW_DID.into() }),
+        (Some(jwt), Some(did)) => Ok(Session { jwt, did, pds, appview_did: DEFAULT_APPVIEW_DID.into(), dry_run: false }),
         _ => bail!("Sign-in failed ({})", reply.error.unwrap_or_else(|| "no session returned".into())),
     }
 }
@@ -178,7 +187,10 @@ pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Res
 }
 
 /// Replaces a member's roles with the full set given.
-pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, did: &str, roles: &[String]) -> Result<()> {
+pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, did: &str, roles: &[String]) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
     appview_post(
         http,
         s,
@@ -186,11 +198,14 @@ pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, 
         &json!({ "community": space, "subject": did, "roles": roles }),
     )
     .await?;
-    Ok(())
+    Ok(Write::Applied)
 }
 
 /// Joins a space with an invite code.
-pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: &str) -> Result<()> {
+pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: &str) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
     appview_post(
         http,
         s,
@@ -198,7 +213,7 @@ pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: 
         &json!({ "community": space, "invitation": invitation }),
     )
     .await?;
-    Ok(())
+    Ok(Write::Applied)
 }
 
 /// Splits an invite link (`https://colibri.social/invite/<did>/<code>`) into its space and code.
@@ -229,4 +244,51 @@ pub async fn events_token(http: &reqwest::Client, s: &Session) -> Result<String>
     )
     .await?;
     reply["token"].as_str().map(str::to_string).ok_or_else(|| anyhow!("getServiceAuth returned no token"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    /// A listener that counts connections, answering each with a 500.
+    async fn counting_server() -> (String, tokio::task::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let mut hits = 0;
+            while let Ok(Ok((mut stream, _))) = tokio::time::timeout(Duration::from_millis(400), listener.accept()).await {
+                hits += 1;
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await;
+            }
+            hits
+        });
+        (url, handle)
+    }
+
+    fn session(pds: String, dry_run: bool) -> Session {
+        Session { jwt: "t".into(), did: "did:plc:bot".into(), pds, appview_did: DEFAULT_APPVIEW_DID.into(), dry_run }
+    }
+
+    #[tokio::test]
+    async fn dry_run_sends_no_role_write() {
+        let (url, server) = counting_server().await;
+        let http = reqwest::Client::new();
+        let result = set_member_roles(&http, &session(url, true), "did:plc:space", "did:plc:m", &["r".into()]).await;
+        assert_eq!(result.unwrap(), Write::DryRun);
+        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[tokio::test]
+    async fn live_session_sends_the_role_write() {
+        let (url, server) = counting_server().await;
+        let http = reqwest::Client::new();
+        let result = set_member_roles(&http, &session(url, false), "did:plc:space", "did:plc:m", &["r".into()]).await;
+        assert!(result.is_err(), "the stub answers 500, so the write fails");
+        assert_eq!(server.await.unwrap(), 1, "a live session must reach the server");
+    }
 }

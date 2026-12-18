@@ -37,6 +37,8 @@ pub fn plan_grants<'a>(members: &'a [Member], listed: &HashSet<String>, role_key
 pub struct Outcome {
     pub checked: usize,
     pub granted: usize,
+    /// Grants that a dry run skipped.
+    pub would_grant: usize,
     pub failed: usize,
 }
 
@@ -54,9 +56,13 @@ pub async fn reconcile(
     let mut outcome = Outcome { checked: members.len(), ..Outcome::default() };
     for (member, next) in plan_grants(&members, listed, role_key) {
         match colibri::set_member_roles(http, session, space, &member.did, &next).await {
-            Ok(()) => {
+            Ok(colibri::Write::Applied) => {
                 outcome.granted += 1;
                 log(&format!("granted role to {}", member.did));
+            }
+            Ok(colibri::Write::DryRun) => {
+                outcome.would_grant += 1;
+                log(&format!("[dry run] would grant role to {}", member.did));
             }
             Err(e) => {
                 outcome.failed += 1;

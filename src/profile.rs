@@ -28,11 +28,21 @@ pub async fn avatar_png(http: &reqwest::Client, identifier: &str) -> Result<(Ava
 
 /// Renders the avatar and sets it as the profile picture, keeping the rest of
 /// the profile record.
-pub async fn set_avatar(http: &reqwest::Client, identifier: &str, password: &str) -> Result<(AvatarAccount, String)> {
+/// Renders the avatar and sets it on the profile. With `dry_run`, signs in and
+/// renders, then returns `None` without uploading or writing anything.
+pub async fn set_avatar(
+    http: &reqwest::Client,
+    identifier: &str,
+    password: &str,
+    dry_run: bool,
+) -> Result<(AvatarAccount, Option<String>)> {
     let session: Session = login(http, identifier, password, crate::PLC_URL).await?;
     let account = account_for(http, &session.did).await?;
     let pixels = render_avatar(&account, AVATAR_SIZE);
     let png = encode_png(AVATAR_SIZE as u32, AVATAR_SIZE as u32, &pixels)?;
+    if dry_run {
+        return Ok((account, None));
+    }
 
     let upload: Value = http
         .post(format!("{}/xrpc/com.atproto.repo.uploadBlob", session.pds))
@@ -84,5 +94,5 @@ pub async fn set_avatar(http: &reqwest::Client, identifier: &str, password: &str
         .error_for_status()
         .context("putRecord failed")?;
 
-    Ok((account, cid))
+    Ok((account, Some(cid)))
 }

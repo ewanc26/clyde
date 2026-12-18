@@ -59,8 +59,12 @@ async fn main() -> Result<()> {
         Some("set-avatar") => {
             let identifier = std::env::var("COLIBRI_BOT_HANDLE").context("Set COLIBRI_BOT_HANDLE")?;
             let password = std::env::var("COLIBRI_BOT_PASSWORD").context("Set COLIBRI_BOT_PASSWORD")?;
-            let (account, cid) = profile::set_avatar(&http()?, &identifier, &password).await?;
-            log(&format!("set avatar for {} (blob {cid})", account.handle));
+            let dry_run = config::parse_dry_run(std::env::var("COLIBRI_BOT_DRY_RUN").ok())?;
+            let (account, cid) = profile::set_avatar(&http()?, &identifier, &password, dry_run).await?;
+            match cid {
+                Some(cid) => log(&format!("set avatar for {} (blob {cid})", account.handle)),
+                None => log(&format!("[dry run] would set avatar for {}; nothing uploaded", account.handle)),
+            }
             Ok(())
         }
         Some("jetstream") => jetstream_listen().await,
@@ -120,8 +124,10 @@ impl Bot {
             return Ok(());
         }
         if let Some(next) = grant::roles_after_grant(roles, &self.role_key) {
-            colibri::set_member_roles(&self.client, &self.session, &self.space, did, &next).await?;
-            log(&format!("role applied on join for {did}"));
+            match colibri::set_member_roles(&self.client, &self.session, &self.space, did, &next).await? {
+                colibri::Write::Applied => log(&format!("role applied on join for {did}")),
+                colibri::Write::DryRun => log(&format!("[dry run] would apply role on join for {did}")),
+            }
         }
         Ok(())
     }
@@ -130,7 +136,11 @@ impl Bot {
 async fn run() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http()?;
-    let session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, PLC_URL).await?;
+    session.dry_run = cfg.dry_run;
+    if cfg.dry_run {
+        log("DRY RUN: writes are logged as \"would ...\" and not sent");
+    }
     let space = cfg.space_did.clone();
 
     if let Some(invite) = &cfg.invite {
@@ -139,7 +149,8 @@ async fn run() -> Result<()> {
             bail!("The invite is for {did}, not COLIBRI_BOT_SPACE_DID");
         }
         match colibri::join(&client, &session, &space, &code).await {
-            Ok(()) => log("joined the space with the invite"),
+            Ok(colibri::Write::Applied) => log("joined the space with the invite"),
+            Ok(colibri::Write::DryRun) => log("[dry run] would join the space with the invite"),
             Err(e) if e.to_string().contains("AlreadyMember") => log("already a member of the space"),
             Err(e) => return Err(e),
         }
