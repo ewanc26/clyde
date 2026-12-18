@@ -215,3 +215,18 @@ pub fn parse_invite(input: &str) -> Result<(String, String)> {
     }
     Ok((did.to_string(), code.to_string()))
 }
+
+/// A service-auth token for the events socket, minted by the account's PDS.
+pub async fn events_token(http: &reqwest::Client, s: &Session) -> Result<String> {
+    let reply = pds_get(
+        http,
+        s,
+        "com.atproto.server.getServiceAuth",
+        &[
+            ("aud", s.appview_did.clone()),
+            ("lxm", crate::events::EVENTS_NSID.into()),
+        ],
+    )
+    .await?;
+    reply["token"].as_str().map(str::to_string).ok_or_else(|| anyhow!("getServiceAuth returned no token"))
+}

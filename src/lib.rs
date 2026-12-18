@@ -5,6 +5,7 @@ pub mod avatar;
 pub mod bluesky;
 pub mod colibri;
 pub mod config;
+pub mod events;
 pub mod grant;
 pub mod noise;
 pub mod png;
