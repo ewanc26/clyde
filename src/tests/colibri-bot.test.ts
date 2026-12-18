@@ -7,8 +7,8 @@ import { grantIfListed, reconcileSpace, type MemberLike, type SpaceLike } from '
 
 const SPACE = 'did:plc:examplespace1';
 const BASE_ENV = {
-	COLIBRI_BOT_BOT_HANDLE: 'bot.example.test',
-	COLIBRI_BOT_BOT_PASSWORD: 'not-a-real-password',
+	COLIBRI_BOT_HANDLE: 'bot.example.test',
+	COLIBRI_BOT_PASSWORD: 'not-a-real-password',
 	COLIBRI_BOT_SPACE_DID: SPACE,
 	COLIBRI_BOT_LIST: 'https://bsky.app/profile/example.test/lists/3kexamplelist1',
 };
@@ -22,8 +22,8 @@ test('parseConfig reads required values and applies defaults', () => {
 });
 
 test('parseConfig rejects a missing password and a non-DID space', () => {
-	const { COLIBRI_BOT_BOT_PASSWORD: _omit, ...withoutPassword } = BASE_ENV;
-	assert.throws(() => parseConfig(withoutPassword), /COLIBRI_BOT_BOT_PASSWORD/);
+	const { COLIBRI_BOT_PASSWORD: _omit, ...withoutPassword } = BASE_ENV;
+	assert.throws(() => parseConfig(withoutPassword), /COLIBRI_BOT_PASSWORD/);
 	assert.throws(() => parseConfig({ ...BASE_ENV, COLIBRI_BOT_SPACE_DID: 'space-name' }), /must be a DID/);
 });
 

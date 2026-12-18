@@ -51,8 +51,8 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
 	}
 
 	return {
-		botIdentifier: required(env, 'COLIBRI_BOT_BOT_HANDLE'),
-		botPassword: required(env, 'COLIBRI_BOT_BOT_PASSWORD'),
+		botIdentifier: required(env, 'COLIBRI_BOT_HANDLE'),
+		botPassword: required(env, 'COLIBRI_BOT_PASSWORD'),
 		spaceDid,
 		listedList: required(env, 'COLIBRI_BOT_LIST'),
 		roleName: optional(env, 'COLIBRI_BOT_ROLE_NAME') ?? 'Supporter',
