@@ -14,7 +14,7 @@ pub const PROFILE_NSID: &str = "social.colibri.beta.actor.profile";
 
 /// The account's DID and handle, looked up from the public profile.
 pub async fn account_for(http: &reqwest::Client, identifier: &str) -> Result<AvatarAccount> {
-    let (did, handle) = lookup_account(http, identifier).await?;
+    let (did, handle) = lookup_account(http, crate::bluesky::PUBLIC_APPVIEW, identifier).await?;
     Ok(AvatarAccount { did, handle })
 }
 
@@ -34,7 +34,7 @@ pub async fn set_avatar(
     password: &str,
     dry_run: bool,
 ) -> Result<(AvatarAccount, Option<String>)> {
-    let session: Session = login(http, identifier, password, crate::PLC_URL).await?;
+    let session: Session = login(http, identifier, password, crate::PLC_URL, crate::bluesky::PUBLIC_APPVIEW).await?;
     let account = account_for(http, &session.did).await?;
     let pixels = render_avatar(&account, AVATAR_SIZE);
     let png = encode_png(AVATAR_SIZE as u32, AVATAR_SIZE as u32, &pixels)?;

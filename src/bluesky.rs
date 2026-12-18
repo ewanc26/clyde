@@ -3,6 +3,7 @@
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+/// Production Bluesky AppView for public reads (list members, handles).
 pub const PUBLIC_APPVIEW: &str = "https://public.api.bsky.app";
 
 /// A parsed list reference. `needs_resolve` is set when the owner is a handle.
@@ -70,9 +71,9 @@ struct Subject {
     did: String,
 }
 
-pub async fn resolve_handle(http: &reqwest::Client, handle: &str) -> Result<String> {
+pub async fn resolve_handle(http: &reqwest::Client, api: &str, handle: &str) -> Result<String> {
     let body: ResolveHandle = http
-        .get(format!("{PUBLIC_APPVIEW}/xrpc/com.atproto.identity.resolveHandle"))
+        .get(format!("{api}/xrpc/com.atproto.identity.resolveHandle"))
         .query(&[("handle", handle)])
         .send()
         .await?
@@ -84,14 +85,14 @@ pub async fn resolve_handle(http: &reqwest::Client, handle: &str) -> Result<Stri
 }
 
 /// The `at://` URI of the list record, resolving a handle owner if needed.
-pub async fn resolve_list_uri(http: &reqwest::Client, input: &str) -> Result<String> {
+pub async fn resolve_list_uri(http: &reqwest::Client, api: &str, input: &str) -> Result<String> {
     let parsed = parse_list_input(input)?;
-    let did = if parsed.needs_resolve { resolve_handle(http, &parsed.actor).await? } else { parsed.actor };
+    let did = if parsed.needs_resolve { resolve_handle(http, api, &parsed.actor).await? } else { parsed.actor };
     Ok(format!("at://{did}/app.bsky.graph.list/{}", parsed.rkey))
 }
 
 /// Every member DID of a list, following pagination.
-pub async fn fetch_list_members(http: &reqwest::Client, list_uri: &str) -> Result<Vec<String>> {
+pub async fn fetch_list_members(http: &reqwest::Client, api: &str, list_uri: &str) -> Result<Vec<String>> {
     let mut dids = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -100,7 +101,7 @@ pub async fn fetch_list_members(http: &reqwest::Client, list_uri: &str) -> Resul
             query.push(("cursor", c.clone()));
         }
         let page: GetList = http
-            .get(format!("{PUBLIC_APPVIEW}/xrpc/app.bsky.graph.getList"))
+            .get(format!("{api}/xrpc/app.bsky.graph.getList"))
             .query(&query)
             .send()
             .await?
@@ -118,9 +119,9 @@ pub async fn fetch_list_members(http: &reqwest::Client, list_uri: &str) -> Resul
 }
 
 /// DID and handle of an account, from its public profile.
-pub async fn lookup_account(http: &reqwest::Client, identifier: &str) -> Result<(String, String)> {
+pub async fn lookup_account(http: &reqwest::Client, api: &str, identifier: &str) -> Result<(String, String)> {
     let profile: ProfileView = http
-        .get(format!("{PUBLIC_APPVIEW}/xrpc/app.bsky.actor.getProfile"))
+        .get(format!("{api}/xrpc/app.bsky.actor.getProfile"))
         .query(&[("actor", identifier)])
         .send()
         .await?
