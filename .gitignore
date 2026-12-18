@@ -5,3 +5,5 @@ dist
 !.env.example
 .colibri-bot.json
 target
+.clyde-jetstream-cursor
+.clyde-jetstream-cursor.tmp
