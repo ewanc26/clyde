@@ -1,21 +1,21 @@
-//! colibri-bot command line.
+//! clyde command line.
 //!
-//!   colibri-bot              run the role bot until stopped
-//!   colibri-bot avatar FILE  write the bot's avatar to FILE (changes nothing)
-//!   colibri-bot set-avatar   set the bot's profile picture to its avatar
+//!   clyde              run the role bot until stopped
+//!   clyde avatar FILE  write the bot's avatar to FILE (changes nothing)
+//!   clyde set-avatar   set the bot's profile picture to its avatar
 
 use anyhow::{anyhow, bail, Context, Result};
-use colibri_bot::colibri::Session;
-use colibri_bot::config::Config;
-use colibri_bot::events::{self, Frame};
-use colibri_bot::grant::{self, Outcome};
-use colibri_bot::{bluesky, colibri, config, profile, PLC_URL};
+use clyde::colibri::Session;
+use clyde::config::Config;
+use clyde::events::{self, Frame};
+use clyde::grant::{self, Outcome};
+use clyde::{bluesky, colibri, config, profile, PLC_URL};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::time::Duration;
 
 fn log(message: &str) {
-    println!("[colibri-bot {}] {message}", timestamp());
+    println!("[clyde {}] {message}", timestamp());
 }
 
 /// ISO-8601 UTC timestamp, computed from the Unix time without a date crate.
@@ -39,7 +39,7 @@ fn timestamp() -> String {
 }
 
 fn http() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().user_agent("colibri-bot").build()?)
+    Ok(reqwest::Client::builder().user_agent("clyde").build()?)
 }
 
 #[tokio::main]
