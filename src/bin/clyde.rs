@@ -3,12 +3,14 @@
 //!   clyde              run the role bot until stopped
 //!   clyde avatar FILE  write the bot's avatar to FILE (changes nothing)
 //!   clyde set-avatar   set the bot's profile picture to its avatar
+//!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 
 use anyhow::{anyhow, bail, Context, Result};
 use clyde::colibri::Session;
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
+use clyde::jetstream;
 use clyde::{bluesky, colibri, config, profile, PLC_URL};
 use futures_util::StreamExt;
 use std::collections::HashSet;
@@ -61,8 +63,36 @@ async fn main() -> Result<()> {
             log(&format!("set avatar for {} (blob {cid})", account.handle));
             Ok(())
         }
+        Some("jetstream") => jetstream_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream or run"),
+    }
+}
+
+/// Logs each new livestream record from Jetstream, reconnecting with backoff
+/// and resuming from the saved cursor. Announces nothing yet (see #15).
+async fn jetstream_listen() -> Result<()> {
+    let cursor_path = std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
+    );
+    let mut seen = jetstream::Seen::new(10_000);
+    let mut backoff = Duration::from_secs(5);
+    log(&format!("listening for {} on Jetstream; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+    loop {
+        let mut on_livestream = |did: &str, uri: &str| log(&format!("livestream record from {did}: {uri}"));
+        tokio::select! {
+            result = jetstream::listen(jetstream::JETSTREAM_HOST, &cursor_path, &mut seen, &mut on_livestream) => {
+                if let Err(e) = result {
+                    log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                log("stopped");
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(300));
     }
 }
 

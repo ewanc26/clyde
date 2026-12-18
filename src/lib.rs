@@ -7,6 +7,7 @@ pub mod colibri;
 pub mod config;
 pub mod events;
 pub mod grant;
+pub mod jetstream;
 pub mod noise;
 pub mod png;
 pub mod profile;
