@@ -24,6 +24,7 @@ mod tests {
             announce_channel: None,
             welcome_channel: None,
             log_channel: None,
+            commands: vec![],
         };
         assert!(s.log_channel.is_none());
     }

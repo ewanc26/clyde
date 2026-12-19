@@ -49,7 +49,36 @@
           "logChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) that membership and moderation actions are logged to. Optional."
+          },
+          "commands": {
+            "type": "array",
+            "description": "Custom !name replies the bot posts in text channels.",
+            "maxLength": 100,
+            "items": {
+              "type": "ref",
+              "ref": "#command"
+            }
           }
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "required": [
+        "name",
+        "reply"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Lowercase letters, digits, - and _."
+        },
+        "reply": {
+          "type": "string",
+          "maxGraphemes": 500,
+          "maxLength": 5000,
+          "minLength": 1
         }
       }
     }

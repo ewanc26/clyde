@@ -12,6 +12,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clyde::cases;
 use clyde::automod;
+use clyde::commands;
 use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
@@ -56,6 +57,7 @@ async fn main() -> Result<()> {
         }
         Some("jetstream") => jetstream_listen().await,
         Some("settings") => settings_command(&args[1..]).await,
+        Some("command") => command_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
@@ -282,6 +284,53 @@ async fn automod_listen() -> Result<()> {
     }
 }
 
+/// `clyde command list`, `clyde command add NAME REPLY...` and `clyde command remove NAME`.
+/// Commands live in the space's settings record, so the space needs settings first.
+async fn command_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde command list | add NAME REPLY... | remove NAME";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let saved = match args {
+        [sub] if sub == "list" => {
+            for c in &stored.commands {
+                println!("!{}  {}", c.name, c.reply);
+            }
+            return Ok(());
+        }
+        [sub, name, reply @ ..] if sub == "add" && !reply.is_empty() => {
+            let name = name.trim_start_matches('!').to_lowercase();
+            stored.commands.retain(|c| c.name != name);
+            stored.commands.push(settings::Command { name: name.clone(), reply: reply.join(" ") });
+            stored.commands.sort_by(|a, b| a.name.cmp(&b.name));
+            settings::put(&client, &session, &stored).await?;
+            format!("command !{name}")
+        }
+        [sub, name] if sub == "remove" => {
+            let name = name.trim_start_matches('!').to_lowercase();
+            let before = stored.commands.len();
+            stored.commands.retain(|c| c.name != name);
+            if stored.commands.len() == before {
+                bail!("no command named !{name}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed !{name}")
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
@@ -306,6 +355,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 announce_channel: None,
                 welcome_channel: None,
                 log_channel: None,
+                commands: vec![],
             });
             let mut rest = flags.iter();
             while let Some(flag) = rest.next() {
@@ -337,6 +387,10 @@ struct Bot {
     role_key: String,
     list_uri: String,
     bsky_api: String,
+    /// Custom `!name` replies, read when clyde starts.
+    commands: Vec<settings::Command>,
+    /// Text channels (space-refs) where `!name` commands are answered.
+    channels: Vec<String>,
 }
 
 impl Bot {
@@ -388,16 +442,22 @@ async fn run() -> Result<()> {
     }
 
     // A stored per-space settings record overrides the environment's role and list.
-    let (role_name, list) = match settings::get(&client, &session, &space).await? {
+    let stored = settings::get(&client, &session, &space).await?;
+    let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
+    let (role_name, list) = match stored {
         Some(stored) => {
             log(&format!("using stored settings for this space (role \"{}\")", stored.role_name));
             (stored.role_name, stored.list)
         }
         None => (cfg.role_name.clone(), cfg.list.clone()),
     };
+    let channels = colibri::text_channels(&client, &session, &space).await?;
     let role_key = grant::find_role_key(&colibri::list_roles(&client, &session, &space).await?, &role_name)?;
     let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
-    let bot = Bot { client, session, space, role_key, list_uri, bsky_api: cfg.bsky_api.clone() };
+    if !commands.is_empty() {
+        log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
+    }
+    let bot = Bot { client, session, space, role_key, list_uri, bsky_api: cfg.bsky_api.clone(), commands, channels };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
     let mut backoff = Duration::from_secs(5);
@@ -419,6 +479,9 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &bot.space).await?;
     log("subscribed to member events");
+    if !bot.commands.is_empty() && !bot.channels.is_empty() {
+        events::subscribe_channels(&mut writer, &bot.channels).await?;
+    }
 
     // Joins are not replayed after a reconnect, so catch up first.
     if let Err(e) = bot.reconcile().await {
@@ -447,6 +510,15 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
                     }
                     welcome_member(&bot, &did).await;
                     log_to_channel(&bot.client, &bot.session, &bot.space, &format!("joined: {did}")).await;
+                }
+                Some(Ok(Frame::MessageCreate { channel, did, text, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
+                    if let Some(reply) = commands::reply(&bot.commands, &text) {
+                        match colibri::post_message(&bot.client, &bot.session, &channel, reply).await {
+                            Ok(colibri::Write::Applied) => log(&format!("answered a command from {did}")),
+                            Ok(colibri::Write::DryRun) => log(&format!("[dry run] would answer a command from {did}")),
+                            Err(e) => log(&format!("could not answer a command from {did}: {e}")),
+                        }
+                    }
                 }
                 Some(Ok(Frame::Error(e))) => log(&format!("events error frame: {e}")),
                 Some(Ok(_)) => {}
