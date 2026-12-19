@@ -111,6 +111,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let space = cfg.space_did.clone();
     let reason_ref = reason.as_deref();
@@ -193,6 +194,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     match args.first().map(String::as_str) {
         Some("show") => match settings::get(&client, &session, &cfg.space_did).await? {
