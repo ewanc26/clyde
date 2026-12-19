@@ -129,9 +129,30 @@ pub struct SpaceSettings {
     /// Channel (space-ref) that a welcome message is posted to when a member joins. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub welcome_channel: Option<String>,
-    /// Channel (space-ref) that membership and moderation actions are logged to. Optional.
+    /// Default channel (space-ref) for all log categories. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_channel: Option<String>,
+    /// Channel (space-ref) for message create/edit/delete logs. Falls back to `log_channel`. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_message_channel: Option<String>,
+    /// Channel (space-ref) for role changes, member updates and moderation logs. Falls back to `log_channel`. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_member_channel: Option<String>,
+    /// Channel (space-ref) for joins and leaves. Falls back to `log_channel`. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_join_channel: Option<String>,
+    /// Channel (space-ref) for channel and role server changes. Falls back to `log_channel`. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_server_channel: Option<String>,
+    /// Channels whose events are never logged. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_ignore_channels: Vec<String>,
+    /// Members whose events are never logged. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_ignore_members: Vec<String>,
+    /// Message prefixes that are never logged. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_ignore_prefixes: Vec<String>,
     /// Roles (by name) granted to every member who joins, whether or not they are on the list. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub join_roles: Vec<String>,
@@ -241,6 +262,10 @@ impl SpaceSettings {
             ("welcomeChannel", &self.welcome_channel),
             ("farewellChannel", &self.farewell_channel),
             ("logChannel", &self.log_channel),
+            ("logMessageChannel", &self.log_message_channel),
+            ("logMemberChannel", &self.log_member_channel),
+            ("logJoinChannel", &self.log_join_channel),
+            ("logServerChannel", &self.log_server_channel),
             ("suggestionsChannel", &self.suggestions_channel),
             ("suggestionsLogChannel", &self.suggestions_log_channel),
             ("reportsChannel", &self.reports_channel),
@@ -254,6 +279,33 @@ impl SpaceSettings {
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
             bail!("dids must all be DIDs, got \"{bad}\"");
+        }
+        let mut ignored_channels = std::collections::BTreeSet::new();
+        for channel in &self.log_ignore_channels {
+            if !channel.starts_with("at:space/") {
+                bail!("logIgnoreChannels entries must be channel space-refs, got \"{channel}\"");
+            }
+            if !ignored_channels.insert(channel) {
+                bail!("ignored log channel \"{channel}\" is listed twice");
+            }
+        }
+        let mut ignored_members = std::collections::BTreeSet::new();
+        for did in &self.log_ignore_members {
+            if !did.starts_with("did:") {
+                bail!("logIgnoreMembers entries must be DIDs, got \"{did}\"");
+            }
+            if !ignored_members.insert(did) {
+                bail!("ignored log member \"{did}\" is listed twice");
+            }
+        }
+        let mut ignored_prefixes = std::collections::BTreeSet::new();
+        for prefix in &self.log_ignore_prefixes {
+            if prefix.trim().is_empty() || prefix.chars().count() > 100 {
+                bail!("logIgnorePrefixes entries must be 1 to 100 characters, got \"{prefix}\"");
+            }
+            if !ignored_prefixes.insert(prefix) {
+                bail!("ignored log prefix \"{prefix}\" is listed twice");
+            }
         }
         let mut role_names = std::collections::BTreeSet::new();
         for role in &self.join_roles {
@@ -434,6 +486,13 @@ mod tests {
             announce_channel: None,
             welcome_channel: None,
             log_channel: None,
+            log_message_channel: None,
+            log_member_channel: None,
+            log_join_channel: None,
+            log_server_channel: None,
+            log_ignore_channels: vec![],
+            log_ignore_members: vec![],
+            log_ignore_prefixes: vec![],
             join_roles: vec![],
             log_messages: false,
             commands: vec![],
@@ -544,6 +603,52 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.suggestions_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn split_log_channels_and_ignore_lists_validate() {
+        let mut s = sample();
+        let channel = "at:space/did:plc:space/social.colibri.beta.channel.text/3n4log";
+        s.log_channel = Some(channel.into());
+        s.log_message_channel = Some(channel.into());
+        s.log_member_channel = Some(channel.into());
+        s.log_join_channel = Some(channel.into());
+        s.log_server_channel = Some(channel.into());
+        s.log_ignore_channels = vec![channel.into()];
+        s.log_ignore_members = vec!["did:plc:noisy".into()];
+        s.log_ignore_prefixes = vec!["!".into(), "/".into()];
+        assert!(s.validate().is_ok());
+
+        let mut bad = s.clone();
+        bad.log_message_channel = Some("not-a-channel".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_member_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_join_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_server_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_channels = vec!["nope".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_channels = vec![channel.into(), channel.into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_members = vec!["alice.example".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_members = vec!["did:plc:a".into(), "did:plc:a".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_prefixes = vec!["  ".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.log_ignore_prefixes = vec!["!".into(), "!".into()];
         assert!(bad.validate().is_err());
     }
 

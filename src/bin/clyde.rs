@@ -28,7 +28,7 @@ use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, stick
 use clyde::settings;
 use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, starboard, suggestions};
 use futures_util::StreamExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 fn log(message: &str) {
@@ -138,15 +138,18 @@ async fn jetstream_listen() -> Result<()> {
     Ok(())
 }
 
-/// Posts a line to the space's log channel, if it has one. Failures are logged, not fatal.
-async fn log_to_channel(client: &reqwest::Client, session: &Session, space: &str, text: &str) {
+/// Posts a log entry using the space's current logging settings. Failures are logged, not fatal.
+async fn log_to_channel(client: &reqwest::Client, session: &Session, space: &str, entry: logging::LogEntry<'_>) {
     match settings::get(client, session, space).await {
-        Ok(Some(stored)) => match logging::log_line(client, session, &stored, text).await {
-            Ok(Some(Write::Applied)) => {}
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log to the log channel: {text}")),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not write to the log channel: {e}")),
-        },
+        Ok(Some(stored)) => {
+            let config = logging::LogConfig::from_settings(&stored);
+            match logging::log_event(client, session, &config, entry).await {
+                Ok(Some(Write::Applied)) => {}
+                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log {}: {}", entry.category.as_str(), entry.line)),
+                Ok(None) => {}
+                Err(e) => log(&format!("could not write to the {} log channel: {e}", entry.category.as_str())),
+            }
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for logging: {e}")),
     }
@@ -387,7 +390,14 @@ async fn mod_command(args: &[String]) -> Result<()> {
             Write::Applied => {
                 log(&format!("case logged for tempban on {did}"));
                 let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
-                log_to_channel(&client, &session, &cfg.space_did, &format!("tempban {did} by {}{suffix}", session.did)).await;
+                let line = format!("tempban {did} by {}{suffix}", session.did);
+                log_to_channel(&client, &session, &cfg.space_did, logging::LogEntry {
+                    category: logging::Category::Member,
+                    channel: None,
+                    member: Some(did),
+                    text: None,
+                    line: &line,
+                }).await;
             }
             Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
         }
@@ -457,7 +467,14 @@ async fn mod_command(args: &[String]) -> Result<()> {
             log(&format!("case logged for {verb} on {subject}"));
             let who = session.did.clone();
             let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
-            log_to_channel(&client, &session, &cfg.space_did, &format!("{verb} {subject} by {who}{suffix}")).await;
+            let line = format!("{verb} {subject} by {who}{suffix}");
+            log_to_channel(&client, &session, &cfg.space_did, logging::LogEntry {
+                category: logging::Category::Member,
+                channel: None,
+                member: Some(&subject),
+                text: None,
+                line: &line,
+            }).await;
         }
         Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
     }
@@ -687,7 +704,14 @@ async fn automod_act(
                 }
             }
             let where_ = channel.rsplit('/').next().unwrap_or(channel);
-            log_to_channel(client, session, &cfg.space_did, &format!("automod {what}: {did} in {where_} ({reason})")).await;
+            let line = format!("automod {what}: {did} in {where_} ({reason})");
+            log_to_channel(client, session, &cfg.space_did, logging::LogEntry {
+                category: logging::Category::Member,
+                channel: Some(channel),
+                member: Some(did),
+                text: None,
+                line: &line,
+            }).await;
         }
         Err(e) => log(&format!("automod {} failed for {did}: {e}", action.as_str())),
     }
@@ -1107,7 +1131,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1119,6 +1143,13 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 welcome_channel: None,
                 farewell_channel: None,
                 log_channel: None,
+                log_message_channel: None,
+                log_member_channel: None,
+                log_join_channel: None,
+                log_server_channel: None,
+                log_ignore_channels: vec![],
+                log_ignore_members: vec![],
+                log_ignore_prefixes: vec![],
                 join_roles: vec![],
                 log_messages: false,
                 commands: vec![],
@@ -1149,6 +1180,25 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--farewell", Some(channel)) => stored.farewell_channel = Some(channel),
                     ("--farewell-message", Some(message)) => stored.farewell_message = Some(message),
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
+                    ("--log-message-channel", Some(channel)) => stored.log_message_channel = Some(channel),
+                    ("--log-member-channel", Some(channel)) => stored.log_member_channel = Some(channel),
+                    ("--log-join-channel", Some(channel)) => stored.log_join_channel = Some(channel),
+                    ("--log-server-channel", Some(channel)) => stored.log_server_channel = Some(channel),
+                    ("--log-ignore-channel", Some(channel)) => {
+                        if !stored.log_ignore_channels.contains(&channel) {
+                            stored.log_ignore_channels.push(channel);
+                        }
+                    }
+                    ("--log-ignore-member", Some(did)) => {
+                        if !stored.log_ignore_members.contains(&did) {
+                            stored.log_ignore_members.push(did);
+                        }
+                    }
+                    ("--log-ignore-prefix", Some(prefix)) => {
+                        if !stored.log_ignore_prefixes.contains(&prefix) {
+                            stored.log_ignore_prefixes.push(prefix);
+                        }
+                    }
                     ("--log-messages", Some(value)) => stored.log_messages = value.parse::<bool>().map_err(|_| anyhow!("--log-messages takes true or false"))?,
                     ("--join-role", Some(name)) => {
                         if !stored.join_roles.contains(&name) {
@@ -1210,6 +1260,8 @@ struct Bot {
     join_role_keys: Vec<String>,
     /// Record keys of roles that currently exist in the space.
     role_keys: HashSet<String>,
+    /// Role names by record key, for readable role-change logs.
+    role_names: HashMap<String, String>,
     list_uri: String,
     bsky_api: String,
     /// Custom `!name` replies, read when clyde starts.
@@ -1218,10 +1270,10 @@ struct Bot {
     triggers: Vec<settings::Trigger>,
     /// Text channels (space-refs) where commands are answered and messages are logged.
     channels: Vec<String>,
-    /// Whether each message in a text channel is logged, read when clyde starts.
-    log_messages: bool,
-    /// Where logged messages go, if a log channel is set.
-    log_channel: Option<String>,
+    /// Channel names by space-ref, for readable server logs.
+    channel_names: HashMap<String, String>,
+    /// Logging channels and ignore filters, read when clyde starts.
+    logging: logging::LogConfig,
     /// Whether roles are remembered and restored when members rejoin.
     sticky_enabled: bool,
     /// Role keys sticky roles never restores.
@@ -1275,11 +1327,23 @@ fn starboard_path() -> std::path::PathBuf {
 
 struct CachedMessage {
     did: String,
-    channel: String,
     text: String,
 }
 
 impl Bot {
+    fn role_label(&self, rkey: &str) -> String {
+        self.role_names.get(rkey).cloned().unwrap_or_else(|| rkey.to_string())
+    }
+
+    /// Writes a log entry using the start-up logging config. Failures are logged, not fatal.
+    async fn log_event(&self, entry: logging::LogEntry<'_>) {
+        match logging::log_event(&self.client, &self.session, &self.logging, entry).await {
+            Ok(Some(Write::Applied)) | Ok(None) => {}
+            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log {}: {}", entry.category.as_str(), entry.line)),
+            Err(e) => log(&format!("could not write to the {} log channel: {e}", entry.category.as_str())),
+        }
+    }
+
     /// Reads the list afresh and grants the role to every listed member who lacks it.
     async fn reconcile(&mut self) -> Result<Outcome> {
         let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
@@ -1714,8 +1778,7 @@ async fn run() -> Result<()> {
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
     let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
-    let log_messages = stored.as_ref().is_some_and(|s| s.log_messages);
-    let log_channel = stored.as_ref().and_then(|s| s.log_channel.clone());
+    let log_config = stored.as_ref().map(logging::LogConfig::from_settings).unwrap_or_default();
     let sticky_enabled = stored.as_ref().is_some_and(|s| s.sticky_roles);
     let sticky_blacklist_names = stored.as_ref().map(|s| s.sticky_role_blacklist.clone()).unwrap_or_default();
     let (role_name, list) = match stored {
@@ -1725,8 +1788,9 @@ async fn run() -> Result<()> {
         }
         None => (cfg.role_name.clone(), cfg.list.clone()),
     };
-    let channels = colibri::text_channels(&client, &session, &space).await?;
+    let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &space).await?;
     let roles = colibri::list_roles(&client, &session, &space).await?;
+    let role_names: HashMap<String, String> = roles.iter().map(|r| (r.rkey.clone(), r.name.clone())).collect();
     let role_key = grant::find_role_key(&roles, &role_name)?;
     let join_role_keys = join_role_names.iter().map(|n| grant::find_role_key(&roles, n)).collect::<Result<Vec<_>>>()?;
     let role_keys: HashSet<String> = roles.iter().map(|r| r.rkey.clone()).collect();
@@ -1793,13 +1857,14 @@ async fn run() -> Result<()> {
         role_key,
         join_role_keys,
         role_keys,
+        role_names,
         list_uri,
         bsky_api: cfg.bsky_api.clone(),
         commands,
         triggers,
         channels,
-        log_messages,
-        log_channel,
+        channel_names,
+        logging: log_config,
         sticky_enabled,
         sticky_blacklist,
         sticky,
@@ -1840,8 +1905,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     log("subscribed to member events");
     if (!bot.commands.is_empty()
         || !bot.triggers.is_empty()
-        || bot.log_messages
-        || bot.log_channel.is_some()
+        || bot.logging.has_channel()
         || !bot.reaction_bindings.is_empty()
         || bot.suggestions_channel.is_some()
         || bot.reports_channel.is_some()
@@ -1880,7 +1944,14 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         log(&format!("could not apply role on join for {did}: {e}"));
                     }
                     welcome_member(bot, &did).await;
-                    log_to_channel(&bot.client, &bot.session, &bot.space, &format!("joined: {did}")).await;
+                    let line = logging::join_line(&did);
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Join,
+                        channel: None,
+                        member: Some(&did),
+                        text: None,
+                        line: &line,
+                    }).await;
                 }
                 Some(Ok(Frame::MemberLeave { community, did })) if community == bot.space => {
                     log(&format!("member left: {did}"));
@@ -1898,20 +1969,60 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         }
                     }
                     farewell_member(bot, &did).await;
-                    log_to_channel(&bot.client, &bot.session, &bot.space, &format!("left: {did}")).await;
+                    let line = logging::leave_line(&did);
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Join,
+                        channel: None,
+                        member: Some(&did),
+                        text: None,
+                        line: &line,
+                    }).await;
+                }
+                Some(Ok(Frame::MemberUpdate { community, did, roles })) if community == bot.space => {
+                    log(&format!("member updated: {did}"));
+                    let before = bot.member_roles.insert(did.clone(), roles.clone());
+                    let line = match before {
+                        Some(before) => {
+                            let added: Vec<String> = roles
+                                .iter()
+                                .filter(|r| !before.iter().any(|b| b == *r))
+                                .map(|r| bot.role_label(r))
+                                .collect();
+                            let removed: Vec<String> = before
+                                .iter()
+                                .filter(|r| !roles.iter().any(|n| n == *r))
+                                .map(|r| bot.role_label(r))
+                                .collect();
+                            if added.is_empty() && removed.is_empty() {
+                                logging::member_update_line(&did)
+                            } else {
+                                logging::role_change_line(&did, &added, &removed)
+                            }
+                        }
+                        None => logging::member_update_line(&did),
+                    };
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Member,
+                        channel: None,
+                        member: Some(&did),
+                        text: None,
+                        line: &line,
+                    }).await;
                 }
                 Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
                     if bot.messages.len() > 10_000 {
                         bot.messages.clear();
                     }
-                    bot.messages.insert(uri, CachedMessage { did: did.clone(), channel: channel.clone(), text: text.clone() });
-                    if bot.log_messages {
-                        if let Some(log_channel) = bot.log_channel.as_ref().filter(|c| **c != channel) {
-                            let line = logging::message_line(&did, &channel, &text);
-                            if let Err(e) = colibri::post_message(&bot.client, &bot.session, log_channel, &line).await {
-                                log(&format!("could not log a message from {did}: {e}"));
-                            }
-                        }
+                    bot.messages.insert(uri, CachedMessage { did: did.clone(), text: text.clone() });
+                    if bot.logging.log_messages {
+                        let line = logging::message_line(&did, &channel, &text);
+                        bot.log_event(logging::LogEntry {
+                            category: logging::Category::Message,
+                            channel: Some(&channel),
+                            member: Some(&did),
+                            text: Some(&text),
+                            line: &line,
+                        }).await;
                     }
                     if let Some(idea) = suggestions::suggestion_text(&text) {
                         handle_suggestion(bot, &did, idea).await;
@@ -1941,21 +2052,124 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                     }
                 }
                 Some(Ok(Frame::MessageUpdate { channel, did, text, uri, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
-                    let old = bot.messages.get(&uri).map(|m| m.text.clone());
-                    bot.messages.insert(uri, CachedMessage { did: did.clone(), channel: channel.clone(), text: text.clone() });
-                    if let Some(old) = old.filter(|old| *old != text) {
-                        let line = logging::edit_line(&did, &channel, &old, &text);
-                        log_to_channel(&bot.client, &bot.session, &bot.space, &line).await;
+                    let old = bot.messages.insert(uri, CachedMessage { did: did.clone(), text: text.clone() }).map(|m| m.text);
+                    if old.as_deref() != Some(text.as_str()) {
+                        let ignored_old = old.as_deref().is_some_and(|old| bot.logging.is_ignored_prefix(old));
+                        if !ignored_old {
+                            let line = logging::edit_line(&did, &channel, old.as_deref().unwrap_or("(unknown)"), &text);
+                            bot.log_event(logging::LogEntry {
+                                category: logging::Category::Message,
+                                channel: Some(&channel),
+                                member: Some(&did),
+                                text: Some(&text),
+                                line: &line,
+                            }).await;
+                        }
                     }
                 }
-                Some(Ok(Frame::MessageDelete { channel, uri })) if bot.channels.contains(&channel) => {
-                    if let Some(old) = bot.messages.remove(&uri) {
-                        let line = logging::delete_line(&old.did, &old.channel, Some(&old.text));
-                        log_to_channel(&bot.client, &bot.session, &bot.space, &line).await;
+                Some(Ok(Frame::MessageDelete { channel, uri, author })) if bot.channels.contains(&channel) => {
+                    let old = bot.messages.remove(&uri);
+                    let (did, text) = match old {
+                        Some(old) => (old.did, Some(old.text)),
+                        None => {
+                            let did = if author.is_empty() {
+                                colibri::parse_message_uri(&uri).map(|target| target.author).unwrap_or_default()
+                            } else {
+                                author
+                            };
+                            (did, None)
+                        }
+                    };
+                    if !did.is_empty() {
+                        let line = logging::delete_line(&did, &channel, text.as_deref());
+                        bot.log_event(logging::LogEntry {
+                            category: logging::Category::Message,
+                            channel: Some(&channel),
+                            member: Some(&did),
+                            text: text.as_deref(),
+                            line: &line,
+                        }).await;
                     }
                     if let Some(entry) = bot.starboard.get(&bot.space, &uri).cloned() {
                         remove_starboard_entry(bot, entry, "source message deleted").await;
                     }
+                }
+                Some(Ok(Frame::ChannelEvent { community, channel, name, change, is_text })) if community == bot.space => {
+                    match change {
+                        events::Change::Create if is_text && !bot.channels.contains(&channel) => bot.channels.push(channel.clone()),
+                        events::Change::Delete => bot.channels.retain(|c| c != &channel),
+                        _ => {}
+                    }
+                    let old_name = bot.channel_names.get(&channel).cloned();
+                    let resolved = if change == events::Change::Delete {
+                        old_name
+                    } else if !name.is_empty() {
+                        bot.channel_names.insert(channel.clone(), name.clone());
+                        Some(name)
+                    } else {
+                        let channel_result = colibri::get_channel(&bot.client, &bot.session, &channel).await;
+                        match channel_result {
+                            Ok(info) if !info.name.is_empty() => {
+                                bot.channel_names.insert(channel.clone(), info.name.clone());
+                                Some(info.name)
+                            }
+                            Ok(_) => old_name,
+                            Err(e) => {
+                                log(&format!("could not read channel name for logging: {e}"));
+                                old_name
+                            }
+                        }
+                    };
+                    let line = logging::channel_event_line(change, &channel, resolved.as_deref());
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Server,
+                        channel: Some(&channel),
+                        member: None,
+                        text: None,
+                        line: &line,
+                    }).await;
+                }
+                Some(Ok(Frame::RoleEvent { community, rkey, name, change })) if community == bot.space => {
+                    let old_name = bot.role_names.get(&rkey).cloned();
+                    let resolved = if change == events::Change::Delete {
+                        old_name
+                    } else if !name.is_empty() {
+                        bot.role_names.insert(rkey.clone(), name.clone());
+                        Some(name)
+                    } else {
+                        let roles_result = colibri::list_roles(&bot.client, &bot.session, &bot.space).await;
+                        match roles_result {
+                            Ok(roles) => {
+                                let refreshed: HashMap<String, String> = roles.into_iter().map(|r| (r.rkey, r.name)).collect();
+                                let found = refreshed.get(&rkey).cloned();
+                                bot.role_names = refreshed;
+                                found.or(old_name)
+                            }
+                            Err(e) => {
+                                log(&format!("could not refresh role names for logging: {e}"));
+                                old_name
+                            }
+                        }
+                    };
+                    let line = logging::role_event_line(change, &rkey, resolved.as_deref());
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Server,
+                        channel: None,
+                        member: None,
+                        text: None,
+                        line: &line,
+                    }).await;
+                }
+                Some(Ok(Frame::ModerationAction { community, action, subject, moderator, reason })) if community == bot.space => {
+                    log(&format!("moderation event: {action} {subject}"));
+                    let line = logging::moderation_line(&action, &subject, &moderator, reason.as_deref());
+                    bot.log_event(logging::LogEntry {
+                        category: logging::Category::Member,
+                        channel: None,
+                        member: Some(&subject),
+                        text: None,
+                        line: &line,
+                    }).await;
                 }
                 Some(Ok(Frame::Reaction { channel, actor, emoji, target_did, target_rkey, added })) if actor != bot.session.did => {
                     handle_reaction(bot, &channel, &actor, &emoji, &target_did, &target_rkey, added).await;

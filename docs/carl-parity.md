@@ -12,7 +12,7 @@ modules onto what a Colibri space bot can do.
 | Roles | Autoroles, sticky roles, delayed/timed roles, reaction roles, temproles, bulk role management | List-driven role sync, per-space `joinRoles`, sticky roles (30-day rejoin window, blacklist), reaction roles (normal/reversed/verify/unique/binding, with panels), delayed join roles and temproles implemented. |
 | Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns`, member notes (`mod notes|addnote|removenote`), `!report` to a reports channel, `mod purge` and `mod lockdown|unlockdown` implemented. Tempban lifts automatically from the persisted schedule while clyde is running; Colibri has no timeout/mute equivalent. |
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
-| Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave and moderation logs to a log channel; optional every-message log; edits and deletes logged using a small in-memory cache. Split channels and richer event filters are an open issue. |
+| Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave, member updates, role changes, kick/ban/unban, channel and role events, and message edits/deletes logged with category channels (messages, members, joins/leaves, server) falling back to one log channel, plus channel/member ignore lists and ignored prefixes. |
 | Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies with `{user}`/`{space}`/`{random: ...}` variables, keyword triggers, and built-in `!help`. Richer scripting is an open issue. |
 | Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`. General feeds and repeaters are open issues. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
@@ -128,10 +128,34 @@ modules onto what a Colibri space bot can do.
   message's channel space-ref, because `community.blockMessage` is not present
   on current Colibri AppViews. All writes honour `COLIBRI_BOT_DRY_RUN`.
 
+## Richer logging (issue #54)
+
+- Split log channels: `logMessageChannel`, `logMemberChannel`, `logJoinChannel`
+  and `logServerChannel` (CLI `--log-message-channel`, `--log-member-channel`,
+  `--log-join-channel`, `--log-server-channel`). Any category without its own
+  channel falls back to `logChannel` (`--log`).
+- Event routing: message creates (when `logMessages` is on), edits and deletes
+  go to messages; member updates, role changes on members and AppView moderation
+  events (kick, ban, unban) go to members; joins and leaves go to join/leave;
+  channel create/update/delete and role create/update/delete events go to
+  server. Role changes show readable role names when known.
+- Ignore filters: `logIgnoreChannels` (`--log-ignore-channel`),
+  `logIgnoreMembers` (`--log-ignore-member`) and `logIgnorePrefixes`
+  (`--log-ignore-prefix`, repeatable) suppress matching logs. Prefixes are
+  matched against trimmed message text; edits whose old or new text starts with
+  an ignored prefix are skipped. Message logs are not echoed into the channel
+  the message came from.
+- Event parsing now covers `memberEvent` updates, `moderationEvent`,
+  `channelEvent`, `roleEvent`, and the AppView's real delete frame (`subject` /
+  `subjectUri`). Non-cached deletes are still logged with the author from the
+  frame.
+- All writes honour `COLIBRI_BOT_DRY_RUN`; unit tests cover frame parsing,
+  channel routing/fallback, ignore filtering, formatting and dry-run logging.
+
 ## Open issues
 
 The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48 and #49 are now implemented in the parity batches above):
+#46, #47, #48, #49 and #54 are now implemented in the parity batches above):
 
 | Issue | Feature |
 | --- | --- |
@@ -139,7 +163,6 @@ The remaining Carl-style modules were filed as GitHub issues (issues #45,
 | #51 | Repeating announcements and scheduled messages |
 | #52 | External feeds and notifications |
 | #53 | Richer custom commands and triggers (TagScript-like) |
-| #54 | Richer logging with split channels and event filters |
 | #55 | Utility commands and built-in help |
 
 ## Colibri capability notes

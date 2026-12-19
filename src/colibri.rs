@@ -4,6 +4,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub const DEFAULT_APPVIEW_DID: &str = "did:web:api.colibri.social#colibri_appview";
 pub const MESSAGE_COLLECTION: &str = "social.colibri.beta.message";
@@ -558,14 +559,30 @@ pub async fn unban(http: &reqwest::Client, s: &Session, space: &str, subject: &s
 
 /// The space-refs of a community's text channels.
 pub async fn text_channels(http: &reqwest::Client, s: &Session, space: &str) -> Result<Vec<String>> {
+    Ok(text_channels_with_names(http, s, space).await?.0)
+}
+
+/// The space-refs and names of a community's text channels.
+pub async fn text_channels_with_names(http: &reqwest::Client, s: &Session, space: &str) -> Result<(Vec<String>, HashMap<String, String>)> {
     let page = appview_get(http, s, "social.colibri.beta.community.listChannels", &[("community", space.to_string())]).await?;
-    Ok(page["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["type"].as_str() == Some("social.colibri.beta.channel.text"))
-        .filter_map(|c| c["space"].as_str().map(str::to_string))
-        .collect())
+    Ok(parse_text_channels(&page))
+}
+
+/// Reads the text channels and their names out of a `community.listChannels` response.
+pub fn parse_text_channels(value: &Value) -> (Vec<String>, HashMap<String, String>) {
+    let mut channels = Vec::new();
+    let mut names = HashMap::new();
+    for channel in value["channels"].as_array().into_iter().flatten() {
+        if channel["type"].as_str() != Some("social.colibri.beta.channel.text") {
+            continue;
+        }
+        let Some(space) = channel["space"].as_str() else { continue };
+        channels.push(space.to_string());
+        if let Some(name) = channel["name"].as_str().filter(|name| !name.is_empty()) {
+            names.insert(space.to_string(), name.to_string());
+        }
+    }
+    (channels, names)
 }
 
 /// Reads one channel's name and current permission overrides.
@@ -766,6 +783,22 @@ mod tests {
         assert_eq!(hide_message(&http, &s, channel, &target, None).await.unwrap(), Write::DryRun);
         assert_eq!(update_channel_overrides(&http, &s, channel, &[]).await.unwrap(), Write::DryRun);
         assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[test]
+    fn parse_text_channels_keeps_text_refs_and_names() {
+        let page = json!({
+            "channels": [
+                { "space": "at:space/s/text/1", "type": "social.colibri.beta.channel.text", "name": "general" },
+                { "space": "at:space/s/voice/2", "type": "social.colibri.beta.channel.voice", "name": "lounge" },
+                { "space": "at:space/s/text/3", "type": "social.colibri.beta.channel.text", "name": "" }
+            ]
+        });
+        let (refs, names) = parse_text_channels(&page);
+        assert_eq!(refs, vec!["at:space/s/text/1".to_string(), "at:space/s/text/3".to_string()]);
+        assert_eq!(names.get("at:space/s/text/1").map(String::as_str), Some("general"));
+        assert!(!names.contains_key("at:space/s/voice/2"));
+        assert!(!names.contains_key("at:space/s/text/3"));
     }
 
     #[test]

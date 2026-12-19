@@ -48,7 +48,50 @@
           },
           "logChannel": {
             "type": "string",
-            "description": "Channel space-ref (at:space/...) that membership and moderation actions are logged to. Optional."
+            "description": "Default channel space-ref (at:space/...) for all log categories. Optional."
+          },
+          "logMessageChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) for message create/edit/delete logs. Falls back to logChannel. Optional."
+          },
+          "logMemberChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) for role changes, member updates and moderation logs. Falls back to logChannel. Optional."
+          },
+          "logJoinChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) for joins and leaves. Falls back to logChannel. Optional."
+          },
+          "logServerChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) for channel and role server changes. Falls back to logChannel. Optional."
+          },
+          "logIgnoreChannels": {
+            "type": "array",
+            "description": "Channels whose events are never logged.",
+            "maxLength": 100,
+            "items": {
+              "type": "string"
+            }
+          },
+          "logIgnoreMembers": {
+            "type": "array",
+            "description": "Members whose events are never logged.",
+            "maxLength": 500,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
+          },
+          "logIgnorePrefixes": {
+            "type": "array",
+            "description": "Message prefixes that are never logged.",
+            "maxLength": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
           },
           "commands": {
             "type": "array",

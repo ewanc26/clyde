@@ -15,7 +15,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
 - **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
-- **Logging:** joins, leaves, moderation actions, optional every-message logging, and message edits/deletes to a log channel.
+- **Logging:** split channels for messages, members (role changes, member updates, kicks/bans/unbans), joins/leaves and server changes (channels and roles) with the single log channel as fallback; optional every-message logging, message edits/deletes, ignore lists for channels/members and ignored prefixes.
 - **Custom commands and triggers:** `!name` replies and keyword triggers with variables, plus a built-in `!help`.
 - **Streamplace announcements:** livestream announcements via Jetstream in the space's announcement channel (`clyde jetstream`).
 
@@ -111,8 +111,15 @@ cargo run --release -- set-avatar      # set the profile picture
 --welcome-message TEXT                   welcome template
 --farewell CHANNEL                       channel for farewell messages
 --farewell-message TEXT                  farewell template
---log CHANNEL                            channel for membership and moderation logs
---log-messages true|false                also log every message to the log channel
+--log CHANNEL                            default channel for all logs
+--log-message-channel CHANNEL            channel for message logs (falls back to --log)
+--log-member-channel CHANNEL             channel for role/member/moderation logs (falls back to --log)
+--log-join-channel CHANNEL               channel for join and leave logs (falls back to --log)
+--log-server-channel CHANNEL             channel for channel and role server logs (falls back to --log)
+--log-ignore-channel CHANNEL             channel whose events are not logged (repeatable)
+--log-ignore-member DID                  member whose events are not logged (repeatable)
+--log-ignore-prefix PREFIX               message prefix that is not logged (repeatable)
+--log-messages true|false                also log every message to the message log channel
 --join-role NAME                         role granted to every joiner (repeatable)
 --sticky-roles true|false                restore roles on rejoin within 30 days
 --sticky-blacklist NAME                  role never restored by sticky roles (repeatable)
@@ -127,11 +134,13 @@ cargo run --release -- set-avatar      # set the profile picture
 --starboard-threshold N                  stars needed to echo a message (default 3, min 1)
 ```
 
-Each flag updates one setting; omitted flags keep their stored values. Repeatable flags (`--join-role`, `--sticky-blacklist` and `--automod-word`) add entries and ignore duplicates, rather than replacing the list.
+Each flag updates one setting; omitted flags keep their stored values. Repeatable flags (`--join-role`, `--sticky-blacklist`, `--automod-word`, `--log-ignore-channel`, `--log-ignore-member` and `--log-ignore-prefix`) add entries and ignore duplicates, rather than replacing the list.
 
 `command`, `trigger`, `rr` and `timedrole` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. The bot reads stored settings and bindings when it starts, so restart it after changing commands, triggers, reaction roles, timed roles or any per-space setting.
 
 `mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
+
+Logging channels are split by category: messages (creates when `--log-messages true`, plus edits and deletes), members (role changes, member updates and kick/ban/unban events), joins/leaves, and server changes (channel and role create/update/delete events). Any category without its own channel falls back to `--log`. Ignore lists suppress matching events: `--log-ignore-channel` drops events from that channel, `--log-ignore-member` drops events about that DID, and `--log-ignore-prefix` drops message logs whose text starts with the prefix. Message logs are never echoed into their own source channel. Log lines are posted as `📝 ...` and honour `COLIBRI_BOT_DRY_RUN`.
 
 `mod notes [DID]` lists member notes for the space (optionally filtered to one member); `mod addnote DID NOTE...` saves a note and `mod removenote RKEY` deletes one by record key. `!report [MESSAGE_URI] REASON...` posts a report to the channel set with `--reports`. `mod purge CHANNEL` hides the channel's newest matching messages (`--author DID`, `--links`, `--limit 1..100`, default 50) using Colibri's `hidden` label. `mod lockdown CHANNEL` and `mod unlockdown CHANNEL` deny or restore `message.send` for the default role on that channel. Requires a bot role with moderation/label and channel management permissions.
 
@@ -167,7 +176,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 
