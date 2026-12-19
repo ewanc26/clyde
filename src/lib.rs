@@ -18,6 +18,8 @@ pub mod png;
 pub mod profile;
 pub mod logging;
 pub mod settings;
+pub mod sticky;
+pub mod template;
 pub mod welcome;
 pub mod time;
 pub mod tls;

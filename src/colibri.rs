@@ -219,6 +219,21 @@ pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, te
     Ok(Write::Applied)
 }
 
+/// Hides (moderates) a message in a space by writing a moderation label.
+pub async fn block_message(http: &reqwest::Client, s: &Session, space: &str, message: &str) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    appview_post(
+        http,
+        s,
+        "social.colibri.beta.community.blockMessage",
+        &json!({ "community": space, "message": message }),
+    )
+    .await?;
+    Ok(Write::Applied)
+}
+
 pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, did: &str, roles: &[String]) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
@@ -366,6 +381,15 @@ mod tests {
         let (url, server) = counting_server().await;
         let http = reqwest::Client::new();
         let result = set_member_roles(&http, &session(url, true), "did:plc:space", "did:plc:m", &["r".into()]).await;
+        assert_eq!(result.unwrap(), Write::DryRun);
+        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[tokio::test]
+    async fn dry_run_sends_no_moderation_write() {
+        let (url, server) = counting_server().await;
+        let http = reqwest::Client::new();
+        let result = block_message(&http, &session(url, true), "did:plc:space", "at://did:plc:a/social.colibri.beta.message/3k").await;
         assert_eq!(result.unwrap(), Write::DryRun);
         assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
     }

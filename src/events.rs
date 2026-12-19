@@ -28,8 +28,14 @@ pub type Reader = SplitStream<Socket>;
 pub enum Frame {
     Subscribed,
     MemberJoin { community: String, did: String, roles: Vec<String> },
+    /// A member left the community (or was kicked or banned).
+    MemberLeave { community: String, did: String },
     /// A message was created in a subscribed channel.
     MessageCreate { channel: String, did: String, text: String, uri: String, created_at: String },
+    /// A message was edited in a subscribed channel.
+    MessageUpdate { channel: String, did: String, text: String, uri: String, created_at: String },
+    /// A message was deleted (or its record key is known) in a subscribed channel.
+    MessageDelete { channel: String, uri: String },
     Error(String),
     Other,
 }
@@ -40,34 +46,64 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
     let kind = v["$type"].as_str()?;
     Some(match kind {
         "social.colibri.beta.sync.defs#subscribed" => Frame::Subscribed,
-        "social.colibri.beta.sync.defs#memberEvent" if v["event"].as_str() == Some("join") => {
+        "social.colibri.beta.sync.defs#memberEvent" => {
             let community = v["community"].as_str().unwrap_or_default().to_string();
+            let event = v["event"].as_str().unwrap_or_default();
             let member = &v["member"];
             let did = member["subject"]
                 .as_str()
                 .or_else(|| member["actor"]["did"].as_str())
+                .or_else(|| v["subject"].as_str())
+                .or_else(|| v["memberDid"].as_str())
                 .unwrap_or_default()
                 .to_string();
-            let roles = member["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             if did.is_empty() || community.is_empty() {
                 Frame::Other
-            } else {
+            } else if event == "join" {
+                let roles = member["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
                 Frame::MemberJoin { community, did, roles }
+            } else if event == "leave" {
+                Frame::MemberLeave { community, did }
+            } else {
+                Frame::Other
             }
         }
-        "social.colibri.beta.sync.defs#messageEvent" if v["event"].as_str() == Some("create") => {
+        "social.colibri.beta.sync.defs#messageEvent" => {
+            let event = v["event"].as_str().unwrap_or_default();
             let msg = &v["message"];
-            let did = msg["author"]["did"].as_str().unwrap_or_default().to_string();
-            let channel = v["channel"].as_str().unwrap_or_default().to_string();
-            if did.is_empty() || channel.is_empty() {
-                Frame::Other
+            let channel = msg["channel"]
+                .as_str()
+                .or_else(|| v["channel"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            if event == "delete" {
+                let uri = msg["uri"]
+                    .as_str()
+                    .or_else(|| v["uri"].as_str())
+                    .or_else(|| msg["rkey"].as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if channel.is_empty() || uri.is_empty() {
+                    Frame::Other
+                } else {
+                    Frame::MessageDelete { channel, uri }
+                }
             } else {
-                Frame::MessageCreate {
-                    channel,
-                    did,
-                    text: msg["text"].as_str().unwrap_or_default().to_string(),
-                    uri: msg["uri"].as_str().unwrap_or_default().to_string(),
-                    created_at: msg["createdAt"].as_str().unwrap_or_default().to_string(),
+                let did = msg["author"]["did"].as_str().unwrap_or_default().to_string();
+                let uri = msg["uri"].as_str().unwrap_or_default().to_string();
+                if did.is_empty() || channel.is_empty() {
+                    Frame::Other
+                } else {
+                    let text = msg["text"].as_str().unwrap_or_default().to_string();
+                    let created_at = msg["createdAt"].as_str().unwrap_or_default().to_string();
+                    let edited = msg["edited"].as_bool().unwrap_or(false);
+                    if event == "update" || event == "edit" || edited {
+                        Frame::MessageUpdate { channel, did, text, uri, created_at }
+                    } else if event == "create" || event == "upsert" {
+                        Frame::MessageCreate { channel, did, text, uri, created_at }
+                    } else {
+                        Frame::Other
+                    }
                 }
             }
         }
@@ -139,9 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn leaves_and_updates_are_not_joins() {
+    fn parses_leaves_and_ignores_role_updates() {
         let leave = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"leave","community":"did:plc:s","subject":"did:plc:x"}"#;
-        assert_eq!(parse_frame(leave), Some(Frame::Other));
+        assert_eq!(parse_frame(leave), Some(Frame::MemberLeave { community: "did:plc:s".into(), did: "did:plc:x".into() }));
         let update = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"update","community":"did:plc:s","member":{"subject":"did:plc:x","roles":[]}}"#;
         assert_eq!(parse_frame(update), Some(Frame::Other));
     }
@@ -163,11 +199,17 @@ mod tests {
     }
 
     /// A real `memberEvent` leave frame from the same sandbox. A kick or ban
-    /// arrives as a leave with a top-level `subject`, so it is not a join.
+    /// arrives as a leave with a top-level `subject`.
     #[test]
-    fn ignores_a_real_leave_frame_from_the_appview() {
+    fn parses_a_real_leave_frame_from_the_appview() {
         let raw = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"leave","community":"did:plc:5z6trif7v5uk3wrsq67dvb2u","subject":"did:plc:grco7z4wyhopb3a35yt7ha6p"}"#;
-        assert_eq!(parse_frame(raw), Some(Frame::Other));
+        assert_eq!(
+            parse_frame(raw),
+            Some(Frame::MemberLeave {
+                community: "did:plc:5z6trif7v5uk3wrsq67dvb2u".into(),
+                did: "did:plc:grco7z4wyhopb3a35yt7ha6p".into(),
+            })
+        );
     }
 
     /// A real `moderationEvent` from the same sandbox, following a kick with a
@@ -204,6 +246,25 @@ mod tests {
         );
         let delete = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"delete","channel":"did:plc:ch"}"#;
         assert_eq!(parse_frame(delete), Some(Frame::Other));
+        let delete_with_uri = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"delete","channel":"did:plc:ch",
+            "message":{"uri":"at://did:plc:a/social.colibri.beta.message/3k"}}"#;
+        assert_eq!(
+            parse_frame(delete_with_uri),
+            Some(Frame::MessageDelete { channel: "did:plc:ch".into(), uri: "at://did:plc:a/social.colibri.beta.message/3k".into() })
+        );
+        let edit = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"update","channel":"did:plc:ch",
+            "message":{"uri":"at://did:plc:a/social.colibri.beta.message/3k","author":{"did":"did:plc:a"},"text":"fixed",
+            "createdAt":"2026-12-18T20:00:00Z","edited":true}}"#;
+        assert_eq!(
+            parse_frame(edit),
+            Some(Frame::MessageUpdate {
+                channel: "did:plc:ch".into(),
+                did: "did:plc:a".into(),
+                text: "fixed".into(),
+                uri: "at://did:plc:a/social.colibri.beta.message/3k".into(),
+                created_at: "2026-12-18T20:00:00Z".into(),
+            })
+        );
     }
 
     /// A real `messageEvent` create frame, captured from the Colibri AppView sandbox

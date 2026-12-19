@@ -53,6 +53,49 @@ pub struct Outcome {
     pub failed: usize,
 }
 
+/// Grants the role to every listed member who lacks it, returning the members read
+/// (with roles updated for grants that actually landed). A failure on one member is
+/// logged and counted, and the run carries on.
+pub async fn reconcile_members(
+    http: &reqwest::Client,
+    session: &Session,
+    space: &str,
+    listed: &HashSet<String>,
+    role_key: &str,
+    log: &impl Fn(&str),
+) -> Result<(Outcome, Vec<Member>)> {
+    let mut members = colibri::list_members(http, session, space).await?;
+    let mut outcome = Outcome { checked: members.len(), ..Outcome::default() };
+    let plan: Vec<(String, Vec<String>)> = plan_grants(&members, listed, role_key)
+        .into_iter()
+        .map(|(m, next)| (m.did.clone(), next))
+        .collect();
+    let mut applied: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (did, next) in plan {
+        match colibri::set_member_roles(http, session, space, &did, &next).await {
+            Ok(colibri::Write::Applied) => {
+                outcome.granted += 1;
+                log(&format!("granted role to {did}"));
+                applied.insert(did, next);
+            }
+            Ok(colibri::Write::DryRun) => {
+                outcome.would_grant += 1;
+                log(&format!("[dry run] would grant role to {did}"));
+            }
+            Err(e) => {
+                outcome.failed += 1;
+                log(&format!("could not grant role to {did}: {e}"));
+            }
+        }
+    }
+    for member in &mut members {
+        if let Some(next) = applied.remove(&member.did) {
+            member.roles = next;
+        }
+    }
+    Ok((outcome, members))
+}
+
 /// Grants the role to every listed member who lacks it. A failure on one member
 /// is logged and counted, and the run carries on.
 pub async fn reconcile(
@@ -63,25 +106,7 @@ pub async fn reconcile(
     role_key: &str,
     log: &impl Fn(&str),
 ) -> Result<Outcome> {
-    let members = colibri::list_members(http, session, space).await?;
-    let mut outcome = Outcome { checked: members.len(), ..Outcome::default() };
-    for (member, next) in plan_grants(&members, listed, role_key) {
-        match colibri::set_member_roles(http, session, space, &member.did, &next).await {
-            Ok(colibri::Write::Applied) => {
-                outcome.granted += 1;
-                log(&format!("granted role to {}", member.did));
-            }
-            Ok(colibri::Write::DryRun) => {
-                outcome.would_grant += 1;
-                log(&format!("[dry run] would grant role to {}", member.did));
-            }
-            Err(e) => {
-                outcome.failed += 1;
-                log(&format!("could not grant role to {}: {e}", member.did));
-            }
-        }
-    }
-    Ok(outcome)
+    Ok(reconcile_members(http, session, space, listed, role_key, log).await?.0)
 }
 
 #[cfg(test)]

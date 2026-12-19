@@ -43,6 +43,17 @@ fn words_in(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+/// A short human-readable description of the hits, used in case reasons and logs.
+pub fn describe_hits(hits: &[Hit]) -> String {
+    hits.iter()
+        .map(|h| match h {
+            Hit::Word(w) => format!("word \"{w}\""),
+            Hit::Spam { messages_in_window } => format!("{messages_in_window} messages in window"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Checks one message. Returns every rule it trips.
 pub fn check(rules: &Rules, history: &mut History, author: &str, text: &str, now_ms: i64) -> Vec<Hit> {
     let mut hits = Vec::new();
@@ -83,6 +94,12 @@ mod tests {
         assert_eq!(check(&rules(), &mut h, "did:a", "hi", 400), vec![Hit::Spam { messages_in_window: 4 }]);
         // Well after the window, the count resets.
         assert!(check(&rules(), &mut h, "did:a", "hi", 100_000).is_empty());
+    }
+
+    #[test]
+    fn hit_descriptions_are_readable() {
+        assert_eq!(describe_hits(&[Hit::Word("spamword".into())]), "word \"spamword\"");
+        assert_eq!(describe_hits(&[Hit::Spam { messages_in_window: 6 }]), "6 messages in window");
     }
 
     #[test]

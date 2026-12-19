@@ -11,6 +11,40 @@ use serde_json::{json, Value};
 
 pub const SETTINGS_NSID: &str = "uk.ewancroft.clyde.spaceSettings";
 
+/// What automod does when a message trips a rule. Absent means log only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutomodAction {
+    Log,
+    Hide,
+    Warn,
+    Kick,
+    Ban,
+}
+
+impl AutomodAction {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "log" => Some(Self::Log),
+            "hide" => Some(Self::Hide),
+            "warn" => Some(Self::Warn),
+            "kick" => Some(Self::Kick),
+            "ban" => Some(Self::Ban),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Hide => "hide",
+            Self::Warn => "warn",
+            Self::Kick => "kick",
+            Self::Ban => "ban",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceSettings {
@@ -41,6 +75,37 @@ pub struct SpaceSettings {
     /// Custom `!name` replies that the bot posts in text channels. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Command>,
+    /// Custom welcome template. `{user}`, `{space}` and `{random: a ~ b}` are substituted. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome_message: Option<String>,
+    /// Channel (space-ref) that a farewell message is posted to when a member leaves. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farewell_channel: Option<String>,
+    /// Custom farewell template. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farewell_message: Option<String>,
+    /// Re-grant roles a member held before leaving, if they rejoin within 30 days. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sticky_roles: bool,
+    /// Roles (by name) that sticky roles never restores. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sticky_role_blacklist: Vec<String>,
+    /// Extra automod word-list entries for this space. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automod_words: Vec<String>,
+    /// What automod does on a hit. Absent means log only. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automod_action: Option<AutomodAction>,
+    /// Keyword triggers: a message containing `contains` gets `reply`. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Trigger>,
+}
+
+/// One keyword trigger: a message containing `contains` (case-insensitive) gets `reply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trigger {
+    pub contains: String,
+    pub reply: String,
 }
 
 /// One custom reply: a member posts `!name` and the bot posts `reply`.
@@ -67,6 +132,7 @@ impl SpaceSettings {
         for (field, channel) in [
             ("announceChannel", &self.announce_channel),
             ("welcomeChannel", &self.welcome_channel),
+            ("farewellChannel", &self.farewell_channel),
             ("logChannel", &self.log_channel),
         ] {
             if let Some(channel) = channel {
@@ -100,6 +166,45 @@ impl SpaceSettings {
             }
             if c.reply.trim().is_empty() || c.reply.chars().count() > 500 {
                 bail!("the reply for command \"{}\" must be 1 to 500 characters", c.name);
+            }
+        }
+        for (field, message) in [("welcomeMessage", &self.welcome_message), ("farewellMessage", &self.farewell_message)] {
+            if let Some(m) = message {
+                if m.trim().is_empty() || m.chars().count() > 2000 {
+                    bail!("{field} must be 1 to 2000 characters");
+                }
+            }
+        }
+        let mut blacklist = std::collections::BTreeSet::new();
+        for role in &self.sticky_role_blacklist {
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("sticky blacklist roles must be 1 to 100 characters, got \"{role}\"");
+            }
+            if !blacklist.insert(role) {
+                bail!("sticky blacklist role \"{role}\" is listed twice");
+            }
+        }
+        let mut words = std::collections::BTreeSet::new();
+        for word in &self.automod_words {
+            let trimmed = word.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 100 {
+                bail!("automod words must be 1 to 100 characters, got \"{word}\"");
+            }
+            if !words.insert(trimmed.to_lowercase()) {
+                bail!("automod word \"{word}\" is listed twice");
+            }
+        }
+        let mut phrases = std::collections::BTreeSet::new();
+        for t in &self.triggers {
+            let phrase = t.contains.trim();
+            if phrase.is_empty() || phrase.chars().count() > 100 {
+                bail!("trigger phrases must be 1 to 100 characters, got \"{}\"", t.contains);
+            }
+            if !phrases.insert(phrase.to_lowercase()) {
+                bail!("trigger \"{}\" is listed twice", t.contains);
+            }
+            if t.reply.trim().is_empty() || t.reply.chars().count() > 500 {
+                bail!("the reply for trigger \"{}\" must be 1 to 500 characters", t.contains);
             }
         }
         Ok(())
@@ -183,6 +288,14 @@ mod tests {
             join_roles: vec![],
             log_messages: false,
             commands: vec![],
+            welcome_message: None,
+            farewell_channel: None,
+            farewell_message: None,
+            sticky_roles: false,
+            sticky_role_blacklist: vec![],
+            automod_words: vec![],
+            automod_action: None,
+            triggers: vec![],
         }
     }
 

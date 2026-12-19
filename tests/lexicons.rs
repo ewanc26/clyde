@@ -59,6 +59,14 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         join_roles: vec!["Member".into()],
         log_messages: false,
         commands: vec![clyde::settings::Command { name: "rules".into(), reply: "Be kind to each other.".into() }],
+        welcome_message: Some("Welcome {user}".into()),
+        farewell_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222j".into()),
+        farewell_message: Some("Bye {user}".into()),
+        sticky_roles: true,
+        sticky_role_blacklist: vec!["Owner".into()],
+        automod_words: vec!["spamword".into()],
+        automod_action: Some(clyde::settings::AutomodAction::Hide),
+        triggers: vec![clyde::settings::Trigger { contains: "hello".into(), reply: "Hi {user}!".into() }],
     };
     settings.validate().unwrap();
     check_record(SETTINGS_LEXICON, &settings.to_record());
@@ -77,13 +85,21 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         join_roles: vec!["Member".into()],
         log_messages: false,
         commands: vec![],
+        welcome_message: None,
+        farewell_channel: None,
+        farewell_message: None,
+        sticky_roles: false,
+        sticky_role_blacklist: vec![],
+        automod_words: vec![],
+        automod_action: None,
+        triggers: vec![],
     };
     check_record(SETTINGS_LEXICON, &settings.to_record());
 }
 
 #[test]
 fn case_record_matches_its_lexicon_for_every_action() {
-    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban] {
+    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban, CaseAction::Softban] {
         let case = Case {
             space: "did:plc:space".into(),
             action,

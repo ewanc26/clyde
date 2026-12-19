@@ -8,3 +8,5 @@ target
 .clyde-jetstream-cursor
 .clyde-jetstream-cursor.tmp
 .clyde-announced
+.clyde-sticky-roles.json
+.clyde-sticky-roles.tmp

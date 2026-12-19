@@ -72,6 +72,47 @@
           "logMessages": {
             "type": "boolean",
             "description": "Whether each message in a text channel is also written to the log channel."
+          },
+          "welcomeMessage": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "Custom welcome message template. Optional."
+          },
+          "farewellChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) that farewell messages are posted to. Optional."
+          },
+          "farewellMessage": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "Custom farewell message template. Optional."
+          },
+          "stickyRoles": {
+            "type": "boolean",
+            "description": "Whether roles are restored when a member rejoins within 30 days."
+          },
+          "stickyRoleBlacklist": {
+            "type": "array",
+            "description": "Role names sticky roles never restores.",
+            "maxLength": 50,
+            "items": { "type": "string", "maxLength": 100, "minLength": 1 }
+          },
+          "automodWords": {
+            "type": "array",
+            "description": "Extra automod word-list entries for this space.",
+            "maxLength": 100,
+            "items": { "type": "string", "maxLength": 100, "minLength": 1 }
+          },
+          "automodAction": {
+            "type": "string",
+            "knownValues": ["log", "hide", "warn", "kick", "ban"],
+            "description": "What automod does on a hit. Absent means log only."
+          },
+          "triggers": {
+            "type": "array",
+            "description": "Keyword triggers that get a reply when a message contains the phrase.",
+            "maxLength": 100,
+            "items": { "type": "ref", "ref": "#trigger" }
           }
         }
       }
@@ -87,6 +128,24 @@
           "type": "string",
           "maxLength": 32,
           "description": "Lowercase letters, digits, - and _."
+        },
+        "reply": {
+          "type": "string",
+          "maxGraphemes": 500,
+          "maxLength": 5000,
+          "minLength": 1
+        }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "required": ["contains", "reply"],
+      "properties": {
+        "contains": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Phrase that triggers the reply, matched case-insensitively."
         },
         "reply": {
           "type": "string",
