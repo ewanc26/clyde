@@ -353,6 +353,14 @@
           "type": "integer",
           "minimum": 1,
           "description": "Seconds between posts."
+        },
+        "rich": {
+          "type": "boolean",
+          "description": "Whether the rendered text is parsed as Markdown-like markup into Colibri facets. Optional."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the repeater is active. Defaults to true when absent."
         }
       }
     }

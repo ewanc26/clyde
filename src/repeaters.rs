@@ -155,6 +155,22 @@ impl Store {
         Ok(())
     }
 
+    /// Moves a repeater past its due occurrence without marking it posted.
+    /// Used while a repeater is disabled so re-enabling it resumes on a future
+    /// slot instead of posting a stale backlog.
+    pub fn advance(&mut self, space: &str, name: &str, now: u64, persist: bool) -> Result<()> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.space == space && e.name == name)
+            .ok_or_else(|| anyhow::anyhow!("no repeater state for {name} in {space}"))?;
+        entry.next_due_at = next_after(entry.next_due_at, now, entry.interval_seconds);
+        if persist {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<()> {
         if self.path.as_os_str().is_empty() {
             bail!("repeater state path is empty");
@@ -183,6 +199,8 @@ mod tests {
             channel: "at:space/did:plc:s/social.colibri.beta.channel.text/3n4general".into(),
             text: "Hello {space}".into(),
             interval_seconds,
+            rich: false,
+            enabled: true,
         }
     }
 
@@ -266,6 +284,21 @@ mod tests {
         store.sync("did:plc:s", &[], 3000, true).unwrap();
         assert!(store.all().is_empty());
         assert!(Store::load(&path).unwrap().all().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn advance_skips_a_paused_occurrence_without_marking_it_posted() {
+        let path = temp_path("advance");
+        let _ = std::fs::remove_file(&path);
+        let mut store = Store::load(&path).unwrap();
+        store.sync("did:plc:s", &[repeater("paused", 60)], 1000, true).unwrap();
+        store.advance("did:plc:s", "paused", 1060, true).unwrap();
+        let entry = store.get("did:plc:s", "paused").unwrap();
+        assert_eq!(entry.last_posted_at, None);
+        assert_eq!(entry.next_due_at, 1120);
+        assert!(Store::load(&path).unwrap().due("did:plc:s", 1060).is_empty());
+        assert_eq!(Store::load(&path).unwrap().due("did:plc:s", 1120).len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 

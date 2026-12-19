@@ -111,6 +111,14 @@ pub struct TimedRole {
     pub delay_seconds: u64,
 }
 
+fn default_repeater_enabled() -> bool {
+    true
+}
+
+fn repeater_enabled_default(enabled: &bool) -> bool {
+    *enabled
+}
+
 /// A repeating message posted to a channel every `interval_seconds`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +131,12 @@ pub struct Repeater {
     pub text: String,
     /// Seconds between posts, at least 1.
     pub interval_seconds: u64,
+    /// Whether the rendered text is parsed as Markdown-like markup into Colibri facets. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rich: bool,
+    /// Whether the repeater is active. Defaults to true when absent.
+    #[serde(default = "default_repeater_enabled", skip_serializing_if = "repeater_enabled_default")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -834,6 +848,8 @@ mod tests {
             channel: channel.into(),
             text: "Rules: {space}".into(),
             interval_seconds: 86_400,
+            rich: true,
+            enabled: true,
         });
         assert!(s.validate().is_ok());
         let record = s.to_record();
@@ -841,6 +857,8 @@ mod tests {
         assert_eq!(record["repeaters"][0]["channel"], channel);
         assert_eq!(record["repeaters"][0]["text"], "Rules: {space}");
         assert_eq!(record["repeaters"][0]["intervalSeconds"], 86_400);
+        assert_eq!(record["repeaters"][0]["rich"], true);
+        assert!(record["repeaters"][0].get("enabled").is_none(), "enabled=true is omitted");
         assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
 
         let legacy = json!({
@@ -849,6 +867,20 @@ mod tests {
             "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
         });
         assert!(SpaceSettings::from_record(&legacy).unwrap().repeaters.is_empty());
+
+        let legacy_repeater = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc",
+            "repeaters": [{ "name": "old", "channel": channel, "text": "Hi", "intervalSeconds": 60 }]
+        });
+        let decoded = SpaceSettings::from_record(&legacy_repeater).unwrap();
+        assert!(!decoded.repeaters[0].rich);
+        assert!(decoded.repeaters[0].enabled);
+        let mut disabled = s.clone();
+        disabled.repeaters[0].enabled = false;
+        assert_eq!(disabled.to_record()["repeaters"][0]["enabled"], false);
+        assert_eq!(SpaceSettings::from_record(&disabled.to_record()).unwrap(), disabled);
 
         let mut bad = s.clone();
         bad.repeaters[0].name = "Bad Name".into();

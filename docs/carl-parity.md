@@ -206,15 +206,24 @@ modules onto what a Colibri space bot can do.
 ## Repeating announcements and scheduled messages (issue #51)
 
 - Repeaters are stored in the space settings as `repeaters` entries with a
-  unique lowercase `name`, a `channel` space-ref, a message template `text`
-  and `intervalSeconds`. `clyde repeater list` lists them, `repeater add NAME
-  CHANNEL INTERVAL TEXT...` adds or replaces one (durations such as `30m`,
-  `2h` or `1d`), and `repeater remove NAME` deletes it.
+  unique lowercase `name`, a `channel` space-ref, a message template `text`,
+  `intervalSeconds`, optional `rich` (default false) and `enabled` (default
+  true) flags. `clyde repeater list` lists them (marking `[disabled]` and
+  `[rich]`), `repeater add NAME CHANNEL INTERVAL TEXT... [--rich]
+  [--disabled]` adds or replaces one (durations such as `30m`, `2h` or `1d`),
+  `repeater edit NAME [--channel CHANNEL] [--interval INTERVAL] [--text
+  TEXT...] [--rich|--plain] [--enable|--disable]` changes it in place,
+  `repeater enable|disable NAME` toggles it, and `repeater remove NAME`
+  deletes it.
 - `clyde run` checks due repeaters on start-up and every 5 seconds. A new
   repeater first posts one full interval after it is loaded. The rendered
   text supports `{space}` / `{server}`, `{channel}`, `{channel.id}` and
   `{channel.name}`, plus the template engine's `{random: ...}`, `{if: ...}`
-  and `{math: ...}` expressions.
+  and `{math: ...}` expressions. With `--rich` (or `edit --rich`), the
+  rendered message is parsed as Markdown-like markup into Colibri facets just
+  like rich custom commands. Disabled repeaters are skipped; due occurrences
+  are advanced to the next future slot without posting, so re-enabling does
+  not publish a backlog.
 - Next-run state is persisted in `.clyde-repeaters.json` (override with
   `COLIBRI_BOT_REPEATERS_FILE`). The next due time is saved after each
   successful post, so restarts keep the cadence and do not post the same

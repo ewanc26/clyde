@@ -1124,42 +1124,162 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     }
 }
 
-/// `clyde repeater list`, `add NAME CHANNEL INTERVAL TEXT...` and `remove NAME`.
-/// Repeaters live in the space's settings record and are posted by `clyde run`.
+/// `clyde repeater list`, `add ...`, `edit NAME ...`, `enable NAME`,
+/// `disable NAME` and `remove NAME`. Repeaters live in the space's settings
+/// record and are posted by `clyde run`.
 async fn repeater_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde repeater list | add NAME CHANNEL INTERVAL TEXT... | remove NAME";
+    let usage = "usage: clyde repeater list | add NAME CHANNEL INTERVAL TEXT... [--rich] [--disabled] | edit NAME [--channel CHANNEL] [--interval INTERVAL] [--text TEXT...] [--rich|--plain] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
-    let saved = match args {
-        [sub] if sub == "list" => {
+    let saved = match args.first().map(String::as_str) {
+        Some("list") => {
             for r in &stored.repeaters {
-                println!("{}  {}  every {}s  {}", r.name, r.channel, r.interval_seconds, r.text);
+                let mut markers = Vec::new();
+                if !r.enabled {
+                    markers.push("disabled");
+                }
+                if r.rich {
+                    markers.push("rich");
+                }
+                let marker = if markers.is_empty() { String::new() } else { format!("[{}] ", markers.join(" ")) };
+                println!("{}  {}  every {}s  {}{}", r.name, r.channel, r.interval_seconds, marker, r.text);
             }
             return Ok(());
         }
-        [sub, name, channel, raw_interval, text @ ..] if sub == "add" && !text.is_empty() => {
+        Some("add") => {
+            let mut rich = false;
+            let mut disabled = false;
+            let mut rest: Vec<String> = Vec::new();
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--rich" => rich = true,
+                    "--disabled" => disabled = true,
+                    _ => rest.push(arg.clone()),
+                }
+            }
+            let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let [name, channel, raw_interval, text @ ..] = rest_refs.as_slice() else { bail!("{usage}") };
+            if text.is_empty() {
+                bail!("{usage}");
+            }
             let name = name.trim().trim_start_matches('!').to_lowercase();
             let interval_seconds = duration::parse_duration(raw_interval)?;
             let text = text.join(" ");
             stored.repeaters.retain(|r| r.name != name);
             stored.repeaters.push(settings::Repeater {
                 name: name.clone(),
-                channel: channel.clone(),
+                channel: (*channel).to_string(),
                 text,
                 interval_seconds,
+                rich,
+                enabled: !disabled,
             });
             stored.repeaters.sort_by(|a, b| a.name.cmp(&b.name));
             settings::put(&client, &session, &stored).await?;
             format!("repeater {name}")
         }
-        [sub, name] if sub == "remove" => {
-            let name = name.trim().trim_start_matches('!').to_lowercase();
+        Some("edit") => {
+            let Some(raw_name) = args.get(1) else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let mut channel: Option<String> = None;
+            let mut interval: Option<u64> = None;
+            let mut text: Option<String> = None;
+            let mut rich: Option<bool> = None;
+            let mut enabled: Option<bool> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--channel" => {
+                        i += 1;
+                        channel = Some(args.get(i).ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?.clone());
+                        i += 1;
+                    }
+                    "--interval" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or_else(|| anyhow!("--interval needs a duration"))?;
+                        interval = Some(duration::parse_duration(raw)?);
+                        i += 1;
+                    }
+                    "--text" => {
+                        i += 1;
+                        let mut parts = Vec::new();
+                        while i < args.len()
+                            && !matches!(
+                                args[i].as_str(),
+                                "--channel" | "--interval" | "--text" | "--rich" | "--plain" | "--enable" | "--disable"
+                            )
+                        {
+                            parts.push(args[i].clone());
+                            i += 1;
+                        }
+                        if parts.is_empty() {
+                            bail!("--text needs a value");
+                        }
+                        text = Some(parts.join(" "));
+                    }
+                    "--rich" => {
+                        rich = Some(true);
+                        i += 1;
+                    }
+                    "--plain" => {
+                        rich = Some(false);
+                        i += 1;
+                    }
+                    "--enable" => {
+                        enabled = Some(true);
+                        i += 1;
+                    }
+                    "--disable" => {
+                        enabled = Some(false);
+                        i += 1;
+                    }
+                    other => bail!("unknown repeater edit option \"{other}\"; {usage}"),
+                }
+            }
+            if channel.is_none() && interval.is_none() && text.is_none() && rich.is_none() && enabled.is_none() {
+                bail!("no changes given; {usage}");
+            }
+            let Some(repeater) = stored.repeaters.iter_mut().find(|r| r.name == name) else {
+                bail!("no repeater named {name}");
+            };
+            if let Some(channel) = channel {
+                repeater.channel = channel;
+            }
+            if let Some(interval) = interval {
+                repeater.interval_seconds = interval;
+            }
+            if let Some(text) = text {
+                repeater.text = text;
+            }
+            if let Some(rich) = rich {
+                repeater.rich = rich;
+            }
+            if let Some(enabled) = enabled {
+                repeater.enabled = enabled;
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("repeater {name}")
+        }
+        Some(sub) if sub == "enable" || sub == "disable" => {
+            let [_, raw_name] = args else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let turn_on = sub == "enable";
+            let Some(repeater) = stored.repeaters.iter_mut().find(|r| r.name == name) else {
+                bail!("no repeater named {name}");
+            };
+            repeater.enabled = turn_on;
+            settings::put(&client, &session, &stored).await?;
+            format!("{} repeater {name}", if turn_on { "enabled" } else { "disabled" })
+        }
+        Some("remove") => {
+            let [_, raw_name] = args else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let before = stored.repeaters.len();
             stored.repeaters.retain(|r| r.name != name);
             if stored.repeaters.len() == before {
@@ -1856,13 +1976,33 @@ async fn run_due_repeaters(bot: &mut Bot) {
             continue;
         };
         let now = schedule::now_secs();
+        if !repeater.enabled {
+            if !bot.session.dry_run {
+                if let Err(e) = bot.repeater_state.advance(&bot.space, &repeater.name, now, true) {
+                    log(&format!("could not advance disabled repeater {}: {e}", repeater.name));
+                }
+            }
+            continue;
+        }
         let rendered = repeaters::render(
             &repeater.text,
             &bot.space,
             &repeater.channel,
             bot.channel_names.get(&repeater.channel).map(String::as_str),
         );
-        match colibri::post_message(&bot.client, &bot.session, &repeater.channel, &rendered).await {
+        let (text, facets) = if repeater.rich {
+            let parsed = richtext::parse(&rendered);
+            let facets = parsed.facets_json();
+            (parsed.text, facets)
+        } else {
+            (rendered, Vec::new())
+        };
+        let result = if facets.is_empty() {
+            colibri::post_message(&bot.client, &bot.session, &repeater.channel, &text).await
+        } else {
+            colibri::post_message_with_facets(&bot.client, &bot.session, &repeater.channel, &text, &facets).await
+        };
+        match result {
             Ok(Write::Applied) => match bot.repeater_state.mark_posted(&bot.space, &repeater.name, now, true) {
                 Ok(()) => log(&format!("posted repeater {} in {}", repeater.name, repeater.channel)),
                 Err(e) => log(&format!("posted repeater {} but could not save its next run: {e}", repeater.name)),

@@ -96,8 +96,10 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         repeaters: vec![clyde::settings::Repeater {
             name: "daily-rules".into(),
             channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
-            text: "Hello {space}".into(),
+            text: "# Hello {space}".into(),
             interval_seconds: 86_400,
+            rich: true,
+            enabled: false,
         }],
         suggestions_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into()),
         suggestions_log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into()),
