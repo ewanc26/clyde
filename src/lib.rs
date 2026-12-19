@@ -32,5 +32,6 @@ pub mod template;
 pub mod welcome;
 pub mod time;
 pub mod tls;
+pub mod utility;
 
 pub const PLC_URL: &str = "https://plc.directory";

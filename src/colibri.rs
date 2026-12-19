@@ -39,6 +39,12 @@ pub struct Role {
     pub name: String,
     /// Whether every member holds this role from the moment they join.
     pub default: bool,
+    /// Namespaced permissions this role grants.
+    pub permissions: Vec<String>,
+    /// Hierarchy position; higher outranks lower.
+    pub position: i64,
+    /// Protected roles (the owner role) cannot be edited or removed.
+    pub protected: bool,
 }
 
 /// One channel permission override: allow/deny lists for a role or a member.
@@ -240,6 +246,15 @@ pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Res
                 rkey: r["rkey"].as_str()?.to_string(),
                 name: r["name"].as_str()?.to_string(),
                 default: r["default"].as_bool().unwrap_or(false),
+                permissions: r["permissions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                position: r["position"].as_i64().unwrap_or(0),
+                protected: r["protected"].as_bool().unwrap_or(false),
             })
         })
         .collect())

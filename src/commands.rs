@@ -36,16 +36,6 @@ pub fn render_reply(template: &str, author: &str, space: &str) -> String {
     )
 }
 
-/// A short built-in `!help` reply listing the custom commands in the space.
-pub fn help_text(commands: &[Command]) -> String {
-    if commands.is_empty() {
-        return "No custom commands are set for this space.".into();
-    }
-    let mut names: Vec<String> = commands.iter().map(|c| format!("!{}", c.name)).collect();
-    names.sort();
-    format!("Commands: {}", names.join(", "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,10 +73,7 @@ mod tests {
     }
 
     #[test]
-    fn reply_variables_substitute_and_help_lists_commands() {
+    fn reply_variables_substitute() {
         assert_eq!(render_reply("Hi {user} from {space}", "did:plc:a", "did:plc:s"), "Hi did:plc:a from did:plc:s");
-        let commands = vec![cmd("rules", "x"), cmd("about", "y")];
-        assert_eq!(help_text(&commands), "Commands: !about, !rules");
-        assert!(help_text(&[]).contains("No custom commands"));
     }
 }

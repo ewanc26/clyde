@@ -24,8 +24,13 @@ pub fn render(template: &str, space: &str, did: &str) -> String {
 
 /// The welcome message for a member, custom template or the default.
 pub fn welcome_for(settings: &SpaceSettings, did: &str) -> String {
-    match settings.welcome_message.as_deref() {
-        Some(custom) => render(custom, &settings.space, did),
+    preview(&settings.space, settings.welcome_message.as_deref(), did)
+}
+
+/// Renders a welcome preview for `!testgreet` without posting to the welcome channel.
+pub fn preview(space: &str, welcome_message: Option<&str>, did: &str) -> String {
+    match welcome_message {
+        Some(custom) => render(custom, space, did),
         None => welcome_text().to_string(),
     }
 }
@@ -112,6 +117,12 @@ mod tests {
         let s = settings();
         assert_eq!(welcome_for(&s, "did:plc:a"), welcome_text());
         assert_eq!(farewell_for(&s, "did:plc:a"), "👋 did:plc:a left the space.");
+    }
+
+    #[test]
+    fn preview_renders_custom_templates_or_the_default() {
+        assert_eq!(preview("did:plc:s", Some("Hi {user} in {space}"), "did:plc:a"), "Hi did:plc:a in did:plc:s");
+        assert_eq!(preview("did:plc:s", None, "did:plc:a"), welcome_text());
     }
 
     #[tokio::test]

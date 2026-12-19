@@ -26,7 +26,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, starboard, suggestions};
+use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -609,6 +609,9 @@ async fn automod_listen() -> Result<()> {
         }
     }
     let action = stored.as_ref().and_then(|s| s.automod_action).unwrap_or(settings::AutomodAction::Log);
+    let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
+    let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
+    let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
     let rules = automod::Rules { words, max_messages: 5, window_ms: 10_000 };
     let channels = colibri::text_channels(&client, &session, &cfg.space_did).await?;
     log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
@@ -629,7 +632,18 @@ async fn automod_listen() -> Result<()> {
                 Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) if did != session.did => {
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
                     let hits = automod::check(&rules, &mut history, &did, &text, now_ms);
-                    if hits.is_empty() { continue; }
+                    if hits.is_empty() {
+                        let state = CommandState {
+                            client: &client,
+                            session: &session,
+                            space: &cfg.space_did,
+                            welcome_message: welcome_message.as_deref(),
+                            commands: &commands,
+                            triggers: &triggers,
+                        };
+                        dispatch_command(&state, &channel, &did, &text).await;
+                        continue;
+                    }
                     for hit in &hits {
                         log(&format!("[automod] {hit:?} by {did} in {channel}: {uri}"));
                     }
@@ -1295,6 +1309,8 @@ struct Bot {
     suggestions_anonymous: bool,
     /// Where `!report` posts member reports, if configured.
     reports_channel: Option<String>,
+    /// Custom welcome template, for `!testgreet`.
+    welcome_message: Option<String>,
     /// Pending timed-role and temporary-moderation tasks.
     schedule: schedule::Schedule,
     /// Channel where starred messages are echoed, if configured.
@@ -1734,6 +1750,131 @@ async fn apply_scheduled_role(bot: &mut Bot, task: &schedule::Task, role_key: &s
     Ok(())
 }
 
+/// Everything the shared chat-command dispatcher needs from either listener.
+struct CommandState<'a> {
+    client: &'a reqwest::Client,
+    session: &'a Session,
+    space: &'a str,
+    welcome_message: Option<&'a str>,
+    commands: &'a [settings::Command],
+    triggers: &'a [settings::Trigger],
+}
+
+async fn post_command_reply(state: &CommandState<'_>, channel: &str, author: &str, what: &str, reply: &str) {
+    match colibri::post_message(state.client, state.session, channel, reply).await {
+        Ok(Write::Applied) => log(&format!("answered {what} from {author}")),
+        Ok(Write::DryRun) => log(&format!("[dry run] would answer {what} from {author}")),
+        Err(e) => log(&format!("could not answer {what} from {author}: {e}")),
+    }
+}
+
+/// Handles custom `!name` replies, built-in utility commands and keyword
+/// triggers. Shared by `clyde run` and `clyde automod`.
+async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str, text: &str) {
+    if let Some(reply) = commands::reply(state.commands, text) {
+        let rendered = commands::render_reply(reply, author, state.space);
+        post_command_reply(state, channel, author, "a command", &rendered).await;
+        return;
+    }
+    if let Some(command) = utility::parse(text) {
+        match run_utility_command(state, author, command).await {
+            Ok(reply) => post_command_reply(state, channel, author, "a utility command", &reply).await,
+            Err(e) => {
+                log(&format!("utility command from {author} failed: {e}"));
+                post_command_reply(state, channel, author, "a utility command", &format!("Command failed: {e}")).await;
+            }
+        }
+        return;
+    }
+    if let Some(reply) = commands::trigger_reply(state.triggers, text) {
+        let rendered = commands::render_reply(reply, author, state.space);
+        post_command_reply(state, channel, author, "a trigger", &rendered).await;
+    }
+}
+
+async fn run_utility_command(state: &CommandState<'_>, author: &str, command: utility::UtilityCommand) -> Result<String> {
+    use utility::UtilityCommand as Cmd;
+    match command {
+        Cmd::Ping => Ok("Pong!".into()),
+        Cmd::Help => Ok(utility::help_text(state.commands)),
+        Cmd::TestGreet { target } => {
+            let did = target.as_deref().unwrap_or(author);
+            Ok(format!("Test welcome: {}", welcome::preview(state.space, state.welcome_message, did)))
+        }
+        Cmd::Roles => {
+            let roles = colibri::list_roles(state.client, state.session, state.space).await?;
+            Ok(utility::format_roles(&roles))
+        }
+        Cmd::MemberInfo { target } => {
+            let did = target.as_deref().unwrap_or(author);
+            let roles = colibri::list_roles(state.client, state.session, state.space).await?;
+            let members = colibri::list_members(state.client, state.session, state.space).await?;
+            Ok(match members.iter().find(|m| m.did == did) {
+                Some(member) => utility::format_member_info(did, &member.roles, &roles),
+                None => format!("{did} is not a member of this space."),
+            })
+        }
+        Cmd::SpaceInfo => {
+            let roles = colibri::list_roles(state.client, state.session, state.space).await?;
+            let members = colibri::list_members(state.client, state.session, state.space).await?;
+            let channels = colibri::text_channels(state.client, state.session, state.space).await?;
+            Ok(utility::format_space_info(state.space, members.len(), roles.len(), channels.len()))
+        }
+        Cmd::RoleList { target } => {
+            let roles = colibri::list_roles(state.client, state.session, state.space).await?;
+            match target {
+                None => Ok(utility::format_roles(&roles)),
+                Some(did) => {
+                    let members = colibri::list_members(state.client, state.session, state.space).await?;
+                    Ok(match members.iter().find(|m| m.did == did) {
+                        Some(member) => utility::format_member_info(&did, &member.roles, &roles),
+                        None => format!("{did} is not a member of this space."),
+                    })
+                }
+            }
+        }
+        Cmd::RoleChange { action, target, roles } => {
+            let all_roles = colibri::list_roles(state.client, state.session, state.space).await?;
+            let members = colibri::list_members(state.client, state.session, state.space).await?;
+            let Some(caller) = members.iter().find(|m| m.did == author) else {
+                return Ok("You are not a member of this space.".into());
+            };
+            let Some(target_member) = members.iter().find(|m| m.did == target) else {
+                return Ok(format!("{target} is not a member of this space."));
+            };
+            let resolved = match utility::resolve_roles(&all_roles, &roles) {
+                Ok(resolved) => resolved,
+                Err(e) => return Ok(e),
+            };
+            let (add, remove) = match action {
+                utility::RoleAction::Add => (resolved, Vec::new()),
+                utility::RoleAction::Remove => (Vec::new(), resolved),
+            };
+            let context = utility::RoleChangeContext {
+                caller_did: author,
+                caller_roles: &caller.roles,
+                target_did: &target,
+                target_roles: &target_member.roles,
+                all_roles: &all_roles,
+            };
+            let plan = match utility::apply_role_plan(&target_member.roles, &add, &remove, &context) {
+                Ok(plan) => plan,
+                Err(e) => return Ok(e),
+            };
+            if plan.added.is_empty() && plan.removed.is_empty() {
+                return Ok(format!("No role changes needed for {target}."));
+            }
+            let summary = utility::format_role_change(&plan);
+            match colibri::set_member_roles(state.client, state.session, state.space, &target, &plan.next).await {
+                Ok(Write::Applied) => Ok(format!("Updated roles for {target}: {summary}")),
+                Ok(Write::DryRun) => Ok(format!("[dry run] Would update roles for {target}: {summary}")),
+                Err(e) => Ok(format!("Could not update roles for {target}: {e}")),
+            }
+        }
+        Cmd::RoleUsage => Ok(utility::ROLE_USAGE.into()),
+    }
+}
+
 async fn run() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
@@ -1777,6 +1918,7 @@ async fn run() -> Result<()> {
         .unwrap_or(starboard::DEFAULT_THRESHOLD);
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
+    let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
     let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
     let log_config = stored.as_ref().map(logging::LogConfig::from_settings).unwrap_or_default();
     let sticky_enabled = stored.as_ref().is_some_and(|s| s.sticky_roles);
@@ -1876,6 +2018,7 @@ async fn run() -> Result<()> {
         suggestions_log_channel,
         suggestions_anonymous,
         reports_channel,
+        welcome_message,
         schedule,
         starboard_channel,
         starboard_emoji,
@@ -1903,15 +2046,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &bot.space).await?;
     log("subscribed to member events");
-    if (!bot.commands.is_empty()
-        || !bot.triggers.is_empty()
-        || bot.logging.has_channel()
-        || !bot.reaction_bindings.is_empty()
-        || bot.suggestions_channel.is_some()
-        || bot.reports_channel.is_some()
-        || bot.starboard_channel.is_some())
-        && !bot.channels.is_empty()
-    {
+    if !bot.channels.is_empty() {
         events::subscribe_channels(&mut writer, &bot.channels).await?;
     }
 
@@ -2028,27 +2163,16 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         handle_suggestion(bot, &did, idea).await;
                     } else if let Some(report) = reports::parse_command(&text) {
                         handle_report(bot, &did, &report).await;
-                    } else if let Some(reply) = commands::reply(&bot.commands, &text) {
-                        let rendered = commands::render_reply(reply, &did, &bot.space);
-                        match colibri::post_message(&bot.client, &bot.session, &channel, &rendered).await {
-                            Ok(colibri::Write::Applied) => log(&format!("answered a command from {did}")),
-                            Ok(colibri::Write::DryRun) => log(&format!("[dry run] would answer a command from {did}")),
-                            Err(e) => log(&format!("could not answer a command from {did}: {e}")),
-                        }
-                    } else if let Some(reply) = commands::trigger_reply(&bot.triggers, &text) {
-                        let rendered = commands::render_reply(reply, &did, &bot.space);
-                        match colibri::post_message(&bot.client, &bot.session, &channel, &rendered).await {
-                            Ok(colibri::Write::Applied) => log(&format!("answered a trigger from {did}")),
-                            Ok(colibri::Write::DryRun) => log(&format!("[dry run] would answer a trigger from {did}")),
-                            Err(e) => log(&format!("could not answer a trigger from {did}: {e}")),
-                        }
-                    } else if commands::parse(&text).as_deref() == Some("help") {
-                        let help = commands::help_text(&bot.commands);
-                        match colibri::post_message(&bot.client, &bot.session, &channel, &help).await {
-                            Ok(colibri::Write::Applied) => log(&format!("answered !help from {did}")),
-                            Ok(colibri::Write::DryRun) => log(&format!("[dry run] would answer !help from {did}")),
-                            Err(e) => log(&format!("could not answer !help from {did}: {e}")),
-                        }
+                    } else {
+                        let state = CommandState {
+                            client: &bot.client,
+                            session: &bot.session,
+                            space: &bot.space,
+                            welcome_message: bot.welcome_message.as_deref(),
+                            commands: &bot.commands,
+                            triggers: &bot.triggers,
+                        };
+                        dispatch_command(&state, &channel, &did, &text).await;
                     }
                 }
                 Some(Ok(Frame::MessageUpdate { channel, did, text, uri, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {

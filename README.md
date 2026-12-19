@@ -16,7 +16,8 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
 - **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
 - **Logging:** split channels for messages, members (role changes, member updates, kicks/bans/unbans), joins/leaves and server changes (channels and roles) with the single log channel as fallback; optional every-message logging, message edits/deletes, ignore lists for channels/members and ignored prefixes.
-- **Custom commands and triggers:** `!name` replies and keyword triggers with variables, plus a built-in `!help`.
+- **Utility commands and role management:** built-in `!ping`, `!help`, `!userinfo`/`!memberinfo`, `!roles`, `!spaceinfo`, `!testgreet` and `!role add|remove|list`, with `role.manage` permission checks and bulk role updates.
+- **Custom commands and triggers:** `!name` replies and keyword triggers with variables, plus built-in help and utility commands.
 - **Streamplace announcements:** livestream announcements via Jetstream in the space's announcement channel (`clyde jetstream`).
 
 ## Why Rust, and why "Clyde"?
@@ -150,6 +151,21 @@ Durations are used by `tempban`, `timedrole add` and `temprole add`, with `s`, `
 
 The bot logs what it does and runs until stopped. The long-running commands (`run`, `automod` and `jetstream`) stop on `SIGINT` (Ctrl-C).
 
+## Chat commands
+
+Both `clyde run` and `clyde automod` answer chat commands through the same dispatcher, so built-ins and custom commands work whichever listener is running:
+
+- `!ping` — replies `Pong!`.
+- `!help` — lists built-in commands and the space's custom commands.
+- `!userinfo [DID]` (also `!memberinfo`) — shows a member's roles; defaults to the author.
+- `!roles` — lists the space's roles by hierarchy.
+- `!spaceinfo` — shows member, role and text-channel counts.
+- `!testgreet [DID]` — previews the welcome message in the current channel.
+- `!role add|remove DID ROLE...` — adds or removes one or more roles (quoted or comma-separated names supported) in one `setMemberRoles` write.
+- `!role list [DID]` — lists the space's roles, or one member's roles.
+
+Role changes require the caller to hold `role.manage` (or `community.admin` or the protected owner role), outrank the target member, and outrank each changed role. Default roles cannot be removed and protected roles cannot be changed. `COLIBRI_BOT_DRY_RUN` logs role-command writes without sending them.
+
 ## How it works
 
 - `setMemberRoles` replaces a member's whole role set, so the bot reads each member's current roles and writes them back with the granted role added. Existing roles are kept.
@@ -176,7 +192,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

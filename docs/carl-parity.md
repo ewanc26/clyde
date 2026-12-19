@@ -18,7 +18,7 @@ modules onto what a Colibri space bot can do.
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
 | Levels | XP, leaderboard, rank rewards | Not implemented (issue #50). |
-| Utilities / Misc / Embeds / Fun / Games | Info commands, role management, tags, embeds, etc. | Only `!help` exists. Utility commands and built-in help are an open issue (issue #55). |
+| Utilities / Misc / Embeds / Fun / Games | Info commands, role management, tags, embeds, etc. | Built-in `!ping`, `!help`, `!userinfo`/`!memberinfo`, `!roles`, `!spaceinfo`, `!testgreet` and `!role add|remove|list` implemented with `role.manage` permission checks and a dispatcher shared by `clyde run` and `clyde automod`. |
 
 ## First parity batch (greetings, sticky roles, automod actions, triggers)
 
@@ -152,10 +152,31 @@ modules onto what a Colibri space bot can do.
 - All writes honour `COLIBRI_BOT_DRY_RUN`; unit tests cover frame parsing,
   channel routing/fallback, ignore filtering, formatting and dry-run logging.
 
+## Utility commands and built-in help (issue #55)
+
+- Built-in chat commands: `!ping`, `!help`, `!userinfo [DID]` (alias
+  `!memberinfo`), `!roles`, `!spaceinfo`, `!testgreet [DID]` and `!role
+  list [DID]`. Member lookups show readable role names; `!help` lists both
+  built-ins and the space's custom commands; `!testgreet` renders the welcome
+  template without posting to the welcome channel.
+- Role management: `!role add DID ROLE...` and `!role remove DID ROLE...`
+  accept multiple roles (whitespace or comma separated, quoted names allowed)
+  and apply them in one `community.setMemberRoles` write. Callers must hold
+  `role.manage` (or `community.admin` or the protected owner role), outrank the
+  target member and each role they change; default roles cannot be removed and
+  protected roles cannot be changed. Replies summarise `+Added, -Removed` names.
+- One command dispatcher is shared by `clyde run` and `clyde automod`, handling
+  custom `!name` replies, built-in utility commands and keyword triggers; the
+  automod listener answers commands for messages that do not trip automod.
+- `COLIBRI_BOT_DRY_RUN` is honoured for command replies and role writes; unit
+  tests cover command parsing, formatting, role resolution, permission
+  helpers and role-change planning.
+
 ## Open issues
 
 The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48, #49 and #54 are now implemented in the parity batches above):
+#46, #47, #48, #49, #54 and #55 are now implemented in the parity batches
+above):
 
 | Issue | Feature |
 | --- | --- |
@@ -163,7 +184,6 @@ The remaining Carl-style modules were filed as GitHub issues (issues #45,
 | #51 | Repeating announcements and scheduled messages |
 | #52 | External feeds and notifications |
 | #53 | Richer custom commands and triggers (TagScript-like) |
-| #55 | Utility commands and built-in help |
 
 ## Colibri capability notes
 
