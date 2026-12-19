@@ -41,6 +41,10 @@
           "announceChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) that livestream announcements are posted to. Optional."
+          },
+          "welcomeChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) that a welcome message is posted to when a member joins. Optional."
           }
         }
       }
