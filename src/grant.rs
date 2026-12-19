@@ -24,6 +24,17 @@ pub fn roles_after_grant(current: &[String], role_key: &str) -> Option<Vec<Strin
     Some(next)
 }
 
+/// The complete role set after granting every role in `grants` that is missing, or `None` if none is missing.
+pub fn roles_after_join(current: &[String], grants: &[String]) -> Option<Vec<String>> {
+    let mut next = current.to_vec();
+    for key in grants {
+        if !next.contains(key) {
+            next.push(key.clone());
+        }
+    }
+    (next.len() > current.len()).then_some(next)
+}
+
 /// Which members should be granted the role: listed, present, and without it.
 pub fn plan_grants<'a>(members: &'a [Member], listed: &HashSet<String>, role_key: &str) -> Vec<(&'a Member, Vec<String>)> {
     members
@@ -76,6 +87,14 @@ pub async fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_roles_are_added_once_and_only_when_missing() {
+        let current = vec!["a".to_string()];
+        assert_eq!(roles_after_join(&current, &["b".into(), "a".into()]), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(roles_after_join(&current, &["a".into()]), None);
+        assert_eq!(roles_after_join(&current, &[]), None);
+    }
 
     fn role(rkey: &str, name: &str) -> Role {
         Role { rkey: rkey.into(), name: name.into() }

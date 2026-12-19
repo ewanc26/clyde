@@ -58,6 +58,16 @@
               "type": "ref",
               "ref": "#command"
             }
+          },
+          "joinRoles": {
+            "type": "array",
+            "description": "Roles granted to every member who joins, by name.",
+            "maxLength": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
           }
         }
       }
