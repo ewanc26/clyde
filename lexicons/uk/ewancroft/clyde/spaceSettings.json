@@ -137,6 +137,21 @@
           "suggestionsAnonymous": {
             "type": "boolean",
             "description": "Whether posted suggestions hide their author."
+          },
+          "starboardChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) where starred messages are echoed. Optional."
+          },
+          "starboardEmoji": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "description": "Emoji that counts as a star. Defaults to ⭐ when absent."
+          },
+          "starboardThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Stars needed before a message is echoed. Defaults to 3 when absent."
           }
         }
       }

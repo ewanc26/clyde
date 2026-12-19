@@ -80,6 +80,9 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         suggestions_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into()),
         suggestions_log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into()),
         suggestions_anonymous: true,
+        starboard_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222m".into()),
+        starboard_emoji: Some("🌟".into()),
+        starboard_threshold: Some(5),
     };
     settings.validate().unwrap();
     check_record(SETTINGS_LEXICON, &settings.to_record());
@@ -111,6 +114,9 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         suggestions_channel: None,
         suggestions_log_channel: None,
         suggestions_anonymous: false,
+        starboard_channel: None,
+        starboard_emoji: None,
+        starboard_threshold: None,
     };
     check_record(SETTINGS_LEXICON, &settings.to_record());
 }

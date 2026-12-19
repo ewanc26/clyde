@@ -12,3 +12,5 @@ target
 .clyde-sticky-roles.tmp
 .clyde-schedule.json
 .clyde-schedule.tmp
+.clyde-starboard.json
+.clyde-starboard.tmp

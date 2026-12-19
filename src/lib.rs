@@ -21,6 +21,7 @@ pub mod logging;
 pub mod reaction_roles;
 pub mod schedule;
 pub mod settings;
+pub mod starboard;
 pub mod sticky;
 pub mod suggestions;
 pub mod template;

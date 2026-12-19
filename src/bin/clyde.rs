@@ -26,7 +26,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, logging, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, suggestions};
+use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, starboard, suggestions};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -923,7 +923,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -950,6 +950,9 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 suggestions_channel: None,
                 suggestions_log_channel: None,
                 suggestions_anonymous: false,
+                starboard_channel: None,
+                starboard_emoji: None,
+                starboard_threshold: None,
             });
             let mut rest = flags.iter();
             while let Some(flag) = rest.next() {
@@ -986,6 +989,15 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--suggestions-log", Some(channel)) => stored.suggestions_log_channel = Some(channel),
                     ("--suggestions-anonymous", Some(value)) => {
                         stored.suggestions_anonymous = value.parse::<bool>().map_err(|_| anyhow!("--suggestions-anonymous takes true or false"))?;
+                    }
+                    ("--starboard", Some(channel)) => stored.starboard_channel = Some(channel),
+                    ("--starboard-emoji", Some(emoji)) => stored.starboard_emoji = Some(emoji),
+                    ("--starboard-threshold", Some(value)) => {
+                        let threshold: u64 = value.parse().map_err(|_| anyhow!("--starboard-threshold takes a whole number"))?;
+                        if threshold == 0 {
+                            bail!("--starboard-threshold must be at least 1");
+                        }
+                        stored.starboard_threshold = Some(threshold);
                     }
                     _ => bail!("{usage}"),
                 }
@@ -1045,6 +1057,14 @@ struct Bot {
     suggestions_anonymous: bool,
     /// Pending timed-role and temporary-moderation tasks.
     schedule: schedule::Schedule,
+    /// Channel where starred messages are echoed, if configured.
+    starboard_channel: Option<String>,
+    /// Emoji that counts as a star.
+    starboard_emoji: String,
+    /// Stars needed before a message is echoed.
+    starboard_threshold: u64,
+    /// Persisted source-message to starboard-message mappings.
+    starboard: starboard::Store,
 }
 
 #[derive(Clone)]
@@ -1056,6 +1076,12 @@ struct TimedRoleBinding {
 fn schedule_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_SCHEDULE_FILE").unwrap_or_else(|_| ".clyde-schedule.json".into()),
+    )
+}
+
+fn starboard_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_STARBOARD_FILE").unwrap_or_else(|_| ".clyde-starboard.json".into()),
     )
 }
 
@@ -1143,8 +1169,22 @@ impl Bot {
     }
 }
 
+/// Applies reaction-role and starboard changes for a reaction event.
+async fn handle_reaction(
+    bot: &mut Bot,
+    channel: &str,
+    actor: &str,
+    emoji: &str,
+    target_did: &str,
+    target_rkey: &str,
+    added: bool,
+) {
+    handle_reaction_role(bot, channel, actor, emoji, target_rkey, added).await;
+    handle_starboard_reaction(bot, channel, emoji, target_did, target_rkey).await;
+}
+
 /// Applies reaction-role changes for a reaction event, preserving the full role set.
-async fn handle_reaction(bot: &mut Bot, channel: &str, actor: &str, emoji: &str, target_rkey: &str, added: bool) {
+async fn handle_reaction_role(bot: &mut Bot, channel: &str, actor: &str, emoji: &str, target_rkey: &str, added: bool) {
     let matches = bot
         .reaction_bindings
         .iter()
@@ -1172,6 +1212,137 @@ async fn handle_reaction(bot: &mut Bot, channel: &str, actor: &str, emoji: &str,
         }
         Ok(Write::DryRun) => log(&format!("[dry run] would update reaction roles for {actor} in {channel}")),
         Err(e) => log(&format!("could not update reaction roles for {actor}: {e}")),
+    }
+}
+
+/// Reads the source text of a starred message from cache, falling back to its record.
+async fn starboard_source_text(bot: &Bot, target: &colibri::MessageTarget, uri: &str) -> Option<String> {
+    if let Some(text) = bot.messages.get(uri).map(|m| m.text.clone()) {
+        return Some(text);
+    }
+    match colibri::message_text(&bot.client, &bot.session, target).await {
+        Ok(text) => Some(text),
+        Err(e) => {
+            log(&format!("could not read starred message {uri}: {e}"));
+            None
+        }
+    }
+}
+
+/// Adds, updates or removes a starboard entry after a star reaction changes.
+async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, target_did: &str, target_rkey: &str) {
+    let Some(starboard_channel) = bot.starboard_channel.clone() else {
+        return;
+    };
+    if emoji != bot.starboard_emoji || channel == starboard_channel {
+        return;
+    }
+    let uri = colibri::message_uri(channel, target_did, target_rkey);
+    let existing = bot
+        .starboard
+        .get(&bot.space, &uri)
+        .cloned()
+        .filter(|e| e.starboard_channel == starboard_channel);
+    let target = colibri::MessageTarget {
+        channel: channel.to_string(),
+        uri: uri.clone(),
+        author: target_did.to_string(),
+        rkey: target_rkey.to_string(),
+    };
+    let count = match colibri::reaction_count(&bot.client, &bot.session, &target, &bot.starboard_emoji).await {
+        Ok(count) => count,
+        Err(e) => {
+            log(&format!("could not count stars on {uri}: {e}"));
+            return;
+        }
+    };
+    match starboard::decide(count, bot.starboard_threshold, existing.as_ref().map(|e| e.count)) {
+        starboard::Decision::None => {}
+        starboard::Decision::Post { count } => {
+            let Some(text) = starboard_source_text(bot, &target, &uri).await else {
+                return;
+            };
+            let body = starboard::entry_text(&bot.starboard_emoji, count, target_did, channel, &text);
+            let posted = match colibri::post_message_ref(&bot.client, &bot.session, &starboard_channel, &body).await {
+                Ok(posted) => posted,
+                Err(e) => {
+                    log(&format!("could not post {uri} to the starboard: {e}"));
+                    return;
+                }
+            };
+            match posted.write {
+                Write::DryRun => log(&format!("[dry run] would add a starboard entry for {uri} ({count} {})", bot.starboard_emoji)),
+                Write::Applied => {
+                    let entry = starboard::Entry {
+                        space: bot.space.clone(),
+                        source_uri: uri.clone(),
+                        source_channel: channel.to_string(),
+                        source_author: target_did.to_string(),
+                        source_rkey: target_rkey.to_string(),
+                        starboard_channel: starboard_channel.clone(),
+                        starboard_rkey: posted.rkey,
+                        starboard_created_at: clyde::time::now_iso(),
+                        count,
+                    };
+                    match bot.starboard.upsert(entry) {
+                        Ok(()) => log(&format!("starboard entry added for {uri} ({count} {})", bot.starboard_emoji)),
+                        Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
+                    }
+                }
+            }
+        }
+        starboard::Decision::Update { count } => {
+            let Some(entry) = existing else {
+                return;
+            };
+            let Some(text) = starboard_source_text(bot, &target, &uri).await else {
+                return;
+            };
+            let body = starboard::entry_text(&bot.starboard_emoji, count, &entry.source_author, &entry.source_channel, &text);
+            match colibri::update_message(
+                &bot.client,
+                &bot.session,
+                &entry.starboard_channel,
+                &entry.starboard_rkey,
+                &body,
+                &entry.starboard_created_at,
+            )
+            .await
+            {
+                Ok(Write::Applied) => {
+                    let mut updated = entry;
+                    updated.count = count;
+                    match bot.starboard.upsert(updated) {
+                        Ok(()) => log(&format!("starboard entry updated for {uri} ({count} {})", bot.starboard_emoji)),
+                        Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
+                    }
+                }
+                Ok(Write::DryRun) => log(&format!("[dry run] would update the starboard entry for {uri} ({count} {})", bot.starboard_emoji)),
+                Err(e) => log(&format!("could not update the starboard entry for {uri}: {e}")),
+            }
+        }
+        starboard::Decision::Remove => {
+            let Some(entry) = existing else {
+                return;
+            };
+            remove_starboard_entry(bot, entry, "below threshold").await;
+        }
+    }
+}
+
+/// Deletes the echoed message and drops its persistent mapping.
+async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) {
+    match colibri::delete_message(&bot.client, &bot.session, &entry.starboard_channel, &entry.starboard_rkey).await {
+        Ok(Write::Applied) => match bot.starboard.remove(&bot.space, &entry.source_uri) {
+            Ok(_) => log(&format!("starboard entry removed for {} ({reason})", entry.source_uri)),
+            Err(e) => log(&format!("could not remove starboard mapping for {}: {e}", entry.source_uri)),
+        },
+        Ok(Write::DryRun) => log(&format!("[dry run] would remove the starboard entry for {} ({reason})", entry.source_uri)),
+        Err(e) if e.to_string().contains("RecordNotFound") => {
+            let _ = bot.starboard.remove(&bot.space, &entry.source_uri);
+            log(&format!("starboard message for {} was already gone; mapping removed ({reason})", entry.source_uri));
+        }
+        Err(e) => log(&format!("could not remove the starboard entry for {}: {e}", entry.source_uri)),
     }
 }
 
@@ -1324,6 +1495,15 @@ async fn run() -> Result<()> {
     let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
     let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
     let suggestions_anonymous = stored.as_ref().is_some_and(|s| s.suggestions_anonymous);
+    let starboard_channel = stored.as_ref().and_then(|s| s.starboard_channel.clone());
+    let starboard_emoji = stored
+        .as_ref()
+        .map(|s| s.starboard_emoji().to_string())
+        .unwrap_or_else(|| starboard::DEFAULT_EMOJI.to_string());
+    let starboard_threshold = stored
+        .as_ref()
+        .map(|s| s.starboard_threshold())
+        .unwrap_or(starboard::DEFAULT_THRESHOLD);
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
     let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
@@ -1379,6 +1559,9 @@ async fn run() -> Result<()> {
     if !timed_roles.is_empty() {
         log(&format!("{} timed join role(s) loaded; restart clyde to pick up changes", timed_roles.len()));
     }
+    if let Some(channel) = &starboard_channel {
+        log(&format!("starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"));
+    }
     if !commands.is_empty() {
         log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
     }
@@ -1393,6 +1576,9 @@ async fn run() -> Result<()> {
     let schedule_file = schedule_path();
     let schedule = schedule::Schedule::load(&schedule_file)
         .with_context(|| format!("could not load schedule from {}", schedule_file.display()))?;
+    let starboard_file = starboard_path();
+    let starboard_store = starboard::Store::load(&starboard_file)
+        .with_context(|| format!("could not load starboard mappings from {}", starboard_file.display()))?;
     let mut bot = Bot {
         client,
         session,
@@ -1418,6 +1604,10 @@ async fn run() -> Result<()> {
         suggestions_log_channel,
         suggestions_anonymous,
         schedule,
+        starboard_channel,
+        starboard_emoji,
+        starboard_threshold,
+        starboard: starboard_store,
     };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
@@ -1445,7 +1635,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
         || bot.log_messages
         || bot.log_channel.is_some()
         || !bot.reaction_bindings.is_empty()
-        || bot.suggestions_channel.is_some())
+        || bot.suggestions_channel.is_some()
+        || bot.starboard_channel.is_some())
         && !bot.channels.is_empty()
     {
         events::subscribe_channels(&mut writer, &bot.channels).await?;
@@ -1551,9 +1742,12 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         let line = logging::delete_line(&old.did, &old.channel, Some(&old.text));
                         log_to_channel(&bot.client, &bot.session, &bot.space, &line).await;
                     }
+                    if let Some(entry) = bot.starboard.get(&bot.space, &uri).cloned() {
+                        remove_starboard_entry(bot, entry, "source message deleted").await;
+                    }
                 }
-                Some(Ok(Frame::Reaction { channel, actor, emoji, target_rkey, added, .. })) if actor != bot.session.did => {
-                    handle_reaction(bot, &channel, &actor, &emoji, &target_rkey, added).await;
+                Some(Ok(Frame::Reaction { channel, actor, emoji, target_did, target_rkey, added })) if actor != bot.session.did => {
+                    handle_reaction(bot, &channel, &actor, &emoji, &target_did, &target_rkey, added).await;
                 }
                 Some(Ok(Frame::Error(e))) => log(&format!("events error frame: {e}")),
                 Some(Ok(_)) => {}

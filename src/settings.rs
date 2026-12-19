@@ -180,6 +180,15 @@ pub struct SpaceSettings {
     /// Hide the author on posted suggestions. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suggestions_anonymous: bool,
+    /// Channel (space-ref) where starred messages are echoed. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starboard_channel: Option<String>,
+    /// Emoji that counts as a star. Absent means `⭐`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starboard_emoji: Option<String>,
+    /// Stars needed before a message is echoed. Absent means 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starboard_threshold: Option<u64>,
 }
 
 /// One keyword trigger: a message containing `contains` (case-insensitive) gets `reply`.
@@ -199,6 +208,20 @@ pub struct Command {
 }
 
 impl SpaceSettings {
+    /// The starboard emoji, falling back to the default when unset.
+    pub fn starboard_emoji(&self) -> &str {
+        self.starboard_emoji
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .unwrap_or(crate::starboard::DEFAULT_EMOJI)
+    }
+
+    /// The starboard threshold, falling back to the default when unset.
+    pub fn starboard_threshold(&self) -> u64 {
+        self.starboard_threshold.unwrap_or(crate::starboard::DEFAULT_THRESHOLD).max(1)
+    }
+
     /// Checks the fields before anything is written.
     pub fn validate(&self) -> Result<()> {
         if !self.space.starts_with("did:") {
@@ -217,6 +240,7 @@ impl SpaceSettings {
             ("logChannel", &self.log_channel),
             ("suggestionsChannel", &self.suggestions_channel),
             ("suggestionsLogChannel", &self.suggestions_log_channel),
+            ("starboardChannel", &self.starboard_channel),
         ] {
             if let Some(channel) = channel {
                 if !channel.starts_with("at:space/") {
@@ -320,6 +344,14 @@ impl SpaceSettings {
                 bail!("reaction role for {} on {} with {} is listed twice", rr.role, rr.message, rr.emoji);
             }
         }
+        if let Some(emoji) = &self.starboard_emoji {
+            if emoji.trim().is_empty() || emoji.chars().count() > 64 {
+                bail!("starboardEmoji must be 1 to 64 characters, got \"{emoji}\"");
+            }
+        }
+        if self.starboard_threshold == Some(0) {
+            bail!("starboardThreshold must be at least 1");
+        }
         Ok(())
     }
 
@@ -414,6 +446,9 @@ mod tests {
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
+            starboard_channel: None,
+            starboard_emoji: None,
+            starboard_threshold: None,
         }
     }
 
@@ -504,6 +539,29 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.suggestions_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn starboard_settings_validate_and_fall_back_to_defaults() {
+        let mut s = sample();
+        assert_eq!(s.starboard_emoji(), "⭐");
+        assert_eq!(s.starboard_threshold(), 3);
+        s.starboard_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4sb".into());
+        s.starboard_emoji = Some("🌟".into());
+        s.starboard_threshold = Some(5);
+        assert!(s.validate().is_ok());
+        assert_eq!(s.starboard_emoji(), "🌟");
+        assert_eq!(s.starboard_threshold(), 5);
+
+        let mut bad = s.clone();
+        bad.starboard_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.starboard_emoji = Some("  ".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.starboard_threshold = Some(0);
         assert!(bad.validate().is_err());
     }
 }

@@ -10,17 +10,17 @@ modules onto what a Colibri space bot can do.
 | --- | --- | --- |
 | Greetings | Welcome, leave, ban messages, join DMs, birthdays, variables | Welcome/farewell templates with variables and leave events added. Ban messages and join DMs are not implemented (Colibri has no DM endpoint; leave events cover kicks/bans). |
 | Roles | Autoroles, sticky roles, delayed/timed roles, reaction roles, temproles, bulk role management | List-driven role sync, per-space `joinRoles`, sticky roles (30-day rejoin window, blacklist), reaction roles (normal/reversed/verify/unique/binding, with panels), delayed join roles and temproles implemented. |
-| Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns` implemented. Tempban lifts automatically from the persisted schedule; Colibri has no timeout/mute equivalent. Notes, reports, purge and lockdown are open issues. |
+| Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns` implemented. Tempban lifts automatically from the persisted schedule while clyde is running; Colibri has no timeout/mute equivalent. Notes, reports, purge and lockdown are open issues. |
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
 | Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave and moderation logs to a log channel; optional every-message log; edits and deletes logged using a small in-memory cache. Split channels and richer event filters are an open issue. |
 | Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies with `{user}`/`{space}`/`{random: ...}` variables, keyword triggers, and built-in `!help`. Richer scripting is an open issue. |
 | Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`. General feeds and repeaters are open issues. |
-| Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, vote reactions, suggestion records, `clyde suggest list|show|decide`, optional anonymous posting and decision log channel. |
-| Starboard | Star reactions pin/echo messages into a channel | Not implemented (issue #47). |
+| Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
+| Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
 | Levels | XP, leaderboard, rank rewards | Not implemented (issue #50). |
 | Utilities / Misc / Embeds / Fun / Games | Info commands, role management, tags, embeds, etc. | Only `!help` exists. Utility commands and built-in help are an open issue (issue #55). |
 
-## Implemented in this change
+## First parity batch (greetings, sticky roles, automod actions, triggers)
 
 - Custom welcome and farewell templates, rendered with `{user}`, `{mention}`,
   `{did}`, `{space}`, `{server}` and `{random: a ~ b ~ c}`.
@@ -40,32 +40,78 @@ modules onto what a Colibri space bot can do.
 
 ## Second parity batch (issues #45, #46, #48)
 
-- Reaction roles: bindings in `reactionRoles` (channel, panel message rkey,
-  emoji, role, mode), five modes (`normal`, `reversed`, `verify`, `unique`,
-  `binding`), reaction events handled while preserving the full role set, and
-  `clyde rr list|add|panel|remove` (panels post a message and add the reactions).
-- Timed roles and temporary moderation: duration parser (`2h30m`, `7d`),
-  persisted task schedule (`.clyde-schedule.json` or
-  `COLIBRI_BOT_SCHEDULE_FILE`), delayed join roles (`timedRoles`,
-  `clyde timedrole list|add|remove`), temporary roles (`clyde temprole
-  add|list|cancel`), and `clyde mod tempban DID DURATION [REASON...]` with an
-  automatic unban. Role tasks are cancelled when a member leaves; unban tasks
-  stay queued. The bot processes due tasks every 15 seconds and on start-up.
+- Reaction roles: bindings live in `reactionRoles` (`channel`, panel message
+  record key, `emoji`, `role`, `mode`). Reaction events read the member's full
+  role set and write it back with the role change, so other roles are kept.
+  The five modes are:
+  - `normal`: adding the reaction grants the role; removing it takes the role
+    away.
+  - `reversed`: adding the reaction removes the role; removing it grants it.
+  - `verify`: adding grants the role; removing it leaves the role in place.
+  - `unique`: adding removes every other role bound to the same panel before
+    granting; removing takes the matching role away.
+  - `binding`: the first reaction on the panel sets the member's panel role;
+    later reactions are ignored, and removing a reaction does nothing.
+
+  Managed with `clyde rr list`, `rr add MESSAGE_URI EMOJI ROLE [--mode ...]`,
+  `rr panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...]` (posts a panel
+  message and adds the reactions) and `rr remove MESSAGE_RKEY_OR_URI EMOJI
+  [ROLE]`. `rr` needs stored settings and the bot reads bindings at startup.
+- Timed roles and temporary moderation: durations are combinations of `s`,
+  `m`, `h`, `d` and `w` units (`30s`, `2h30m`, `7d`). Pending tasks are kept in
+  `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are
+  processed by `clyde run` on start-up and every 15 seconds while it runs.
+  - Delayed join roles: `timedRoles` (managed with `clyde timedrole
+    list|add DELAY ROLE...|remove ROLE...`) schedule the role for a new member
+    after the delay, unless they already have it.
+  - Temporary roles: `clyde temprole add DID DURATION ROLE...` grants the role
+    immediately and schedules its removal. `temprole list` shows pending role
+    tasks in the space (delayed join roles and temporary-role removals);
+    `temprole cancel ID` removes a pending task in the space by ID, leaving
+    any role already granted in place.
+  - Tempban: `clyde mod tempban DID DURATION [REASON...] [--hide-messages]`
+    bans the member, records a `tempban` case and schedules an unban.
+  - Pending role tasks for a member are cancelled when they leave; unban tasks
+    stay queued. Dry runs log the intended action without writing the schedule.
 - Suggestions: settings `suggestionsChannel`, `suggestionsLogChannel` and
-  `suggestionsAnonymous`; built-in `!suggest TEXT` posts to the suggestions
-  channel with 👍/👎 reactions and stores a `uk.ewancroft.clyde.suggestion`
-  record in the bot's repo; `clyde suggest list|show|decide`.
+  `suggestionsAnonymous` (CLI flags `--suggestions`, `--suggestions-log` and
+  `--suggestions-anonymous`). With `suggestionsChannel` set, `!suggest TEXT`
+  (1 to 1000 characters) posts the idea with 👍/👎 reactions and stores a
+  `uk.ewancroft.clyde.suggestion` record in the bot's repo with status `open`.
+  Anonymous posting hides the author in the posted message, but the record
+  keeps the author DID. Reactions are not tallied or applied automatically;
+  `clyde suggest list` shows suggestions for the configured space, `suggest
+  show ID` prints one record and `suggest decide ID STATUS [REASON...]` sets
+  the status (`open`, `approved`, `denied`, `considered` or `implemented`).
+  Decisions are posted to `suggestionsLogChannel` when it is set.
 - Lexicons updated (`spaceSettings.json` new fields, `case.json` `tempban`,
-  new `suggestion.json`) and tests added.
+  new `suggestion.json`) and tests added for reaction-role planning, duration
+  parsing, schedule persistence, suggestion parsing/validation and the new
+  records.
+
+## Starboard (issue #47)
+
+- Per-space settings: `starboardChannel` (enables the starboard),
+  `starboardEmoji` (default `⭐`) and `starboardThreshold` (default `3`), set
+  with `clyde settings set ... --starboard CHANNEL --starboard-emoji EMOJI
+  --starboard-threshold N`.
+- Reaction add/remove events refresh the star count from Colibri's aggregated
+  `listReactions` endpoint and post, update or delete clyde's echo in the
+  starboard channel. Messages already in the starboard channel are ignored.
+- Mappings from source message to starboard message and count are persisted in
+  `.clyde-starboard.json` (override with `COLIBRI_BOT_STARBOARD_FILE`) so
+  restarts update the same starboard message. Deleting a source message removes
+  its entry.
+- All writes honour `COLIBRI_BOT_DRY_RUN`; threshold and update decisions are
+  unit-tested without network access.
 
 ## Open issues
 
-The remaining Carl-style modules were filed as GitHub issues (issues #45, #46
-and #48 are now implemented in the second parity batch above):
+The remaining Carl-style modules were filed as GitHub issues (issues #45, #46,
+#47 and #48 are now implemented in the parity batches above):
 
 | Issue | Feature |
 | --- | --- |
-| #47 | Starboard |
 | #49 | Moderation notes, reports, message purge and lockdown |
 | #50 | Levels, XP and leaderboard |
 | #51 | Repeating announcements and scheduled messages |

@@ -79,6 +79,9 @@ mod tests {
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
+            starboard_channel: None,
+            starboard_emoji: None,
+            starboard_threshold: None,
         }
     }
 

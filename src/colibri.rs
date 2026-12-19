@@ -329,6 +329,104 @@ pub async fn add_reaction(http: &reqwest::Client, s: &Session, target: &MessageT
     Ok(Write::Applied)
 }
 
+/// Counts reactions with `emoji` on a message using the AppView's aggregated view.
+pub async fn reaction_count(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str) -> Result<u64> {
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.channel.listReactions",
+        &[
+            ("channel", target.channel.clone()),
+            ("messageAuthor", target.author.clone()),
+            ("messageRkey", target.rkey.clone()),
+            ("emoji", emoji.to_string()),
+        ],
+    )
+    .await?;
+    Ok(reaction_count_from_value(&page, emoji))
+}
+
+/// Reads the matching count out of a `listReactions` response.
+pub fn reaction_count_from_value(value: &Value, emoji: &str) -> u64 {
+    value["reactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["emoji"].as_str() == Some(emoji))
+        .map(|r| {
+            r["count"]
+                .as_u64()
+                .or_else(|| r["reactorDids"].as_array().map(|dids| dids.len() as u64))
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// Reads the text of a message record, for when the bot did not see the message itself.
+pub async fn message_text(http: &reqwest::Client, s: &Session, target: &MessageTarget) -> Result<String> {
+    let reply = appview_get(
+        http,
+        s,
+        "com.atproto.sync.getRecord",
+        &[
+            ("repo", target.author.clone()),
+            ("collection", MESSAGE_COLLECTION.to_string()),
+            ("rkey", target.rkey.clone()),
+        ],
+    )
+    .await?;
+    reply["value"]["text"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("message {} has no text", target.uri))
+}
+
+/// Edits one of clyde's own messages. Honours the dry-run flag.
+pub async fn update_message(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    rkey: &str,
+    text: &str,
+    created_at: &str,
+) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let body = json!({
+        "space": channel,
+        "writes": [{
+            "$type": "social.colibri.beta.polyfill.applyWrites#update",
+            "collection": MESSAGE_COLLECTION,
+            "rkey": rkey,
+            "value": {
+                "$type": MESSAGE_COLLECTION,
+                "text": text,
+                "createdAt": created_at,
+            },
+        }],
+    });
+    appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    Ok(Write::Applied)
+}
+
+/// Deletes one of clyde's own messages. Honours the dry-run flag.
+pub async fn delete_message(http: &reqwest::Client, s: &Session, channel: &str, rkey: &str) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let body = json!({
+        "space": channel,
+        "writes": [{
+            "$type": "social.colibri.beta.polyfill.applyWrites#delete",
+            "collection": MESSAGE_COLLECTION,
+            "rkey": rkey,
+        }],
+    });
+    appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    Ok(Write::Applied)
+}
+
 /// Hides (moderates) a message in a space by writing a moderation label.
 pub async fn block_message(http: &reqwest::Client, s: &Session, space: &str, message: &str) -> Result<Write> {
     if s.dry_run {
@@ -540,7 +638,23 @@ mod tests {
         assert!(posted.uri.ends_with(&format!("/did:plc:bot/social.colibri.beta.message/{}", posted.rkey)));
         let target = parse_message_uri(&posted.uri).unwrap();
         assert_eq!(add_reaction(&http, &s, &target, "👍").await.unwrap(), Write::DryRun);
+        assert_eq!(update_message(&http, &s, &target.channel, &posted.rkey, "updated", "2026-12-19T20:00:00Z").await.unwrap(), Write::DryRun);
+        assert_eq!(delete_message(&http, &s, &target.channel, &posted.rkey).await.unwrap(), Write::DryRun);
         assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[test]
+    fn reaction_count_sums_only_the_wanted_emoji() {
+        let page = json!({
+            "reactions": [
+                { "emoji": "⭐", "count": 4, "reactorDids": ["did:plc:a", "did:plc:b", "did:plc:c", "did:plc:d"] },
+                { "emoji": "👍", "count": 9 },
+                { "emoji": "⭐", "reactorDids": ["did:plc:e"] }
+            ]
+        });
+        assert_eq!(reaction_count_from_value(&page, "⭐"), 5);
+        assert_eq!(reaction_count_from_value(&page, "👍"), 9);
+        assert_eq!(reaction_count_from_value(&page, "🌟"), 0);
     }
 
     #[tokio::test]

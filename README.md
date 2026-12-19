@@ -12,6 +12,7 @@ A general-purpose bot for Colibri Social: auto-roles, moderation, automod, loggi
 - **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
 - **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators mark it approved/denied/considered/implemented.
+- **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change; channel, emoji and threshold are per-space settings and mappings persist across restarts.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`.
 - **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
 - **Logging:** joins, leaves, moderation actions, optional every-message logging, and message edits/deletes to a log channel.
@@ -85,7 +86,7 @@ cargo run --release -- suggest show ID
 cargo run --release -- suggest decide ID STATUS [REASON...]
 
 # Moderation
-cargo run --release -- mod warn|kick|ban|unban|softban|tempban DID ...
+cargo run --release -- mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]
 cargo run --release -- mod tempban DID DURATION [REASON...] [--hide-messages]
 cargo run --release -- mod warns [DID]
 cargo run --release -- mod removewarn RKEY
@@ -99,30 +100,35 @@ cargo run --release -- set-avatar      # set the profile picture
 `clyde settings set ROLE LIST` requires `ROLE` and `LIST`; `LIST` can be a `bsky.app` list URL or an `at://` list URI. It accepts these flags:
 
 ```text
---announce CHANNEL         channel for livestream announcements
---welcome CHANNEL          channel for welcome messages
---welcome-message TEXT     welcome template
---farewell CHANNEL         channel for farewell messages
---farewell-message TEXT    farewell template
---log CHANNEL              channel for membership and moderation logs
---log-messages true|false  also log every message to the log channel
---join-role NAME           role granted to every joiner (repeatable)
---sticky-roles true|false  restore roles on rejoin within 30 days
---sticky-blacklist NAME    role never restored by sticky roles (repeatable)
+--announce CHANNEL                 channel for livestream announcements
+--welcome CHANNEL                  channel for welcome messages
+--welcome-message TEXT             welcome template
+--farewell CHANNEL                 channel for farewell messages
+--farewell-message TEXT            farewell template
+--log CHANNEL                      channel for membership and moderation logs
+--log-messages true|false          also log every message to the log channel
+--join-role NAME                   role granted to every joiner (repeatable)
+--sticky-roles true|false          restore roles on rejoin within 30 days
+--sticky-blacklist NAME            role never restored by sticky roles (repeatable)
 --automod-action log|hide|warn|kick|ban
---automod-word WORD        extra automod word (repeatable)
+--automod-word WORD                extra automod word (repeatable)
 --suggestions CHANNEL      channel where !suggest posts suggestions
 --suggestions-log CHANNEL  channel where suggestion decisions are logged
 --suggestions-anonymous true|false  hide suggestion authors
+--starboard CHANNEL        channel for echoed starred messages
+--starboard-emoji EMOJI    emoji that counts as a star (default ⭐)
+--starboard-threshold N    stars needed to echo a message (default 3, min 1)
 ```
 
 Each flag replaces one setting; omitted flags keep their stored values. Repeatable flags can be given several times.
 
-`command` and `trigger` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. Commands and triggers are read when the bot starts, so restart it after changing them.
+`command`, `trigger`, `rr` and `timedrole` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. The bot reads stored settings and bindings when it starts, so restart it after changing settings, commands, triggers, reaction roles or timed roles.
 
 `mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
 
-Durations are used by `tempban`, `timedrole add` and `temprole add`. Pending timed-role and unban tasks live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `clyde suggest` stores suggestion records in the bot repo; `!suggest` requires `suggestionsChannel` to be set.
+Durations are used by `tempban`, `timedrole add` and `temprole add`, with `s`, `m`, `h`, `d` and `w` units alone or combined (`30s`, `2h30m`, `7d`). Pending timed-role and unban tasks live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `clyde suggest` stores suggestion records in the bot repo; `!suggest` requires `suggestionsChannel` to be set. Starboard mappings live in `.clyde-starboard.json` (override with `COLIBRI_BOT_STARBOARD_FILE`); the starboard is active when `starboardChannel` is set.
+
+`rr --mode` takes `normal`, `reversed`, `verify`, `unique` or `binding`. `suggest decide` takes `open`, `approved`, `denied`, `considered` or `implemented` as `STATUS`; `suggest show` and `suggest decide` take a suggestion record key as `ID`.
 
 The bot logs what it grants. It runs until stopped, and it closes the connection cleanly on `SIGINT` (Ctrl-C).
 
@@ -152,7 +158,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, reaction-role and duration/schedule logic, suggestions, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, reaction-role, duration/schedule, suggestion and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 
