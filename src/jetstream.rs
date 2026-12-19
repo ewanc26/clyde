@@ -25,6 +25,8 @@ pub const LIVESTREAM_COLLECTION: &str = "place.stream.livestream";
 pub enum Action {
     /// A livestream record was created. Its at-uri is `at://{did}/{LIVESTREAM_COLLECTION}/{rkey}`.
     LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String>, ended_at: Option<String> },
+    /// A livestream record was updated to say it has ended.
+    LivestreamEnded { did: String, rkey: String },
     /// Anything else. Deletes carry no record and are ignored here.
     Ignored,
 }
@@ -56,10 +58,19 @@ pub fn parse_message(raw: &str) -> Option<Message> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let time_us = v["time_us"].as_u64()?;
     let commit = &v["commit"];
-    let is_livestream_create = v["kind"].as_str() == Some("commit")
-        && commit["collection"].as_str() == Some(LIVESTREAM_COLLECTION)
-        && commit["operation"].as_str() == Some("create");
-    let action = if is_livestream_create {
+    let is_livestream = v["kind"].as_str() == Some("commit") && commit["collection"].as_str() == Some(LIVESTREAM_COLLECTION);
+    let is_livestream_create = is_livestream && commit["operation"].as_str() == Some("create");
+    let is_livestream_ended = is_livestream
+        && commit["operation"].as_str() == Some("update")
+        && commit["record"]["endedAt"].as_str().is_some();
+    let action = if is_livestream_ended {
+        match (v["did"].as_str(), commit["rkey"].as_str()) {
+            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => {
+                Action::LivestreamEnded { did: did.to_string(), rkey: rkey.to_string() }
+            }
+            _ => Action::Ignored,
+        }
+    } else if is_livestream_create {
         let record = &commit["record"];
         match (v["did"].as_str(), commit["rkey"].as_str()) {
             (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => Action::LivestreamCreated {
@@ -147,11 +158,18 @@ pub struct Livestream {
     pub ended_at: Option<String>,
 }
 
+/// What the listener reports to its caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Created(Livestream),
+    Ended { uri: String },
+}
+
 pub async fn listen(
     host: &str,
     cursor_path: &Path,
     seen: &mut Seen,
-    on_livestream: &tokio::sync::mpsc::UnboundedSender<Livestream>,
+    on_event: &tokio::sync::mpsc::UnboundedSender<Event>,
     ca_file: Option<&str>,
 ) -> Result<()> {
     let cursor = load_cursor(cursor_path)?;
@@ -169,11 +187,18 @@ pub async fn listen(
             _ => continue,
         };
         let Some(message) = parse_message(text.as_str()) else { continue };
-        if let Action::LivestreamCreated { did, rkey, title, url, ended_at } = &message.action {
-            let uri = Message::at_uri(did, rkey);
-            if seen.insert(&uri) {
-                let _ = on_livestream.send(Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone(), ended_at: ended_at.clone() });
+        match &message.action {
+            Action::LivestreamCreated { did, rkey, title, url, ended_at } => {
+                let uri = Message::at_uri(did, rkey);
+                if seen.insert(&uri) {
+                    let livestream = Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone(), ended_at: ended_at.clone() };
+                    let _ = on_event.send(Event::Created(livestream));
+                }
             }
+            Action::LivestreamEnded { did, rkey } => {
+                let _ = on_event.send(Event::Ended { uri: Message::at_uri(did, rkey) });
+            }
+            Action::Ignored => {}
         }
         save_cursor(cursor_path, message.time_us)?;
     }
@@ -206,6 +231,17 @@ mod tests {
                 time_us: 1_797_626_913_585_304,
                 action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into(), title: None, url: None, ended_at: None },
             })
+        );
+    }
+
+    #[test]
+    fn an_update_that_sets_endedAt_is_a_livestream_ended_event() {
+        let raw = r#"{"did":"did:plc:abc","time_us":5,"kind":"commit",
+            "commit":{"operation":"update","collection":"place.stream.livestream","rkey":"3kxyz",
+            "record":{"title":"t","createdAt":"2026-12-19T02:00:00.000Z","endedAt":"2026-12-19T03:00:00.000Z"}}}"#;
+        assert_eq!(
+            parse_message(raw),
+            Some(Message { time_us: 5, action: Action::LivestreamEnded { did: "did:plc:abc".into(), rkey: "3kxyz".into() } })
         );
     }
 

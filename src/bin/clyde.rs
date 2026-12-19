@@ -64,50 +64,88 @@ async fn main() -> Result<()> {
 }
 
 /// Logs each new livestream record from Jetstream, announces it when the space
-/// has an announcement channel and follows the streamer, and reconnects with
-/// backoff, resuming from the saved cursor.
+/// has an announcement channel and follows the streamer, and keeps listening,
+/// reconnecting with backoff and resuming from the saved cursor.
 async fn jetstream_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let cursor_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
+    );
+    let announced_path = std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_ANNOUNCED_FILE").unwrap_or_else(|_| ".clyde-announced".into()),
     );
     let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
+    let mut announced = clyde::announced::Announced::load(&announced_path)?;
 
-    let mut seen = jetstream::Seen::new(10_000);
-    let mut backoff = Duration::from_secs(5);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     log(&format!("listening for {} on Jetstream at {host}; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+    // The socket runs in its own task. Handling events in the same select would
+    // cancel the socket read on every event and reconnect each time.
+    let ca_file = cfg.ca_file.clone();
+    let listener = tokio::spawn(async move {
+        let mut seen = jetstream::Seen::new(10_000);
+        let mut backoff = Duration::from_secs(5);
+        loop {
+            if let Err(e) = jetstream::listen(&host, &cursor_path, &mut seen, &tx, ca_file.as_deref()).await {
+                log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(300));
+            }
+        }
+    });
+
     loop {
         tokio::select! {
-            result = jetstream::listen(&host, &cursor_path, &mut seen, &tx, cfg.ca_file.as_deref()) => {
-                if let Err(e) = result {
-                    log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(300));
-                }
-            }
-            Some(livestream) = rx.recv() => {
-                log(&format!("livestream record from {}: {}", livestream.did, livestream.uri));
-                match settings::get(&client, &session, &cfg.space_did).await {
-                    Ok(Some(stored)) => match announce::announce(&client, &session, &stored, &cfg.bsky_api, &livestream).await {
-                        Ok(Some(Write::Applied)) => log(&format!("announced {}", livestream.uri)),
-                        Ok(Some(Write::DryRun)) => log(&format!("[dry run] would announce {}", livestream.uri)),
-                        Ok(None) => {}
-                        Err(e) => log(&format!("could not announce {}: {e}", livestream.uri)),
-                    },
-                    Ok(None) => {}
-                    Err(e) => log(&format!("could not read settings for announcements: {e}")),
+            event = rx.recv() => {
+                let Some(event) = event else { break };
+                match event {
+                    jetstream::Event::Ended { uri } => log(&format!("livestream ended: {uri}")),
+                    jetstream::Event::Created(livestream) => {
+                        log(&format!("livestream record from {}: {}", livestream.did, livestream.uri));
+                        if announced.contains(&livestream.uri) {
+                            log(&format!("already announced {}", livestream.uri));
+                        } else {
+                            announce_livestream(&client, &session, &cfg, &livestream, &mut announced).await;
+                        }
+                    }
                 }
             }
             _ = tokio::signal::ctrl_c() => {
+                listener.abort();
                 log("stopped");
                 return Ok(());
             }
         }
+    }
+    Ok(())
+}
+
+/// Posts one livestream announcement if the space wants it, and remembers it.
+async fn announce_livestream(
+    client: &reqwest::Client,
+    session: &Session,
+    cfg: &Config,
+    livestream: &jetstream::Livestream,
+    announced: &mut clyde::announced::Announced,
+) {
+    match settings::get(client, session, &cfg.space_did).await {
+        Ok(Some(stored)) => match announce::announce(client, session, &stored, &cfg.bsky_api, livestream).await {
+            Ok(Some(Write::Applied)) => {
+                log(&format!("announced {}", livestream.uri));
+                if let Err(e) = announced.record(&livestream.uri) {
+                    log(&format!("could not save announced record: {e}"));
+                }
+            }
+            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would announce {}", livestream.uri)),
+            Ok(None) => {}
+            Err(e) => log(&format!("could not announce {}: {e}", livestream.uri)),
+        },
+        Ok(None) => {}
+        Err(e) => log(&format!("could not read settings for announcements: {e}")),
     }
 }
 
