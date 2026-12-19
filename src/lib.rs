@@ -2,6 +2,7 @@
 //! of a Bluesky list, and generates the bot's own avatar.
 
 pub mod announce;
+pub mod announced;
 pub mod automod;
 pub mod avatar;
 pub mod cases;
