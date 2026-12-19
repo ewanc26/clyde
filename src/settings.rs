@@ -32,6 +32,18 @@ pub struct SpaceSettings {
     /// Channel (space-ref) that membership and moderation actions are logged to. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_channel: Option<String>,
+    /// Custom `!name` replies that the bot posts in text channels. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Command>,
+}
+
+/// One custom reply: a member posts `!name` and the bot posts `reply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    /// Lowercase letters, digits, `-` and `_`, 1 to 32 characters.
+    pub name: String,
+    /// Text to post, 1 to 500 characters.
+    pub reply: String,
 }
 
 impl SpaceSettings {
@@ -59,6 +71,21 @@ impl SpaceSettings {
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
             bail!("dids must all be DIDs, got \"{bad}\"");
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for c in &self.commands {
+            let valid = !c.name.is_empty()
+                && c.name.chars().count() <= 32
+                && c.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+            if !valid {
+                bail!("command name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", c.name);
+            }
+            if !names.insert(&c.name) {
+                bail!("command \"{}\" is listed twice", c.name);
+            }
+            if c.reply.trim().is_empty() || c.reply.chars().count() > 500 {
+                bail!("the reply for command \"{}\" must be 1 to 500 characters", c.name);
+            }
         }
         Ok(())
     }
@@ -138,6 +165,7 @@ mod tests {
             announce_channel: None,
             welcome_channel: None,
             log_channel: None,
+            commands: vec![],
         }
     }
 

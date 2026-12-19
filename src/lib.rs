@@ -4,6 +4,7 @@
 pub mod announce;
 pub mod announced;
 pub mod automod;
+pub mod commands;
 pub mod avatar;
 pub mod cases;
 pub mod bluesky;
