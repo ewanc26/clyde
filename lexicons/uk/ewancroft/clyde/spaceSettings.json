@@ -45,6 +45,10 @@
           "welcomeChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) that a welcome message is posted to when a member joins. Optional."
+          },
+          "logChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) that membership and moderation actions are logged to. Optional."
           }
         }
       }

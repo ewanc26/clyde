@@ -29,6 +29,9 @@ pub struct SpaceSettings {
     /// Channel (space-ref) that a welcome message is posted to when a member joins. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub welcome_channel: Option<String>,
+    /// Channel (space-ref) that membership and moderation actions are logged to. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_channel: Option<String>,
 }
 
 impl SpaceSettings {
@@ -43,7 +46,11 @@ impl SpaceSettings {
         if !self.list.starts_with("at://") {
             bail!("list must be an at:// URI, got \"{}\"", self.list);
         }
-        for (field, channel) in [("announceChannel", &self.announce_channel), ("welcomeChannel", &self.welcome_channel)] {
+        for (field, channel) in [
+            ("announceChannel", &self.announce_channel),
+            ("welcomeChannel", &self.welcome_channel),
+            ("logChannel", &self.log_channel),
+        ] {
             if let Some(channel) = channel {
                 if !channel.starts_with("at:space/") {
                     bail!("{field} must be a channel space-ref, got \"{channel}\"");
@@ -130,6 +137,7 @@ mod tests {
             dids: vec![],
             announce_channel: None,
             welcome_channel: None,
+            log_channel: None,
         }
     }
 

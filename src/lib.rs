@@ -15,6 +15,7 @@ pub mod jetstream;
 pub mod noise;
 pub mod png;
 pub mod profile;
+pub mod logging;
 pub mod settings;
 pub mod welcome;
 pub mod time;

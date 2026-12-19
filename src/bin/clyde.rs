@@ -16,7 +16,7 @@ use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::{announce, jetstream, welcome};
+use clyde::{announce, jetstream, logging, welcome};
 use clyde::settings;
 use clyde::{bluesky, colibri, config, profile};
 use futures_util::StreamExt;
@@ -124,6 +124,20 @@ async fn jetstream_listen() -> Result<()> {
     Ok(())
 }
 
+/// Posts a line to the space's log channel, if it has one. Failures are logged, not fatal.
+async fn log_to_channel(client: &reqwest::Client, session: &Session, space: &str, text: &str) {
+    match settings::get(client, session, space).await {
+        Ok(Some(stored)) => match logging::log_line(client, session, &stored, text).await {
+            Ok(Some(Write::Applied)) => {}
+            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log to the log channel: {text}")),
+            Ok(None) => {}
+            Err(e) => log(&format!("could not write to the log channel: {e}")),
+        },
+        Ok(None) => {}
+        Err(e) => log(&format!("could not read settings for logging: {e}")),
+    }
+}
+
 /// Posts a welcome message if the space has a welcome channel set.
 async fn welcome_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
@@ -207,11 +221,16 @@ async fn mod_command(args: &[String]) -> Result<()> {
         action,
         subject: subject.clone(),
         moderator: session.did.clone(),
-        reason,
+        reason: reason.clone(),
         created_at: clyde::time::now_iso(),
     };
     match cases::record(&client, &session, &case, &cases::rkey_now()).await? {
-        Write::Applied => log(&format!("case logged for {verb} on {subject}")),
+        Write::Applied => {
+            log(&format!("case logged for {verb} on {subject}"));
+            let who = session.did.clone();
+            let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
+            log_to_channel(&client, &session, &cfg.space_did, &format!("{verb} {subject} by {who}{suffix}")).await;
+        }
         Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
     }
     Ok(())
@@ -276,7 +295,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--log CHANNEL]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -286,6 +305,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 dids: vec![],
                 announce_channel: None,
                 welcome_channel: None,
+                log_channel: None,
             });
             let mut rest = flags.iter();
             while let Some(flag) = rest.next() {
@@ -293,6 +313,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 match (flag.as_str(), value) {
                     ("--announce", Some(channel)) => stored.announce_channel = Some(channel),
                     ("--welcome", Some(channel)) => stored.welcome_channel = Some(channel),
+                    ("--log", Some(channel)) => stored.log_channel = Some(channel),
                     _ => bail!("{usage}"),
                 }
             }
@@ -425,6 +446,7 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
                         log(&format!("could not apply role on join for {did}: {e}"));
                     }
                     welcome_member(&bot, &did).await;
+                    log_to_channel(&bot.client, &bot.session, &bot.space, &format!("joined: {did}")).await;
                 }
                 Some(Ok(Frame::Error(e))) => log(&format!("events error frame: {e}")),
                 Some(Ok(_)) => {}
