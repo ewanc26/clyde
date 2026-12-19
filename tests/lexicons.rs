@@ -54,6 +54,8 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
         dids: vec!["did:plc:extra".into()],
         announce_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into()),
+        welcome_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into()),
+        log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222i".into()),
     };
     settings.validate().unwrap();
     check_record(SETTINGS_LEXICON, &settings.to_record());
@@ -67,6 +69,8 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
         dids: vec![],
         announce_channel: None,
+        welcome_channel: None,
+        log_channel: None,
     };
     check_record(SETTINGS_LEXICON, &settings.to_record());
 }
