@@ -175,6 +175,31 @@
             "maxLength": 100,
             "items": { "type": "ref", "ref": "#repeater" }
           },
+          "levelsEnabled": {
+            "type": "boolean",
+            "description": "Whether members earn XP from messages and can use !rank / !leaderboard."
+          },
+          "levelsXpMin": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Minimum XP per eligible message. Defaults to 15 when absent."
+          },
+          "levelsXpMax": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum XP per eligible message. Defaults to 25 when absent."
+          },
+          "levelsCooldownSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds between XP awards for one member. Defaults to 60 when absent."
+          },
+          "levelsRewards": {
+            "type": "array",
+            "description": "Roles granted when a member reaches a level.",
+            "maxLength": 100,
+            "items": { "type": "ref", "ref": "#levelReward" }
+          },
           "suggestionsChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) where !suggest posts suggestions. Optional."
@@ -324,6 +349,23 @@
           "type": "integer",
           "minimum": 1,
           "description": "How long after joining the role is granted."
+        }
+      }
+    },
+    "levelReward": {
+      "type": "object",
+      "required": ["level", "role"],
+      "properties": {
+        "level": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Level at which the reward is granted."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Role name, matched against the space's roles when clyde starts."
         }
       }
     },

@@ -25,6 +25,8 @@ pub enum UtilityCommand {
     RoleList { target: Option<String> },
     RoleChange { action: RoleAction, target: String, roles: Vec<String> },
     RoleUsage,
+    Rank { target: Option<String> },
+    Leaderboard,
 }
 
 fn split_first_word(text: &str) -> Option<(&str, &str)> {
@@ -109,6 +111,8 @@ pub fn parse(text: &str) -> Option<UtilityCommand> {
         "spaceinfo" | "serverinfo" => UtilityCommand::SpaceInfo,
         "testgreet" => UtilityCommand::TestGreet { target: first_arg(after) },
         "role" => parse_role(after),
+        "rank" | "level" => UtilityCommand::Rank { target: first_arg(after) },
+        "leaderboard" | "lb" | "levels" => UtilityCommand::Leaderboard,
         _ => return None,
     })
 }
@@ -116,7 +120,7 @@ pub fn parse(text: &str) -> Option<UtilityCommand> {
 /// Built-in commands plus the space's custom commands, for `!help`.
 pub fn help_text(commands: &[Command]) -> String {
     let mut lines = vec![
-        "Built-ins: !ping, !help, !userinfo [DID], !roles, !spaceinfo, !testgreet [DID], !role add|remove DID ROLE..., !role list [DID]".to_string(),
+        "Built-ins: !ping, !help, !userinfo [DID], !roles, !spaceinfo, !testgreet [DID], !role add|remove DID ROLE..., !role list [DID], !rank [DID], !leaderboard".to_string(),
     ];
     if commands.is_empty() {
         lines.push("No custom commands are set for this space.".into());
@@ -337,6 +341,10 @@ mod tests {
         assert_eq!(parse("!roles"), Some(UtilityCommand::Roles));
         assert_eq!(parse("!spaceinfo"), Some(UtilityCommand::SpaceInfo));
         assert_eq!(parse("!testgreet did:plc:a"), Some(UtilityCommand::TestGreet { target: Some("did:plc:a".into()) }));
+        assert_eq!(parse("!rank"), Some(UtilityCommand::Rank { target: None }));
+        assert_eq!(parse("!rank did:plc:a"), Some(UtilityCommand::Rank { target: Some("did:plc:a".into()) }));
+        assert_eq!(parse("!leaderboard"), Some(UtilityCommand::Leaderboard));
+        assert_eq!(parse("!lb"), Some(UtilityCommand::Leaderboard));
         assert_eq!(parse("!wat"), None);
         assert_eq!(parse("! ping"), None);
     }
@@ -372,6 +380,8 @@ mod tests {
         let help = help_text(&[rules]);
         assert!(help.contains("!ping"));
         assert!(help.contains("!role add|remove"));
+        assert!(help.contains("!rank"));
+        assert!(help.contains("!leaderboard"));
         assert!(help.contains("Custom commands: !rules"));
         assert!(help_text(&[]).contains("No custom commands"));
 

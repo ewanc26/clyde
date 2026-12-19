@@ -12,6 +12,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
 - **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
 - **Repeaters:** per-space scheduled messages posted to a channel on an interval (`clyde repeater list|add|edit|enable|disable|remove`), with template variables, optional rich-text facets, and persisted next-run state so restarts continue the cadence without duplicate posts.
+- **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [DID]` and `!leaderboard` chat commands, and bounded persisted state.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
 - **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
@@ -90,6 +91,11 @@ cargo run --release -- repeater enable NAME
 cargo run --release -- repeater disable NAME
 cargo run --release -- repeater remove NAME
 
+# Levels
+cargo run --release -- levels list
+cargo run --release -- levels reward add LEVEL ROLE...
+cargo run --release -- levels reward remove LEVEL
+
 # Suggestions
 cargo run --release -- suggest list
 cargo run --release -- suggest show ID
@@ -142,6 +148,10 @@ cargo run --release -- set-avatar      # set the profile picture
 --starboard CHANNEL                      channel for echoed starred messages
 --starboard-emoji EMOJI                  emoji that counts as a star (default ⭐)
 --starboard-threshold N                  stars needed to echo a message (default 3, min 1)
+--levels true|false                      enable message XP and !rank/!leaderboard
+--levels-xp-min N                        minimum XP per message (default 15)
+--levels-xp-max N                        maximum XP per message (default 25)
+--levels-cooldown SECONDS                seconds between XP awards per member (default 60)
 ```
 
 Each flag updates one setting; omitted flags keep their stored values. Repeatable flags (`--join-role`, `--sticky-blacklist`, `--automod-word`, `--log-ignore-channel`, `--log-ignore-member` and `--log-ignore-prefix`) add entries and ignore duplicates, rather than replacing the list.
@@ -164,6 +174,8 @@ Durations are used by `tempban`, `timedrole add`, `temprole add` and `repeater a
 
 Repeaters are stored in the space's settings (`repeaters`); `repeater add` replaces any existing repeater with the same name. Each repeater posts `TEXT` to `CHANNEL` every `INTERVAL` (`30s`, `15m`, `1d`, …). A new repeater first posts one full interval after clyde loads it, and `--disabled` creates it paused. `repeater edit` changes any combination of channel, interval, text, rich output (`--rich`/`--plain`) and enabled state (`--enable`/`--disable`); `repeater enable NAME` and `repeater disable NAME` toggle it directly. `repeater list` marks paused repeaters `[disabled]` and rich ones `[rich]`. Disabled repeaters never post; while paused, due occurrences are skipped and its next run moves to a future slot so re-enabling does not post a backlog. Next-run state lives in `.clyde-repeaters.json` (override with `COLIBRI_BOT_REPEATERS_FILE`); `clyde run` checks due repeaters every 5 seconds and on start-up. If the bot was offline through several intervals, it posts once and resumes a future slot on the original cadence, so a restart does not duplicate an occurrence or burst a backlog. Repeater templates support `{space}` / `{server}`, `{channel}`, `{channel.id}` and `{channel.name}`, plus the `{random: ...}`, `{if: ...}` and `{math: ...}` syntax. With rich output enabled, the rendered text is parsed as the same Markdown-like markup as rich custom commands and posted with Colibri facets. `COLIBRI_BOT_DRY_RUN` logs due repeaters without posting and without writing the state file.
 
+Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each non-bot message 15..25 XP by default (configurable with `--levels-xp-min` and `--levels-xp-max`) with a 60-second per-member cooldown (`--levels-cooldown`). Level `n` needs `100 × n²` cumulative XP (level 1 at 100 XP, level 2 at 400, and so on). `levels reward add LEVEL ROLE...` stores a role reward, checking that the role exists in the space, and `levels reward remove LEVEL` deletes it; `levels list` shows enablement, rates and rewards. When a member levels up through a configured reward level, any missing reward role is granted in one role write while keeping their other roles; `COLIBRI_BOT_DRY_RUN` logs the intended grant without sending it and keeps XP state in memory only. XP and cooldown timestamps persist in `.clyde-levels.json` (override `COLIBRI_BOT_LEVELS_FILE`), bounded to the 10,000 most recently active member entries (the least recently active are dropped first). The `!rank [DID]` and `!leaderboard` (aliases `!lb`, `!levels`) chat commands show progress and the top 10, and answer that levels are disabled when the setting is off. Restart the bot after changing levels settings or rewards.
+
 `rr --mode` takes `normal`, `reversed`, `verify`, `unique` or `binding`. `suggest decide` takes `open`, `approved`, `denied`, `considered` or `implemented` as `STATUS`; `suggest show` and `suggest decide` take a suggestion record key as `ID`.
 
 The bot logs what it does and runs until stopped. The long-running commands (`run`, `automod` and `jetstream`) stop on `SIGINT` (Ctrl-C).
@@ -180,6 +192,8 @@ Both `clyde run` and `clyde automod` answer chat commands through the same dispa
 - `!testgreet [DID]` — previews the welcome message in the current channel.
 - `!role add|remove DID ROLE...` — adds or removes one or more roles (quoted or comma-separated names supported) in one `setMemberRoles` write.
 - `!role list [DID]` — lists the space's roles, or one member's roles.
+- `!rank [DID]` (alias `!level`) — shows a member's level, XP, rank and progress to the next level; defaults to the author.
+- `!leaderboard` (aliases `!lb`, `!levels`) — shows the top 10 members by XP.
 
 Role changes require the caller to hold `role.manage` (or `community.admin` or the protected owner role), outrank the target member, and outrank each changed role. Default roles cannot be removed and protected roles cannot be changed. `COLIBRI_BOT_DRY_RUN` logs role-command writes without sending them.
 
@@ -209,7 +223,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, repeater next-run and restart state, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, repeater next-run and restart state, level curve/XP rolls/cooldowns/bounded storage and rank/leaderboard formatting, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

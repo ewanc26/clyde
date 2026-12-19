@@ -14,6 +14,7 @@ pub mod duration;
 pub mod events;
 pub mod grant;
 pub mod jetstream;
+pub mod levels;
 pub mod lockdown;
 pub mod noise;
 pub mod notes;

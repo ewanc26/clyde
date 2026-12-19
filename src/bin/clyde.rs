@@ -13,6 +13,7 @@
 //!   clyde timedrole list|add|remove delayed join roles
 //!   clyde temprole add|list|cancel temporary roles
 //!   clyde repeater list|add|remove repeating scheduled messages
+//!   clyde levels list|reward add|remove levels and XP settings
 //!   clyde suggest list|show|decide member suggestions
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
@@ -27,7 +28,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
+use clyde::{bluesky, colibri, config, duration, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -71,11 +72,12 @@ async fn main() -> Result<()> {
         Some("timedrole") => timed_role_command(&args[1..]).await,
         Some("temprole") => temp_role_command(&args[1..]).await,
         Some("repeater") => repeater_command(&args[1..]).await,
+        Some("levels") => levels_command(&args[1..]).await,
         Some("suggest") => suggest_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, levels, suggest, settings or run"),
     }
 }
 
@@ -614,6 +616,10 @@ async fn automod_listen() -> Result<()> {
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
+    let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
+    let levels_file = levels_path();
+    let levels_store = levels::Store::load(&levels_file)
+        .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let rules = automod::Rules { words, max_messages: 5, window_ms: 10_000 };
     let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
     log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
@@ -643,6 +649,8 @@ async fn automod_listen() -> Result<()> {
                             welcome_message: welcome_message.as_deref(),
                             commands: &commands,
                             triggers: &triggers,
+                            levels_enabled,
+                            levels_store: &levels_store,
                         };
                         dispatch_command(&state, &channel, &did, &text).await;
                         continue;
@@ -1298,6 +1306,72 @@ async fn repeater_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `clyde levels list`, `levels reward add LEVEL ROLE...` and
+/// `levels reward remove LEVEL`. Levels settings live in the space's settings record.
+async fn levels_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let saved = match args {
+        [sub] if sub == "list" => {
+            let rules = stored.levels_rules();
+            println!("levels: {}", if stored.levels_enabled { "enabled" } else { "disabled" });
+            println!(
+                "xp per message: {}..={} every {}s",
+                rules.xp_min, rules.xp_max, rules.cooldown_seconds
+            );
+            if stored.levels_rewards.is_empty() {
+                println!("rewards: none");
+            } else {
+                for reward in &stored.levels_rewards {
+                    println!("reward: level {} -> {}", reward.level, reward.role);
+                }
+            }
+            return Ok(());
+        }
+        [sub, action, raw_level, role @ ..] if sub == "reward" && action == "add" && !role.is_empty() => {
+            let level: u64 = raw_level.parse().map_err(|_| anyhow!("reward level must be a whole number"))?;
+            if level == 0 {
+                bail!("reward level must be at least 1");
+            }
+            let role = role.join(" ");
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("role name must be 1 to 100 characters");
+            }
+            let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
+            grant::find_role_key(&roles, &role)?;
+            stored.levels_rewards.retain(|r| r.level != level);
+            stored.levels_rewards.push(settings::LevelReward { level, role: role.clone() });
+            stored.levels_rewards.sort_by_key(|r| r.level);
+            settings::put(&client, &session, &stored).await?;
+            format!("level {level} reward {role}")
+        }
+        [sub, action, raw_level] if sub == "reward" && action == "remove" => {
+            let level: u64 = raw_level.parse().map_err(|_| anyhow!("reward level must be a whole number"))?;
+            let before = stored.levels_rewards.len();
+            stored.levels_rewards.retain(|r| r.level != level);
+            if stored.levels_rewards.len() == before {
+                bail!("no reward at level {level}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed level {level} reward")
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
 /// `clyde suggest list | show ID | decide ID STATUS [REASON...]`.
 async fn suggest_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
@@ -1374,7 +1448,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1406,6 +1480,11 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 reaction_roles: vec![],
                 timed_roles: vec![],
                 repeaters: vec![],
+                levels_enabled: false,
+                levels_xp_min: None,
+                levels_xp_max: None,
+                levels_cooldown_seconds: None,
+                levels_rewards: vec![],
                 suggestions_channel: None,
                 suggestions_log_channel: None,
                 suggestions_anonymous: false,
@@ -1479,6 +1558,30 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         }
                         stored.starboard_threshold = Some(threshold);
                     }
+                    ("--levels", Some(value)) => {
+                        stored.levels_enabled = value.parse::<bool>().map_err(|_| anyhow!("--levels takes true or false"))?;
+                    }
+                    ("--levels-xp-min", Some(value)) => {
+                        let xp: u64 = value.parse().map_err(|_| anyhow!("--levels-xp-min takes a whole number"))?;
+                        if xp == 0 {
+                            bail!("--levels-xp-min must be at least 1");
+                        }
+                        stored.levels_xp_min = Some(xp);
+                    }
+                    ("--levels-xp-max", Some(value)) => {
+                        let xp: u64 = value.parse().map_err(|_| anyhow!("--levels-xp-max takes a whole number"))?;
+                        if xp == 0 {
+                            bail!("--levels-xp-max must be at least 1");
+                        }
+                        stored.levels_xp_max = Some(xp);
+                    }
+                    ("--levels-cooldown", Some(value)) => {
+                        let seconds: u64 = value.parse().map_err(|_| anyhow!("--levels-cooldown takes a whole number of seconds"))?;
+                        if seconds == 0 {
+                            bail!("--levels-cooldown must be at least 1 second");
+                        }
+                        stored.levels_cooldown_seconds = Some(seconds);
+                    }
                     _ => bail!("{usage}"),
                 }
             }
@@ -1535,6 +1638,14 @@ struct Bot {
     repeaters: Vec<settings::Repeater>,
     /// Persisted next-run state for repeaters.
     repeater_state: repeaters::Store,
+    /// Whether message XP and levels commands are enabled.
+    levels_enabled: bool,
+    /// XP range and cooldown per eligible message.
+    levels_rules: levels::Rules,
+    /// Level role rewards resolved to role record keys.
+    level_rewards: Vec<LevelRewardBinding>,
+    /// Persisted XP and leaderboard state.
+    levels_store: levels::Store,
     /// Where `!suggest` posts suggestions, if configured.
     suggestions_channel: Option<String>,
     /// Where suggestion decisions are logged, if configured.
@@ -1563,6 +1674,13 @@ struct TimedRoleBinding {
     delay_seconds: u64,
 }
 
+#[derive(Clone)]
+struct LevelRewardBinding {
+    level: u64,
+    role_key: String,
+    role_name: String,
+}
+
 fn schedule_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_SCHEDULE_FILE").unwrap_or_else(|_| ".clyde-schedule.json".into()),
@@ -1578,6 +1696,12 @@ fn starboard_path() -> std::path::PathBuf {
 fn repeaters_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_REPEATERS_FILE").unwrap_or_else(|_| ".clyde-repeaters.json".into()),
+    )
+}
+
+fn levels_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_LEVELS_FILE").unwrap_or_else(|_| ".clyde-levels.json".into()),
     )
 }
 
@@ -1934,6 +2058,87 @@ async fn handle_report(bot: &Bot, author: &str, report: &reports::Report) {
     }
 }
 
+/// Awards message XP when levels are enabled and logs level-ups. Role rewards
+/// are granted for newly crossed reward levels; dry runs log the intended role
+/// write without sending it and keep XP state in memory only.
+async fn award_message_xp(bot: &mut Bot, did: &str, text: &str) {
+    if !bot.levels_enabled || text.trim().is_empty() {
+        return;
+    }
+    let now = schedule::now_secs();
+    let seed = levels::seed(&bot.space, did, now);
+    let persist = !bot.session.dry_run;
+    let award = match bot.levels_store.award(&bot.space, did, now, bot.levels_rules, seed, persist) {
+        Ok(Some(award)) => award,
+        Ok(None) => return,
+        Err(e) => {
+            log(&format!("could not award XP to {did}: {e}"));
+            return;
+        }
+    };
+    if !award.level_up() {
+        return;
+    }
+    log(&format!(
+        "{did} reached level {} ({} XP, +{})",
+        award.level, award.xp, award.gained_xp
+    ));
+    let crossed: Vec<LevelRewardBinding> = bot
+        .level_rewards
+        .iter()
+        .filter(|reward| reward.level > award.previous_level && reward.level <= award.level)
+        .cloned()
+        .collect();
+    if !crossed.is_empty() {
+        grant_level_rewards(bot, did, &crossed, award.level).await;
+    }
+}
+
+/// Grants any missing roles for the reward levels a member just crossed in one
+/// `setMemberRoles` write, preserving the rest of their role set.
+async fn grant_level_rewards(bot: &mut Bot, did: &str, rewards: &[LevelRewardBinding], level: u64) {
+    let members = match colibri::list_members(&bot.client, &bot.session, &bot.space).await {
+        Ok(members) => members,
+        Err(e) => {
+            log(&format!("could not read members to grant a level reward to {did}: {e}"));
+            return;
+        }
+    };
+    let Some(member) = members.into_iter().find(|m| m.did == did) else {
+        log(&format!("{did} is no longer in the space; skipping level {level} reward"));
+        return;
+    };
+    let missing: Vec<String> = rewards
+        .iter()
+        .map(|reward| reward.role_key.clone())
+        .filter(|key| !member.roles.contains(key))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let Some(next) = grant::roles_after_join(&member.roles, &missing) else {
+        return;
+    };
+    let mut names: Vec<&str> = rewards
+        .iter()
+        .filter(|reward| missing.contains(&reward.role_key))
+        .map(|reward| reward.role_name.as_str())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    let role_list = names.join(", ");
+    match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, did, &next).await {
+        Ok(Write::Applied) => {
+            bot.member_roles.insert(did.to_string(), next);
+            log(&format!("granted level {level} reward role(s) {role_list} to {did}"));
+        }
+        Ok(Write::DryRun) => log(&format!(
+            "[dry run] would grant level {level} reward role(s) {role_list} to {did}"
+        )),
+        Err(e) => log(&format!("could not grant level {level} reward role(s) {role_list} to {did}: {e}")),
+    }
+}
+
 /// Runs scheduled tasks whose due time has passed. Failed tasks stay queued for retry.
 async fn run_due_tasks(bot: &mut Bot) {
     let due = bot.schedule.due(schedule::now_secs());
@@ -2052,6 +2257,8 @@ struct CommandState<'a> {
     welcome_message: Option<&'a str>,
     commands: &'a [settings::Command],
     triggers: &'a [settings::Trigger],
+    levels_enabled: bool,
+    levels_store: &'a levels::Store,
 }
 
 async fn post_command_reply(
@@ -2268,6 +2475,22 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
             }
         }
         Cmd::RoleUsage => Ok(utility::ROLE_USAGE.into()),
+        Cmd::Rank { target } => {
+            if !state.levels_enabled {
+                return Ok("Levels are disabled in this space.".into());
+            }
+            let did = target.as_deref().unwrap_or(author);
+            if !did.starts_with("did:") {
+                return Ok("Rank usage: !rank [DID]".into());
+            }
+            Ok(levels::rank_reply(state.levels_store, state.space, did))
+        }
+        Cmd::Leaderboard => {
+            if !state.levels_enabled {
+                return Ok("Levels are disabled in this space.".into());
+            }
+            Ok(levels::leaderboard_reply(state.levels_store, state.space, levels::LEADERBOARD_LIMIT))
+        }
     }
 }
 
@@ -2300,6 +2523,9 @@ async fn run() -> Result<()> {
     let reaction_binding_settings = stored.as_ref().map(|s| s.reaction_roles.clone()).unwrap_or_default();
     let timed_role_settings = stored.as_ref().map(|s| s.timed_roles.clone()).unwrap_or_default();
     let repeater_settings = stored.as_ref().map(|s| s.repeaters.clone()).unwrap_or_default();
+    let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
+    let levels_rules = stored.as_ref().map(|s| s.levels_rules()).unwrap_or_default();
+    let levels_reward_settings = stored.as_ref().map(|s| s.levels_rewards.clone()).unwrap_or_default();
     let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
     let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
     let suggestions_anonymous = stored.as_ref().is_some_and(|s| s.suggestions_anonymous);
@@ -2362,6 +2588,18 @@ async fn run() -> Result<()> {
             Err(e) => log(&format!("timed role {} ignored: {e}", tr.role)),
         }
     }
+    let mut level_rewards = Vec::new();
+    for reward in &levels_reward_settings {
+        match grant::find_role_key(&roles, &reward.role) {
+            Ok(role_key) => level_rewards.push(LevelRewardBinding {
+                level: reward.level,
+                role_key,
+                role_name: reward.role.clone(),
+            }),
+            Err(e) => log(&format!("level {} reward role {} ignored: {e}", reward.level, reward.role)),
+        }
+    }
+    level_rewards.sort_by_key(|reward| reward.level);
     let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
     if !reaction_bindings.is_empty() {
         log(&format!("{} reaction role binding(s) loaded; restart clyde to pick up changes", reaction_bindings.len()));
@@ -2371,6 +2609,12 @@ async fn run() -> Result<()> {
     }
     if !repeater_settings.is_empty() {
         log(&format!("{} repeater(s) loaded; restart clyde to pick up changes", repeater_settings.len()));
+    }
+    if levels_enabled {
+        log(&format!(
+            "levels enabled: {}..={} XP every {}s, {} reward(s); restart clyde to pick up changes",
+            levels_rules.xp_min, levels_rules.xp_max, levels_rules.cooldown_seconds, level_rewards.len()
+        ));
     }
     if let Some(channel) = &starboard_channel {
         log(&format!("starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"));
@@ -2398,6 +2642,9 @@ async fn run() -> Result<()> {
     repeater_state
         .sync(&space, &repeater_settings, schedule::now_secs(), !session.dry_run)
         .with_context(|| format!("could not save repeater state to {}", repeater_file.display()))?;
+    let levels_file = levels_path();
+    let levels_store = levels::Store::load(&levels_file)
+        .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let mut bot = Bot {
         client,
         session,
@@ -2422,6 +2669,10 @@ async fn run() -> Result<()> {
         timed_roles,
         repeaters: repeater_settings,
         repeater_state,
+        levels_enabled,
+        levels_rules,
+        level_rewards,
+        levels_store,
         suggestions_channel,
         suggestions_log_channel,
         suggestions_anonymous,
@@ -2570,6 +2821,9 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             line: &line,
                         }).await;
                     }
+                    if bot.levels_enabled {
+                        award_message_xp(bot, &did, &text).await;
+                    }
                     if let Some(idea) = suggestions::suggestion_text(&text) {
                         handle_suggestion(bot, &did, idea).await;
                     } else if let Some(report) = reports::parse_command(&text) {
@@ -2583,6 +2837,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             welcome_message: bot.welcome_message.as_deref(),
                             commands: &bot.commands,
                             triggers: &bot.triggers,
+                            levels_enabled: bot.levels_enabled,
+                            levels_store: &bot.levels_store,
                         };
                         dispatch_command(&state, &channel, &did, &text).await;
                     }

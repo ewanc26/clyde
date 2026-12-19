@@ -223,6 +223,21 @@ pub struct SpaceSettings {
     /// Repeating messages posted to channels on a schedule. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeaters: Vec<Repeater>,
+    /// Whether members earn XP from messages and can use `!rank` / `!leaderboard`. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub levels_enabled: bool,
+    /// Minimum XP per eligible message. Absent means 15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels_xp_min: Option<u64>,
+    /// Maximum XP per eligible message. Absent means 25.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels_xp_max: Option<u64>,
+    /// Seconds between XP awards for one member. Absent means 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels_cooldown_seconds: Option<u64>,
+    /// Role rewards granted when a member reaches a level. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels_rewards: Vec<LevelReward>,
     /// Channel (space-ref) where `!suggest` posts suggestions. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestions_channel: Option<String>,
@@ -244,6 +259,16 @@ pub struct SpaceSettings {
     /// Stars needed before a message is echoed. Absent means 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starboard_threshold: Option<u64>,
+}
+
+/// A role granted when a member reaches `level`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelReward {
+    /// Level at which the reward is granted, at least 1.
+    pub level: u64,
+    /// Role name, matched against the space's roles when clyde starts.
+    pub role: String,
 }
 
 /// How a trigger's phrase is matched against a message.
@@ -314,6 +339,16 @@ pub struct Command {
 }
 
 impl SpaceSettings {
+    /// XP range and cooldown for message XP, with defaults applied.
+    pub fn levels_rules(&self) -> crate::levels::Rules {
+        crate::levels::Rules {
+            xp_min: self.levels_xp_min.unwrap_or(crate::levels::DEFAULT_XP_MIN),
+            xp_max: self.levels_xp_max.unwrap_or(crate::levels::DEFAULT_XP_MAX),
+            cooldown_seconds: self.levels_cooldown_seconds.unwrap_or(crate::levels::DEFAULT_COOLDOWN_SECONDS),
+        }
+        .normalized()
+    }
+
     /// The starboard emoji, falling back to the default when unset.
     pub fn starboard_emoji(&self) -> &str {
         self.starboard_emoji
@@ -503,6 +538,32 @@ impl SpaceSettings {
                 bail!("repeater \"{}\" interval must be at least 1 second", r.name);
             }
         }
+        if self.levels_xp_min == Some(0) {
+            bail!("levelsXpMin must be at least 1");
+        }
+        if self.levels_xp_max == Some(0) {
+            bail!("levelsXpMax must be at least 1");
+        }
+        if let (Some(min), Some(max)) = (self.levels_xp_min, self.levels_xp_max) {
+            if min > max {
+                bail!("levelsXpMin ({min}) must not be greater than levelsXpMax ({max})");
+            }
+        }
+        if self.levels_cooldown_seconds == Some(0) {
+            bail!("levelsCooldownSeconds must be at least 1");
+        }
+        let mut reward_levels = std::collections::BTreeSet::new();
+        for reward in &self.levels_rewards {
+            if reward.level == 0 {
+                bail!("level reward level must be at least 1");
+            }
+            if !reward_levels.insert(reward.level) {
+                bail!("level reward for level {} is listed twice", reward.level);
+            }
+            if reward.role.trim().is_empty() || reward.role.chars().count() > 100 {
+                bail!("level reward role names must be 1 to 100 characters, got \"{}\"", reward.role);
+            }
+        }
         let mut seen_bindings = std::collections::BTreeSet::new();
         for rr in &self.reaction_roles {
             if !rr.channel.starts_with("at:space/") {
@@ -628,6 +689,11 @@ mod tests {
             reaction_roles: vec![],
             timed_roles: vec![],
             repeaters: vec![],
+            levels_enabled: false,
+            levels_xp_min: None,
+            levels_xp_max: None,
+            levels_cooldown_seconds: None,
+            levels_rewards: vec![],
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
@@ -836,6 +902,66 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.triggers[0].roles = vec!["Moderator".into(), "moderator".into()];
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn levels_settings_validate_round_trip_and_fall_back_to_defaults() {
+        let mut s = sample();
+        assert_eq!(
+            s.levels_rules(),
+            crate::levels::Rules { xp_min: 15, xp_max: 25, cooldown_seconds: 60 }
+        );
+        let legacy = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
+        });
+        let decoded = SpaceSettings::from_record(&legacy).unwrap();
+        assert!(!decoded.levels_enabled);
+        assert!(decoded.levels_rewards.is_empty());
+
+        s.levels_enabled = true;
+        s.levels_xp_min = Some(10);
+        s.levels_xp_max = Some(30);
+        s.levels_cooldown_seconds = Some(45);
+        s.levels_rewards.push(LevelReward { level: 1, role: "Supporter".into() });
+        s.levels_rewards.push(LevelReward { level: 5, role: "Regular".into() });
+        assert!(s.validate().is_ok());
+        assert_eq!(
+            s.levels_rules(),
+            crate::levels::Rules { xp_min: 10, xp_max: 30, cooldown_seconds: 45 }
+        );
+        let record = s.to_record();
+        assert_eq!(record["levelsEnabled"], true);
+        assert_eq!(record["levelsXpMin"], 10);
+        assert_eq!(record["levelsXpMax"], 30);
+        assert_eq!(record["levelsCooldownSeconds"], 45);
+        assert_eq!(record["levelsRewards"][0]["level"], 1);
+        assert_eq!(record["levelsRewards"][0]["role"], "Supporter");
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let mut bad = s.clone();
+        bad.levels_xp_min = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_xp_max = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_xp_min = Some(50);
+        bad.levels_xp_max = Some(25);
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_cooldown_seconds = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_rewards[0].level = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_rewards.push(LevelReward { level: 5, role: "Other".into() });
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.levels_rewards[0].role = "  ".into();
         assert!(bad.validate().is_err());
     }
 

@@ -17,7 +17,7 @@ modules onto what a Colibri space bot can do.
 | Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`, plus per-space repeaters (`clyde repeater list|add|remove`) with interval scheduling, template variables and persisted next-run state. General RSS/Atom and Bluesky feeds are open issue #52. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
-| Levels | XP, leaderboard, rank rewards | Not implemented (issue #50). |
+| Levels | XP, leaderboard, rank rewards | Implemented: opt-in per-message XP with configurable range and per-member cooldown, quadratic level curve (`100 × level²`), role rewards at configured levels, `!rank [DID]` and `!leaderboard`/`!lb` commands, persisted bounded state (`.clyde-levels.json`), and dry-run handling for role writes. |
 | Utilities / Misc / Embeds / Fun / Games | Info commands, role management, tags, embeds, etc. | Built-in `!ping`, `!help`, `!userinfo`/`!memberinfo`, `!roles`, `!spaceinfo`, `!testgreet` and `!role add|remove|list` implemented with `role.manage` permission checks and a dispatcher shared by `clyde run` and `clyde automod`. |
 
 ## First parity batch (greetings, sticky roles, automod actions, triggers)
@@ -237,15 +237,46 @@ modules onto what a Colibri space bot can do.
   persistence across restarts, cadence alignment after missed slots, removed
   repeaters and dry-run state handling.
 
+## Levels, XP and leaderboard (issue #50)
+
+- Levels are opt-in with settings `levelsEnabled` (`--levels true|false`),
+  `levelsXpMin` (`--levels-xp-min`, default 15), `levelsXpMax`
+  (`--levels-xp-max`, default 25), `levelsCooldownSeconds`
+  (`--levels-cooldown`, default 60) and `levelsRewards`. `clyde levels list`
+  shows the current configuration, `levels reward add LEVEL ROLE...` stores a
+  role reward (validating that the role exists in the space) and `levels
+  reward remove LEVEL` deletes one.
+- `clyde run` awards XP for each non-bot text message when enabled. Messages
+  in a channel are eligible, and each member has an independent cooldown so
+  rapid messages do not farm XP. The XP gained per eligible message is chosen
+  deterministically from the configured range using a seed of space, member
+  and timestamp.
+- The level curve is quadratic: level `n` needs `100 × n²` cumulative XP
+  (level 1 at 100 XP, level 2 at 400, level 3 at 900). When a member levels up
+  through configured reward levels, clyde grants any missing reward roles in a
+  single `community.setMemberRoles` write, preserving existing roles. Role
+  grants respect `COLIBRI_BOT_DRY_RUN` (logged as would-grant, never sent).
+- Chat commands `!rank [DID]` (alias `!level`) and `!leaderboard` (aliases
+  `!lb`, `!levels`) show a member's level, XP, rank and next-level progress and
+  the top 10 members. Both answer that levels are disabled when the space has
+  not enabled them. They work through the shared dispatcher in both `clyde
+  run` and `clyde automod`.
+- XP, cooldown timestamps and leaderboard ordering persist in
+  `.clyde-levels.json` (override `COLIBRI_BOT_LEVELS_FILE`). Storage is bounded
+  to the 10,000 most recently active member entries across spaces; the least
+  recently active entries are dropped first. Dry runs update XP in memory only
+  and do not write the state file. Unit tests cover the level curve, XP roll
+  range/determinism, cooldown gating, level transitions, bounded storage,
+  persistence, dry-run behaviour and rank/leaderboard formatting.
+
 ## Open issues
 
 The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48, #49, #51, #53, #54 and #55 are now implemented in the parity
-batches above):
+#46, #47, #48, #49, #50, #51, #53, #54 and #55 are now implemented in the
+parity batches above):
 
 | Issue | Feature |
 | --- | --- |
-| #50 | Levels, XP and leaderboard |
 | #52 | External feeds and notifications |
 
 ## Colibri capability notes
