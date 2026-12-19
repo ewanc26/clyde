@@ -136,10 +136,12 @@ pub async fn listen(
     cursor_path: &Path,
     seen: &mut Seen,
     on_livestream: &mut impl FnMut(&str, &str),
+    ca_file: Option<&str>,
 ) -> Result<()> {
     let cursor = load_cursor(cursor_path)?;
     let url = subscribe_url(host, cursor);
-    let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
+    let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
+    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, false, Some(connector))
         .await
         .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
     let (_writer, mut reader) = socket.split();

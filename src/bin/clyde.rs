@@ -69,13 +69,15 @@ async fn jetstream_listen() -> Result<()> {
     let cursor_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
     );
+    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
+    let ca_file = std::env::var("COLIBRI_BOT_CA_FILE").ok();
     let mut seen = jetstream::Seen::new(10_000);
     let mut backoff = Duration::from_secs(5);
     log(&format!("listening for {} on Jetstream; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
     loop {
         let mut on_livestream = |did: &str, uri: &str| log(&format!("livestream record from {did}: {uri}"));
         tokio::select! {
-            result = jetstream::listen(jetstream::JETSTREAM_HOST, &cursor_path, &mut seen, &mut on_livestream) => {
+            result = jetstream::listen(&host, &cursor_path, &mut seen, &mut on_livestream, ca_file.as_deref()) => {
                 if let Err(e) = result {
                     log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
                 }
