@@ -7,6 +7,11 @@ use crate::jetstream::Livestream;
 use crate::settings::SpaceSettings;
 use anyhow::Result;
 
+/// A livestream is live unless its record carries `endedAt`.
+pub fn is_live(livestream: &Livestream) -> bool {
+    livestream.ended_at.is_none()
+}
+
 /// The text posted for a livestream.
 pub fn message_text(livestream: &Livestream) -> String {
     let title = livestream
@@ -31,6 +36,9 @@ pub async fn announce(
     livestream: &Livestream,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.announce_channel else { return Ok(None) };
+    if !is_live(livestream) {
+        return Ok(None);
+    }
     let members = bluesky::fetch_list_members(http, bsky_api, &settings.list).await?;
     if !settings.follow_set(&members).contains(&livestream.did) {
         return Ok(None);
@@ -48,7 +56,16 @@ mod tests {
             uri: "at://did:plc:streamer/place.stream.livestream/1".into(),
             title: title.map(Into::into),
             url: url.map(Into::into),
+            ended_at: None,
         }
+    }
+
+    #[test]
+    fn an_ended_stream_is_not_live() {
+        let mut ended = stream(Some("Old show"), None);
+        assert!(is_live(&ended));
+        ended.ended_at = Some("2026-12-19T02:00:00.000Z".into());
+        assert!(!is_live(&ended));
     }
 
     #[test]

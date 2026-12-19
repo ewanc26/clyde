@@ -24,7 +24,7 @@ pub const LIVESTREAM_COLLECTION: &str = "place.stream.livestream";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// A livestream record was created. Its at-uri is `at://{did}/{LIVESTREAM_COLLECTION}/{rkey}`.
-    LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String> },
+    LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String>, ended_at: Option<String> },
     /// Anything else. Deletes carry no record and are ignored here.
     Ignored,
 }
@@ -67,6 +67,7 @@ pub fn parse_message(raw: &str) -> Option<Message> {
                 rkey: rkey.to_string(),
                 title: record["title"].as_str().map(str::to_string),
                 url: record["url"].as_str().map(str::to_string),
+                ended_at: record["endedAt"].as_str().map(str::to_string),
             },
             _ => Action::Ignored,
         }
@@ -142,6 +143,8 @@ pub struct Livestream {
     pub uri: String,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// Set when the record already says the stream has ended. Such a stream is not live.
+    pub ended_at: Option<String>,
 }
 
 pub async fn listen(
@@ -166,10 +169,10 @@ pub async fn listen(
             _ => continue,
         };
         let Some(message) = parse_message(text.as_str()) else { continue };
-        if let Action::LivestreamCreated { did, rkey, title, url } = &message.action {
+        if let Action::LivestreamCreated { did, rkey, title, url, ended_at } = &message.action {
             let uri = Message::at_uri(did, rkey);
             if seen.insert(&uri) {
-                let _ = on_livestream.send(Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone() });
+                let _ = on_livestream.send(Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone(), ended_at: ended_at.clone() });
             }
         }
         save_cursor(cursor_path, message.time_us)?;
@@ -201,7 +204,7 @@ mod tests {
             parse_message(raw),
             Some(Message {
                 time_us: 1_797_626_913_585_304,
-                action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into(), title: None, url: None },
+                action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into(), title: None, url: None, ended_at: None },
             })
         );
     }
@@ -224,6 +227,7 @@ mod tests {
                     rkey: "3ksimstream".into(),
                     title: Some("Sandbox test stream".into()),
                     url: Some("https://stream.example.test/streamer".into()),
+                    ended_at: None,
                 },
             })
         );
