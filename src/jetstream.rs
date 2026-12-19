@@ -234,36 +234,51 @@ mod tests {
         );
     }
 
+    /// A real `place.stream.livestream` record from `sleepytealcoder.com`
+    /// (rkey `3n4zpcqks7o25`), read from its PDS on 2026-12-19 and reduced to
+    /// the fields Clyde reads plus the liveness fields. It is live: no
+    /// `endedAt`, `lastSeenAt` advances while the stream is flowing, and the
+    /// 300-second idle timeout is set.
     #[test]
-    fn an_update_that_sets_endedAt_is_a_livestream_ended_event() {
-        let raw = r#"{"did":"did:plc:abc","time_us":5,"kind":"commit",
-            "commit":{"operation":"update","collection":"place.stream.livestream","rkey":"3kxyz",
-            "record":{"title":"t","createdAt":"2026-12-19T02:00:00.000Z","endedAt":"2026-12-19T03:00:00.000Z"}}}"#;
-        assert_eq!(
-            parse_message(raw),
-            Some(Message { time_us: 5, action: Action::LivestreamEnded { did: "did:plc:abc".into(), rkey: "3kxyz".into() } })
-        );
-    }
-
-    #[test]
-    fn parses_a_simulated_streamplace_livestream_event() {
-        // A Jetstream envelope carrying a full place.stream.livestream record, shaped
-        // as the Streamplace lexicon describes it (title, url, createdAt, lastSeenAt).
-        let raw = r#"{"did":"did:plc:streamer","time_us":1797643000000001,"kind":"commit","cursor":29100000001,
-            "commit":{"rev":"3ksim","operation":"create","collection":"place.stream.livestream","rkey":"3ksimstream",
-            "cid":"bafysim","record":{"$type":"place.stream.livestream","title":"Sandbox test stream",
-            "url":"https://stream.example.test/streamer","createdAt":"2026-12-19T02:10:00.000Z",
-            "lastSeenAt":"2026-12-19T02:10:05.000Z"}}}"#;
+    fn parses_a_real_live_streamplace_livestream_record() {
+        let raw = r#"{"did":"did:plc:kjgz4eplzozpabab76erv2xh","time_us":1797643000000001,"kind":"commit","cursor":29100000001,
+            "commit":{"rev":"3n4zpcqks7o25","operation":"create","collection":"place.stream.livestream","rkey":"3n4zpcqks7o25",
+            "cid":"bafyreicpl7l37jysd6nl2zfynefertk3ttmcuciuhmrdt62o6sxsqtgfku",
+            "record":{"$type":"place.stream.livestream","title":"Working on having configurable settings for my Godot-based chat window through the desktop client!",
+            "url":"https://stream.place/did:plc:kjgz4eplzozpabab76erv2xh","createdAt":"2026-12-19T14:19:52Z",
+            "lastSeenAt":"2026-12-19T17:37:47.785Z","idleTimeoutSeconds":300}}}"#;
         assert_eq!(
             parse_message(raw),
             Some(Message {
                 time_us: 1_797_643_000_000_001,
                 action: Action::LivestreamCreated {
-                    did: "did:plc:streamer".into(),
-                    rkey: "3ksimstream".into(),
-                    title: Some("Sandbox test stream".into()),
-                    url: Some("https://stream.example.test/streamer".into()),
+                    did: "did:plc:kjgz4eplzozpabab76erv2xh".into(),
+                    rkey: "3n4zpcqks7o25".into(),
+                    title: Some("Working on having configurable settings for my Godot-based chat window through the desktop client!".into()),
+                    url: Some("https://stream.place/did:plc:kjgz4eplzozpabab76erv2xh".into()),
                     ended_at: None,
+                },
+            })
+        );
+    }
+
+    /// A real ended record from the same streamer (rkey `3n4ksml4sst22`), read
+    /// from its PDS on 2026-12-19. `endedAt` equals `lastSeenAt`, the shape
+    /// Streamplace's idle-timeout finalizer writes when the heartbeat goes stale.
+    #[test]
+    fn an_update_that_sets_ended_at_is_a_livestream_ended_event() {
+        let raw = r#"{"did":"did:plc:kjgz4eplzozpabab76erv2xh","time_us":5,"kind":"commit",
+            "commit":{"operation":"update","collection":"place.stream.livestream","rkey":"3n4ksml4sst22",
+            "record":{"$type":"place.stream.livestream","title":"Working on the shared chat bits for my Godot-based chat window!",
+            "url":"https://stream.place/did:plc:kjgz4eplzozpabab76erv2xh","createdAt":"2026-12-13T16:09:06Z",
+            "lastSeenAt":"2026-12-13T18:27:37.099Z","endedAt":"2026-12-13T18:27:37.099Z","idleTimeoutSeconds":300}}}"#;
+        assert_eq!(
+            parse_message(raw),
+            Some(Message {
+                time_us: 5,
+                action: Action::LivestreamEnded {
+                    did: "did:plc:kjgz4eplzozpabab76erv2xh".into(),
+                    rkey: "3n4ksml4sst22".into(),
                 },
             })
         );
