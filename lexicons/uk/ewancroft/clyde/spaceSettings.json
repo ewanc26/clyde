@@ -68,6 +68,10 @@
               "maxLength": 100,
               "minLength": 1
             }
+          },
+          "logMessages": {
+            "type": "boolean",
+            "description": "Whether each message in a text channel is also written to the log channel."
           }
         }
       }

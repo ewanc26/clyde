@@ -57,6 +57,7 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         welcome_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into()),
         log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222i".into()),
         join_roles: vec!["Member".into()],
+        log_messages: false,
         commands: vec![clyde::settings::Command { name: "rules".into(), reply: "Be kind to each other.".into() }],
     };
     settings.validate().unwrap();
@@ -74,6 +75,7 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         welcome_channel: None,
         log_channel: None,
         join_roles: vec!["Member".into()],
+        log_messages: false,
         commands: vec![],
     };
     check_record(SETTINGS_LEXICON, &settings.to_record());

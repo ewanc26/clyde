@@ -344,7 +344,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--log CHANNEL] [--join-role NAME]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]...";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -356,6 +356,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 welcome_channel: None,
                 log_channel: None,
                 join_roles: vec![],
+                log_messages: false,
                 commands: vec![],
             });
             let mut rest = flags.iter();
@@ -365,6 +366,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--announce", Some(channel)) => stored.announce_channel = Some(channel),
                     ("--welcome", Some(channel)) => stored.welcome_channel = Some(channel),
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
+                    ("--log-messages", Some(value)) => stored.log_messages = value.parse::<bool>().map_err(|_| anyhow!("--log-messages takes true or false"))?,
                     ("--join-role", Some(name)) => {
                         if !stored.join_roles.contains(&name) {
                             stored.join_roles.push(name);
@@ -397,8 +399,12 @@ struct Bot {
     bsky_api: String,
     /// Custom `!name` replies, read when clyde starts.
     commands: Vec<settings::Command>,
-    /// Text channels (space-refs) where `!name` commands are answered.
+    /// Text channels (space-refs) where `!name` commands are answered and messages are logged.
     channels: Vec<String>,
+    /// Whether each message in a text channel is logged, read when clyde starts.
+    log_messages: bool,
+    /// Where logged messages go, if a log channel is set.
+    log_channel: Option<String>,
 }
 
 impl Bot {
@@ -454,6 +460,8 @@ async fn run() -> Result<()> {
     let stored = settings::get(&client, &session, &space).await?;
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
+    let log_messages = stored.as_ref().is_some_and(|s| s.log_messages);
+    let log_channel = stored.as_ref().and_then(|s| s.log_channel.clone());
     let (role_name, list) = match stored {
         Some(stored) => {
             log(&format!("using stored settings for this space (role \"{}\")", stored.role_name));
@@ -469,7 +477,7 @@ async fn run() -> Result<()> {
     if !commands.is_empty() {
         log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
     }
-    let bot = Bot { client, session, space, role_key, join_role_keys, list_uri, bsky_api: cfg.bsky_api.clone(), commands, channels };
+    let bot = Bot { client, session, space, role_key, join_role_keys, list_uri, bsky_api: cfg.bsky_api.clone(), commands, channels, log_messages, log_channel };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
     let mut backoff = Duration::from_secs(5);
@@ -491,7 +499,7 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &bot.space).await?;
     log("subscribed to member events");
-    if !bot.commands.is_empty() && !bot.channels.is_empty() {
+    if (!bot.commands.is_empty() || bot.log_messages) && !bot.channels.is_empty() {
         events::subscribe_channels(&mut writer, &bot.channels).await?;
     }
 
@@ -524,6 +532,14 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
                     log_to_channel(&bot.client, &bot.session, &bot.space, &format!("joined: {did}")).await;
                 }
                 Some(Ok(Frame::MessageCreate { channel, did, text, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
+                    if bot.log_messages {
+                        if let Some(log_channel) = bot.log_channel.as_ref().filter(|c| **c != channel) {
+                            let line = logging::message_line(&did, &channel, &text);
+                            if let Err(e) = colibri::post_message(&bot.client, &bot.session, log_channel, &line).await {
+                                log(&format!("could not log a message from {did}: {e}"));
+                            }
+                        }
+                    }
                     if let Some(reply) = commands::reply(&bot.commands, &text) {
                         match colibri::post_message(&bot.client, &bot.session, &channel, reply).await {
                             Ok(colibri::Write::Applied) => log(&format!("answered a command from {did}")),
