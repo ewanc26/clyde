@@ -1,5 +1,23 @@
 //! Livestream announcements: when an account a space follows goes live, post a
 //! message to the space's announcement channel.
+//!
+//! # Verified Streamplace live rule (2026-12-19)
+//!
+//! `place.stream.livestream` has no separate "is live" field. Streamplace's
+//! [lexicon](https://stream.place/docs/lex-reference/place-stream-livestream)
+//! defines `endedAt` as the end of the stream, and its `getLiveUsers` response
+//! contains records without it. Real records from `sleepytealcoder.com` confirm
+//! both sides: `3n4zpcqks7o25` is listed live with no `endedAt`, a `lastSeenAt`
+//! that advances while the stream is flowing, and `idleTimeoutSeconds: 300`;
+//! `3n4ksml4sst22` has `endedAt` set to the same instant as its last heartbeat.
+//!
+//! Streamplace updates `lastSeenAt` from its per-segment heartbeat, and its
+//! [idle-timeout finalizer](https://tangled.org/stream.place/streamplace/commit/bb8ffbbe4dc799870d12e256f9f13bafd0bf5ba9)
+//! writes `endedAt` once that heartbeat goes stale; `idleTimeoutSeconds: 0`
+//! disables the timeout. The Bluesky app uses a stricter display rule (a fresh
+//! heartbeat *and* no `endedAt`) for its LIVE badge, but Clyde follows
+//! Streamplace's record rule: announce a create with no `endedAt`, and treat an
+//! update that sets it as the end.
 
 use crate::bluesky;
 use crate::colibri::{self, Session, Write};
@@ -7,7 +25,8 @@ use crate::jetstream::Livestream;
 use crate::settings::SpaceSettings;
 use anyhow::Result;
 
-/// A livestream is live unless its record carries `endedAt`.
+/// A livestream is live until Streamplace writes `endedAt` onto its record.
+/// The module docs record the real streams this rule was checked against.
 pub fn is_live(livestream: &Livestream) -> bool {
     livestream.ended_at.is_none()
 }
