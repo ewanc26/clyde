@@ -528,7 +528,7 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
                     if let Err(e) = bot.on_join(&did, &roles).await {
                         log(&format!("could not apply role on join for {did}: {e}"));
                     }
-                    welcome_member(&bot, &did).await;
+                    welcome_member(bot, &did).await;
                     log_to_channel(&bot.client, &bot.session, &bot.space, &format!("joined: {did}")).await;
                 }
                 Some(Ok(Frame::MessageCreate { channel, did, text, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {

@@ -2,7 +2,9 @@
 //!
 //! Subscription is explicit: the bot sends `subscribe` with the communities it
 //! wants, and the server sends `memberEvent` frames for them. Membership changes
-//! are not replayed, so callers must reconcile after every reconnect.
+//! are not replayed, so callers must reconcile after every reconnect. The bot
+//! also receives message-create frames; it ignores the AppView's moderation log
+//! frames because it writes its own case records.
 
 use anyhow::{anyhow, Result};
 use futures_util::stream::{SplitSink, SplitStream};
@@ -142,6 +144,39 @@ mod tests {
         assert_eq!(parse_frame(leave), Some(Frame::Other));
         let update = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"update","community":"did:plc:s","member":{"subject":"did:plc:x","roles":[]}}"#;
         assert_eq!(parse_frame(update), Some(Frame::Other));
+    }
+
+    /// A real `memberEvent` join frame, captured from the Colibri AppView sandbox
+    /// (colibri-appview-test) on 2026-12-19. Pins the field names the parser reads:
+    /// the DID is under `member.actor.did`, and roles are record keys.
+    #[test]
+    fn parses_a_real_member_join_frame_from_the_appview() {
+        let raw = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"join","community":"did:plc:5z6trif7v5uk3wrsq67dvb2u","member":{"actor":{"did":"did:plc:grco7z4wyhopb3a35yt7ha6p","handle":"handle.invalid","displayName":"did:plc:grco7z4wyhopb3a35yt7ha6p","isBot":false,"syncBluesky":false},"roles":["3n4xxmomg3c2g"],"joinedAt":"2026-12-19T17:19:27.009Z"}}"#;
+        assert_eq!(
+            parse_frame(raw),
+            Some(Frame::MemberJoin {
+                community: "did:plc:5z6trif7v5uk3wrsq67dvb2u".into(),
+                did: "did:plc:grco7z4wyhopb3a35yt7ha6p".into(),
+                roles: vec!["3n4xxmomg3c2g".into()],
+            })
+        );
+    }
+
+    /// A real `memberEvent` leave frame from the same sandbox. A kick or ban
+    /// arrives as a leave with a top-level `subject`, so it is not a join.
+    #[test]
+    fn ignores_a_real_leave_frame_from_the_appview() {
+        let raw = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"leave","community":"did:plc:5z6trif7v5uk3wrsq67dvb2u","subject":"did:plc:grco7z4wyhopb3a35yt7ha6p"}"#;
+        assert_eq!(parse_frame(raw), Some(Frame::Other));
+    }
+
+    /// A real `moderationEvent` from the same sandbox, following a kick with a
+    /// reason. Clyde ignores it: it writes a `uk.ewancroft.clyde.case` record
+    /// itself rather than reading the AppView's moderation log.
+    #[test]
+    fn ignores_a_real_moderation_frame_from_the_appview() {
+        let raw = r#"{"$type":"social.colibri.beta.sync.defs#moderationEvent","community":"did:plc:5z6trif7v5uk3wrsq67dvb2u","entry":{"rkey":"3n4zzdyj6dp22","action":"kick","subject":{"did":"did:plc:grco7z4wyhopb3a35yt7ha6p","handle":"handle.invalid","displayName":"did:plc:grco7z4wyhopb3a35yt7ha6p","isBot":false,"syncBluesky":false},"reason":"payload check kick","createdBy":"did:plc:d6opgw7ei76o6dlzqauspdpa","createdAt":"2026-12-19T17:19:31.615Z"}}"#;
+        assert_eq!(parse_frame(raw), Some(Frame::Other));
     }
 
     #[test]
