@@ -149,7 +149,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
 async fn automod_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
     let words: Vec<String> = std::env::var("COLIBRI_BOT_AUTOMOD_WORDS")
         .unwrap_or_default()
         .split(',')
