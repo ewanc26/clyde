@@ -32,6 +32,9 @@ pub struct SpaceSettings {
     /// Channel (space-ref) that membership and moderation actions are logged to. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_channel: Option<String>,
+    /// Roles (by name) granted to every member who joins, whether or not they are on the list. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub join_roles: Vec<String>,
     /// Custom `!name` replies that the bot posts in text channels. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Command>,
@@ -71,6 +74,15 @@ impl SpaceSettings {
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
             bail!("dids must all be DIDs, got \"{bad}\"");
+        }
+        let mut role_names = std::collections::BTreeSet::new();
+        for role in &self.join_roles {
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("joinRoles entries must be 1 to 100 characters, got \"{role}\"");
+            }
+            if !role_names.insert(role) {
+                bail!("join role \"{role}\" is listed twice");
+            }
         }
         let mut names = std::collections::BTreeSet::new();
         for c in &self.commands {
@@ -165,6 +177,7 @@ mod tests {
             announce_channel: None,
             welcome_channel: None,
             log_channel: None,
+            join_roles: vec![],
             commands: vec![],
         }
     }

@@ -344,7 +344,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--log CHANNEL]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--log CHANNEL] [--join-role NAME]...";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -355,6 +355,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 announce_channel: None,
                 welcome_channel: None,
                 log_channel: None,
+                join_roles: vec![],
                 commands: vec![],
             });
             let mut rest = flags.iter();
@@ -364,6 +365,11 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--announce", Some(channel)) => stored.announce_channel = Some(channel),
                     ("--welcome", Some(channel)) => stored.welcome_channel = Some(channel),
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
+                    ("--join-role", Some(name)) => {
+                        if !stored.join_roles.contains(&name) {
+                            stored.join_roles.push(name);
+                        }
+                    }
                     _ => bail!("{usage}"),
                 }
             }
@@ -385,6 +391,8 @@ struct Bot {
     session: Session,
     space: String,
     role_key: String,
+    /// Record keys of the roles granted to every joiner.
+    join_role_keys: Vec<String>,
     list_uri: String,
     bsky_api: String,
     /// Custom `!name` replies, read when clyde starts.
@@ -404,10 +412,11 @@ impl Bot {
     /// Grants the role to one member who has just joined, if they are listed.
     async fn on_join(&self, did: &str, roles: &[String]) -> Result<()> {
         let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
-        if !listed.contains(did) {
-            return Ok(());
+        let mut grants = self.join_role_keys.clone();
+        if listed.contains(did) {
+            grants.push(self.role_key.clone());
         }
-        if let Some(next) = grant::roles_after_grant(roles, &self.role_key) {
+        if let Some(next) = grant::roles_after_join(roles, &grants) {
             match colibri::set_member_roles(&self.client, &self.session, &self.space, did, &next).await? {
                 colibri::Write::Applied => log(&format!("role applied on join for {did}")),
                 colibri::Write::DryRun => log(&format!("[dry run] would apply role on join for {did}")),
@@ -444,6 +453,7 @@ async fn run() -> Result<()> {
     // A stored per-space settings record overrides the environment's role and list.
     let stored = settings::get(&client, &session, &space).await?;
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
+    let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
     let (role_name, list) = match stored {
         Some(stored) => {
             log(&format!("using stored settings for this space (role \"{}\")", stored.role_name));
@@ -452,12 +462,14 @@ async fn run() -> Result<()> {
         None => (cfg.role_name.clone(), cfg.list.clone()),
     };
     let channels = colibri::text_channels(&client, &session, &space).await?;
-    let role_key = grant::find_role_key(&colibri::list_roles(&client, &session, &space).await?, &role_name)?;
+    let roles = colibri::list_roles(&client, &session, &space).await?;
+    let role_key = grant::find_role_key(&roles, &role_name)?;
+    let join_role_keys = join_role_names.iter().map(|n| grant::find_role_key(&roles, n)).collect::<Result<Vec<_>>>()?;
     let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
     if !commands.is_empty() {
         log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
     }
-    let bot = Bot { client, session, space, role_key, list_uri, bsky_api: cfg.bsky_api.clone(), commands, channels };
+    let bot = Bot { client, session, space, role_key, join_role_keys, list_uri, bsky_api: cfg.bsky_api.clone(), commands, channels };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
     let mut backoff = Duration::from_secs(5);
