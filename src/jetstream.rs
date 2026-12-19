@@ -24,7 +24,7 @@ pub const LIVESTREAM_COLLECTION: &str = "place.stream.livestream";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// A livestream record was created. Its at-uri is `at://{did}/{LIVESTREAM_COLLECTION}/{rkey}`.
-    LivestreamCreated { did: String, rkey: String },
+    LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String> },
     /// Anything else. Deletes carry no record and are ignored here.
     Ignored,
 }
@@ -60,10 +60,14 @@ pub fn parse_message(raw: &str) -> Option<Message> {
         && commit["collection"].as_str() == Some(LIVESTREAM_COLLECTION)
         && commit["operation"].as_str() == Some("create");
     let action = if is_livestream_create {
+        let record = &commit["record"];
         match (v["did"].as_str(), commit["rkey"].as_str()) {
-            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => {
-                Action::LivestreamCreated { did: did.to_string(), rkey: rkey.to_string() }
-            }
+            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => Action::LivestreamCreated {
+                did: did.to_string(),
+                rkey: rkey.to_string(),
+                title: record["title"].as_str().map(str::to_string),
+                url: record["url"].as_str().map(str::to_string),
+            },
             _ => Action::Ignored,
         }
     } else {
@@ -131,11 +135,20 @@ pub fn save_cursor(path: &Path, cursor: u64) -> Result<()> {
 ///
 /// `on_livestream` is called once per new at-uri. The cursor is saved after
 /// each message is handled.
+/// A livestream record that was created, ready to announce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Livestream {
+    pub did: String,
+    pub uri: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+}
+
 pub async fn listen(
     host: &str,
     cursor_path: &Path,
     seen: &mut Seen,
-    on_livestream: &mut impl FnMut(&str, &str),
+    on_livestream: &tokio::sync::mpsc::UnboundedSender<Livestream>,
     ca_file: Option<&str>,
 ) -> Result<()> {
     let cursor = load_cursor(cursor_path)?;
@@ -153,10 +166,10 @@ pub async fn listen(
             _ => continue,
         };
         let Some(message) = parse_message(text.as_str()) else { continue };
-        if let Action::LivestreamCreated { did, rkey } = &message.action {
+        if let Action::LivestreamCreated { did, rkey, title, url } = &message.action {
             let uri = Message::at_uri(did, rkey);
             if seen.insert(&uri) {
-                on_livestream(did, &uri);
+                let _ = on_livestream.send(Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone() });
             }
         }
         save_cursor(cursor_path, message.time_us)?;
@@ -188,7 +201,7 @@ mod tests {
             parse_message(raw),
             Some(Message {
                 time_us: 1_797_626_913_585_304,
-                action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into() },
+                action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into(), title: None, url: None },
             })
         );
     }
@@ -206,7 +219,12 @@ mod tests {
             parse_message(raw),
             Some(Message {
                 time_us: 1_797_643_000_000_001,
-                action: Action::LivestreamCreated { did: "did:plc:streamer".into(), rkey: "3ksimstream".into() },
+                action: Action::LivestreamCreated {
+                    did: "did:plc:streamer".into(),
+                    rkey: "3ksimstream".into(),
+                    title: Some("Sandbox test stream".into()),
+                    url: Some("https://stream.example.test/streamer".into()),
+                },
             })
         );
     }

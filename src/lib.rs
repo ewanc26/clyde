@@ -1,6 +1,7 @@
 //! clyde: keeps a role on a Colibri Social space in step with the members
 //! of a Bluesky list, and generates the bot's own avatar.
 
+pub mod announce;
 pub mod automod;
 pub mod avatar;
 pub mod cases;

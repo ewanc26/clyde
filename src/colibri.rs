@@ -198,6 +198,27 @@ pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Res
 }
 
 /// Replaces a member's roles with the full set given.
+/// Posts a text message to a channel (space-ref). Honours the dry-run flag.
+pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let body = json!({
+        "space": channel,
+        "writes": [{
+            "$type": "social.colibri.beta.polyfill.applyWrites#create",
+            "collection": "social.colibri.beta.message",
+            "value": {
+                "$type": "social.colibri.beta.message",
+                "text": text,
+                "createdAt": crate::time::now_iso(),
+            },
+        }],
+    });
+    appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    Ok(Write::Applied)
+}
+
 pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, did: &str, roles: &[String]) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);

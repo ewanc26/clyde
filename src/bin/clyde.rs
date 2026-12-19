@@ -16,7 +16,7 @@ use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::jetstream;
+use clyde::{announce, jetstream};
 use clyde::settings;
 use clyde::{bluesky, colibri, config, profile};
 use futures_util::StreamExt;
@@ -63,23 +63,44 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Logs each new livestream record from Jetstream, reconnecting with backoff
-/// and resuming from the saved cursor. Announces nothing yet (see #15).
+/// Logs each new livestream record from Jetstream, announces it when the space
+/// has an announcement channel and follows the streamer, and reconnects with
+/// backoff, resuming from the saved cursor.
 async fn jetstream_listen() -> Result<()> {
+    let cfg: Config = config::from_env()?;
     let cursor_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
     );
     let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
-    let ca_file = std::env::var("COLIBRI_BOT_CA_FILE").ok();
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+
     let mut seen = jetstream::Seen::new(10_000);
     let mut backoff = Duration::from_secs(5);
-    log(&format!("listening for {} on Jetstream; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    log(&format!("listening for {} on Jetstream at {host}; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
     loop {
-        let mut on_livestream = |did: &str, uri: &str| log(&format!("livestream record from {did}: {uri}"));
         tokio::select! {
-            result = jetstream::listen(&host, &cursor_path, &mut seen, &mut on_livestream, ca_file.as_deref()) => {
+            result = jetstream::listen(&host, &cursor_path, &mut seen, &tx, cfg.ca_file.as_deref()) => {
                 if let Err(e) = result {
                     log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(300));
+                }
+            }
+            Some(livestream) = rx.recv() => {
+                log(&format!("livestream record from {}: {}", livestream.did, livestream.uri));
+                match settings::get(&client, &session, &cfg.space_did).await {
+                    Ok(Some(stored)) => match announce::announce(&client, &session, &stored, &cfg.bsky_api, &livestream).await {
+                        Ok(Some(Write::Applied)) => log(&format!("announced {}", livestream.uri)),
+                        Ok(Some(Write::DryRun)) => log(&format!("[dry run] would announce {}", livestream.uri)),
+                        Ok(None) => {}
+                        Err(e) => log(&format!("could not announce {}: {e}", livestream.uri)),
+                    },
+                    Ok(None) => {}
+                    Err(e) => log(&format!("could not read settings for announcements: {e}")),
                 }
             }
             _ = tokio::signal::ctrl_c() => {
@@ -87,8 +108,6 @@ async fn jetstream_listen() -> Result<()> {
                 return Ok(());
             }
         }
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(300));
     }
 }
 
@@ -205,9 +224,14 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let [_, role, list] = args else { bail!("usage: clyde settings set ROLE LIST_AT_URI") };
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL_SPACE_REF]";
+            let (role, list, announce_channel) = match args {
+                [_, role, list] => (role, list, None),
+                [_, role, list, flag, channel] if flag == "--announce" => (role, list, Some(channel.clone())),
+                _ => bail!("{usage}"),
+            };
             let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, &cfg.bsky_api, list).await? };
-            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list, dids: vec![] };
+            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list, dids: vec![], announce_channel };
             match settings::put(&client, &session, &record).await? {
                 Write::Applied => log("stored settings for this space"),
                 Write::DryRun => log("[dry run] would store settings for this space"),
