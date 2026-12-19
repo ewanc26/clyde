@@ -192,6 +192,24 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_simulated_streamplace_livestream_event() {
+        // A Jetstream envelope carrying a full place.stream.livestream record, shaped
+        // as the Streamplace lexicon describes it (title, url, createdAt, lastSeenAt).
+        let raw = r#"{"did":"did:plc:streamer","time_us":1797643000000001,"kind":"commit","cursor":29100000001,
+            "commit":{"rev":"3ksim","operation":"create","collection":"place.stream.livestream","rkey":"3ksimstream",
+            "cid":"bafysim","record":{"$type":"place.stream.livestream","title":"Sandbox test stream",
+            "url":"https://stream.example.test/streamer","createdAt":"2026-12-19T02:10:00.000Z",
+            "lastSeenAt":"2026-12-19T02:10:05.000Z"}}}"#;
+        assert_eq!(
+            parse_message(raw),
+            Some(Message {
+                time_us: 1_797_643_000_000_001,
+                action: Action::LivestreamCreated { did: "did:plc:streamer".into(), rkey: "3ksimstream".into() },
+            })
+        );
+    }
+
+    #[test]
     fn deletes_updates_and_other_collections_are_ignored_but_still_advance_the_cursor() {
         let delete = r#"{"did":"did:plc:abc","time_us":5,"kind":"commit","commit":{"operation":"delete","collection":"place.stream.livestream","rkey":"x"}}"#;
         let update = r#"{"did":"did:plc:abc","time_us":6,"kind":"commit","commit":{"operation":"update","collection":"place.stream.livestream","rkey":"x","record":{}}}"#;
