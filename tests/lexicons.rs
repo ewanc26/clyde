@@ -1,0 +1,100 @@
+//! Checks the records clyde writes against clyde's own lexicons: the NSID matches,
+//! required fields are present, every field is declared, and the formats and
+//! known values the lexicon names are respected.
+
+use clyde::cases::{Case, CaseAction};
+use clyde::settings::SpaceSettings;
+use serde_json::Value;
+
+const SETTINGS_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/spaceSettings.json");
+const CASE_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/case.json");
+
+/// Checks one record body against a lexicon's main record definition.
+fn check_record(lexicon_text: &str, record: &Value) {
+    let lexicon: Value = serde_json::from_str(lexicon_text).expect("lexicon is JSON");
+    let id = lexicon["id"].as_str().expect("lexicon has an id");
+    let main = &lexicon["defs"]["main"];
+    assert_eq!(main["type"], "record", "{id} is a record");
+    let schema = &main["record"];
+
+    assert_eq!(record["$type"], id, "record $type matches {id}");
+
+    let properties = schema["properties"].as_object().expect("record has properties");
+    for required in schema["required"].as_array().into_iter().flatten() {
+        let name = required.as_str().unwrap();
+        assert!(record.get(name).is_some(), "{id}: required field {name} is missing");
+    }
+
+    for (name, value) in record.as_object().unwrap() {
+        if name == "$type" {
+            continue;
+        }
+        let Some(spec) = properties.get(name) else {
+            panic!("{id}: field {name} is not declared in the lexicon");
+        };
+        match spec["format"].as_str() {
+            Some("did") => assert!(value.as_str().is_some_and(|v| v.starts_with("did:")), "{id}.{name} must be a DID"),
+            Some("at-uri") => assert!(value.as_str().is_some_and(|v| v.starts_with("at://")), "{id}.{name} must be an at-uri"),
+            _ => {}
+        }
+        if let Some(known) = spec["knownValues"].as_array() {
+            assert!(known.contains(value), "{id}.{name} = {value} is not a known value");
+        }
+        if let (Some(max), Some(text)) = (spec["maxLength"].as_u64(), value.as_str()) {
+            assert!(text.len() as u64 <= max, "{id}.{name} is longer than {max} bytes");
+        }
+    }
+}
+
+#[test]
+fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
+    let settings = SpaceSettings {
+        space: "did:plc:space".into(),
+        role_name: "Supporter".into(),
+        list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
+        dids: vec!["did:plc:extra".into()],
+        announce_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into()),
+    };
+    settings.validate().unwrap();
+    check_record(SETTINGS_LEXICON, &settings.to_record());
+}
+
+#[test]
+fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
+    let settings = SpaceSettings {
+        space: "did:plc:space".into(),
+        role_name: "Supporter".into(),
+        list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
+        dids: vec![],
+        announce_channel: None,
+    };
+    check_record(SETTINGS_LEXICON, &settings.to_record());
+}
+
+#[test]
+fn case_record_matches_its_lexicon_for_every_action() {
+    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban] {
+        let case = Case {
+            space: "did:plc:space".into(),
+            action,
+            subject: "did:plc:member".into(),
+            moderator: "did:plc:bot".into(),
+            reason: Some("spam".into()),
+            created_at: "2026-12-18T20:00:00Z".into(),
+        };
+        check_record(CASE_LEXICON, &case.to_record());
+    }
+}
+
+#[test]
+fn case_record_without_a_reason_matches_its_lexicon() {
+    let case = Case {
+        space: "did:plc:space".into(),
+        action: CaseAction::Warn,
+        subject: "did:plc:member".into(),
+        moderator: "did:plc:bot".into(),
+        reason: None,
+        created_at: "2026-12-18T20:00:00Z".into(),
+    };
+    check_record(CASE_LEXICON, &case.to_record());
+}
