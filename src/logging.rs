@@ -263,6 +263,7 @@ mod tests {
             triggers: vec![],
             reaction_roles: vec![],
             timed_roles: vec![],
+            repeaters: vec![],
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,

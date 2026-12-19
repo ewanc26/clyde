@@ -169,6 +169,12 @@
             "maxLength": 20,
             "items": { "type": "ref", "ref": "#timedRole" }
           },
+          "repeaters": {
+            "type": "array",
+            "description": "Repeating messages posted to a channel on a schedule.",
+            "maxLength": 100,
+            "items": { "type": "ref", "ref": "#repeater" }
+          },
           "suggestionsChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) where !suggest posts suggestions. Optional."
@@ -318,6 +324,35 @@
           "type": "integer",
           "minimum": 1,
           "description": "How long after joining the role is granted."
+        }
+      }
+    },
+    "repeater": {
+      "type": "object",
+      "required": ["name", "channel", "text", "intervalSeconds"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 1,
+          "description": "Unique name using lowercase letters, digits, - and _."
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 500,
+          "minLength": 1,
+          "description": "Channel space-ref (at:space/...) to post in."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 8000,
+          "minLength": 1,
+          "description": "Message template; supports {space}, {channel.name} and the template expressions."
+        },
+        "intervalSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds between posts."
         }
       }
     }

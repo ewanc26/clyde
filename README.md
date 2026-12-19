@@ -11,6 +11,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Greetings:** welcome and farewell templates with `{user}`, `{space}` and `{random: a ~ b}` variables, posted on join and leave.
 - **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
 - **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
+- **Repeaters:** per-space scheduled messages posted to a channel on an interval (`clyde repeater list|add|remove`), with template variables and persisted next-run state so restarts continue the cadence without duplicate posts.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
 - **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
@@ -45,7 +46,7 @@ The name is a deliberate sibling to Carl-bot, the Discord bot this project aims 
 cp .env.example .env   # then fill it in; keep .env out of git
 ```
 
-Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command` and `trigger` commands (see Running). The bot signs in fresh on each start and writes no session file.
+Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger` and `repeater` commands (see Running). The bot signs in fresh on each start and writes no session file.
 
 ## Running
 
@@ -80,6 +81,11 @@ cargo run --release -- timedrole remove ROLE...
 cargo run --release -- temprole add DID DURATION ROLE...
 cargo run --release -- temprole list
 cargo run --release -- temprole cancel ID
+
+# Repeaters
+cargo run --release -- repeater list
+cargo run --release -- repeater add NAME CHANNEL INTERVAL TEXT...
+cargo run --release -- repeater remove NAME
 
 # Suggestions
 cargo run --release -- suggest list
@@ -151,7 +157,9 @@ Logging channels are split by category: messages (creates when `--log-messages t
 
 `mod notes [DID]` lists member notes for the space (optionally filtered to one member); `mod addnote DID NOTE...` saves a note and `mod removenote RKEY` deletes one by record key. `!report [MESSAGE_URI] REASON...` posts a report to the channel set with `--reports`. `mod purge CHANNEL` hides the channel's newest matching messages (`--author DID`, `--links`, `--limit 1..100`, default 50) using Colibri's `hidden` label. `mod lockdown CHANNEL` and `mod unlockdown CHANNEL` deny or restore `message.send` for the default role on that channel. Requires a bot role with moderation/label and channel management permissions.
 
-Durations are used by `tempban`, `timedrole add` and `temprole add`, with `s`, `m`, `h`, `d` and `w` units alone or combined (`30s`, `2h30m`, `7d`). Pending scheduled tasks (delayed join roles, temporary-role removals and tempban unbans) live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `!suggest` requires `suggestionsChannel` to be set and stores suggestions in the bot repo; `clyde suggest decide` updates them. Starboard mappings live in `.clyde-starboard.json` (override with `COLIBRI_BOT_STARBOARD_FILE`); the starboard is active when `starboardChannel` is set.
+Durations are used by `tempban`, `timedrole add`, `temprole add` and `repeater add`, with `s`, `m`, `h`, `d` and `w` units alone or combined (`30s`, `2h30m`, `7d`). Pending scheduled tasks (delayed join roles, temporary-role removals and tempban unbans) live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `!suggest` requires `suggestionsChannel` to be set and stores suggestions in the bot repo; `clyde suggest decide` updates them. Starboard mappings live in `.clyde-starboard.json` (override with `COLIBRI_BOT_STARBOARD_FILE`); the starboard is active when `starboardChannel` is set.
+
+Repeaters are stored in the space's settings (`repeaters`); `repeater add` replaces any existing repeater with the same name. Each repeater posts `TEXT` to `CHANNEL` every `INTERVAL` (`30s`, `15m`, `1d`, …). A new repeater first posts one full interval after clyde loads it. Next-run state lives in `.clyde-repeaters.json` (override with `COLIBRI_BOT_REPEATERS_FILE`); `clyde run` checks due repeaters every 5 seconds and on start-up. If the bot was offline through several intervals, it posts once and resumes a future slot on the original cadence, so a restart does not duplicate an occurrence or burst a backlog. Repeater templates support `{space}` / `{server}`, `{channel}`, `{channel.id}` and `{channel.name}`, plus the `{random: ...}`, `{if: ...}` and `{math: ...}` syntax. `COLIBRI_BOT_DRY_RUN` logs due repeaters without posting and without writing the state file.
 
 `rr --mode` takes `normal`, `reversed`, `verify`, `unique` or `binding`. `suggest decide` takes `open`, `approved`, `denied`, `considered` or `implemented` as `STATUS`; `suggest show` and `suggest decide` take a suggestion record key as `ID`.
 
@@ -198,7 +206,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, repeater next-run and restart state, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

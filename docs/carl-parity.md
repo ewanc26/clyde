@@ -14,7 +14,7 @@ modules onto what a Colibri space bot can do.
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
 | Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave, member updates, role changes, kick/ban/unban, channel and role events, and message edits/deletes logged with category channels (messages, members, joins/leaves, server) falling back to one log channel, plus channel/member ignore lists and ignored prefixes. |
 | Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies and keyword triggers with variables (`{user.roles}`, `{channel.name}`, counts), `{random: ...}`, `{if: condition ? then : else}` conditionals and `{math: ...}`, optional Markdown-like rich output via Colibri facets (`--rich`), trigger modes (`contains`, `exact`, `prefix`) and per-trigger channel/role restrictions, plus built-in `!help`. |
-| Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`. General feeds and repeaters are open issues. |
+| Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`, plus per-space repeaters (`clyde repeater list|add|remove`) with interval scheduling, template variables and persisted next-run state. General RSS/Atom and Bluesky feeds are open issue #52. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
 | Levels | XP, leaderboard, rank rewards | Not implemented (issue #50). |
@@ -203,16 +203,40 @@ modules onto what a Colibri space bot can do.
   conditionals, math, recursive random choices, trigger modes and
   restrictions, rich-text markup and byte offsets.
 
+## Repeating announcements and scheduled messages (issue #51)
+
+- Repeaters are stored in the space settings as `repeaters` entries with a
+  unique lowercase `name`, a `channel` space-ref, a message template `text`
+  and `intervalSeconds`. `clyde repeater list` lists them, `repeater add NAME
+  CHANNEL INTERVAL TEXT...` adds or replaces one (durations such as `30m`,
+  `2h` or `1d`), and `repeater remove NAME` deletes it.
+- `clyde run` checks due repeaters on start-up and every 5 seconds. A new
+  repeater first posts one full interval after it is loaded. The rendered
+  text supports `{space}` / `{server}`, `{channel}`, `{channel.id}` and
+  `{channel.name}`, plus the template engine's `{random: ...}`, `{if: ...}`
+  and `{math: ...}` expressions.
+- Next-run state is persisted in `.clyde-repeaters.json` (override with
+  `COLIBRI_BOT_REPEATERS_FILE`). The next due time is saved after each
+  successful post, so restarts keep the cadence and do not post the same
+  occurrence again. If several intervals were missed, clyde posts once and
+  resumes on a future slot of the original cadence rather than bursting a
+  backlog. Removed repeaters are dropped from the state file on start-up and
+  interval changes restart that repeater's countdown.
+- Dry runs (`COLIBRI_BOT_DRY_RUN`) log due repeaters without posting and
+  without writing the state file; failed posts leave the repeater due for the
+  next tick. Unit tests cover template rendering, next-run advancement, state
+  persistence across restarts, cadence alignment after missed slots, removed
+  repeaters and dry-run state handling.
+
 ## Open issues
 
 The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48, #49, #53, #54 and #55 are now implemented in the parity
+#46, #47, #48, #49, #51, #53, #54 and #55 are now implemented in the parity
 batches above):
 
 | Issue | Feature |
 | --- | --- |
 | #50 | Levels, XP and leaderboard |
-| #51 | Repeating announcements and scheduled messages |
 | #52 | External feeds and notifications |
 
 ## Colibri capability notes

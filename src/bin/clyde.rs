@@ -12,6 +12,7 @@
 //!   clyde rr list|add|panel|remove reaction roles
 //!   clyde timedrole list|add|remove delayed join roles
 //!   clyde temprole add|list|cancel temporary roles
+//!   clyde repeater list|add|remove repeating scheduled messages
 //!   clyde suggest list|show|decide member suggestions
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
@@ -26,7 +27,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, richtext, schedule, starboard, suggestions, utility};
+use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -69,11 +70,12 @@ async fn main() -> Result<()> {
         Some("rr") => reaction_role_command(&args[1..]).await,
         Some("timedrole") => timed_role_command(&args[1..]).await,
         Some("temprole") => temp_role_command(&args[1..]).await,
+        Some("repeater") => repeater_command(&args[1..]).await,
         Some("suggest") => suggest_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, suggest, settings or run"),
     }
 }
 
@@ -1122,6 +1124,60 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     }
 }
 
+/// `clyde repeater list`, `add NAME CHANNEL INTERVAL TEXT...` and `remove NAME`.
+/// Repeaters live in the space's settings record and are posted by `clyde run`.
+async fn repeater_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde repeater list | add NAME CHANNEL INTERVAL TEXT... | remove NAME";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let saved = match args {
+        [sub] if sub == "list" => {
+            for r in &stored.repeaters {
+                println!("{}  {}  every {}s  {}", r.name, r.channel, r.interval_seconds, r.text);
+            }
+            return Ok(());
+        }
+        [sub, name, channel, raw_interval, text @ ..] if sub == "add" && !text.is_empty() => {
+            let name = name.trim().trim_start_matches('!').to_lowercase();
+            let interval_seconds = duration::parse_duration(raw_interval)?;
+            let text = text.join(" ");
+            stored.repeaters.retain(|r| r.name != name);
+            stored.repeaters.push(settings::Repeater {
+                name: name.clone(),
+                channel: channel.clone(),
+                text,
+                interval_seconds,
+            });
+            stored.repeaters.sort_by(|a, b| a.name.cmp(&b.name));
+            settings::put(&client, &session, &stored).await?;
+            format!("repeater {name}")
+        }
+        [sub, name] if sub == "remove" => {
+            let name = name.trim().trim_start_matches('!').to_lowercase();
+            let before = stored.repeaters.len();
+            stored.repeaters.retain(|r| r.name != name);
+            if stored.repeaters.len() == before {
+                bail!("no repeater named {name}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed repeater {name}")
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
 /// `clyde suggest list | show ID | decide ID STATUS [REASON...]`.
 async fn suggest_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
@@ -1229,6 +1285,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 triggers: vec![],
                 reaction_roles: vec![],
                 timed_roles: vec![],
+                repeaters: vec![],
                 suggestions_channel: None,
                 suggestions_log_channel: None,
                 suggestions_anonymous: false,
@@ -1354,6 +1411,10 @@ struct Bot {
     reaction_bindings: Vec<reaction_roles::Binding>,
     /// Delayed join roles resolved to role record keys.
     timed_roles: Vec<TimedRoleBinding>,
+    /// Repeating scheduled messages, read when clyde starts.
+    repeaters: Vec<settings::Repeater>,
+    /// Persisted next-run state for repeaters.
+    repeater_state: repeaters::Store,
     /// Where `!suggest` posts suggestions, if configured.
     suggestions_channel: Option<String>,
     /// Where suggestion decisions are logged, if configured.
@@ -1391,6 +1452,12 @@ fn schedule_path() -> std::path::PathBuf {
 fn starboard_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_STARBOARD_FILE").unwrap_or_else(|_| ".clyde-starboard.json".into()),
+    )
+}
+
+fn repeaters_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_REPEATERS_FILE").unwrap_or_else(|_| ".clyde-repeaters.json".into()),
     )
 }
 
@@ -1778,6 +1845,39 @@ async fn run_due_tasks(bot: &mut Bot) {
     }
 }
 
+/// Posts repeaters whose next due time has passed. The next due time is saved
+/// after each post so restarts keep the cadence and do not post the same
+/// occurrence twice; failed posts stay due for the next tick. Dry runs advance
+/// only the in-memory schedule and write no state.
+async fn run_due_repeaters(bot: &mut Bot) {
+    let due = bot.repeater_state.due(&bot.space, schedule::now_secs());
+    for entry in due {
+        let Some(repeater) = bot.repeaters.iter().find(|r| r.name == entry.name).cloned() else {
+            continue;
+        };
+        let now = schedule::now_secs();
+        let rendered = repeaters::render(
+            &repeater.text,
+            &bot.space,
+            &repeater.channel,
+            bot.channel_names.get(&repeater.channel).map(String::as_str),
+        );
+        match colibri::post_message(&bot.client, &bot.session, &repeater.channel, &rendered).await {
+            Ok(Write::Applied) => match bot.repeater_state.mark_posted(&bot.space, &repeater.name, now, true) {
+                Ok(()) => log(&format!("posted repeater {} in {}", repeater.name, repeater.channel)),
+                Err(e) => log(&format!("posted repeater {} but could not save its next run: {e}", repeater.name)),
+            },
+            Ok(Write::DryRun) => {
+                if let Err(e) = bot.repeater_state.mark_posted(&bot.space, &repeater.name, now, false) {
+                    log(&format!("could not advance repeater {} state: {e}", repeater.name));
+                }
+                log(&format!("[dry run] would post repeater {} in {}", repeater.name, repeater.channel));
+            }
+            Err(e) => log(&format!("could not post repeater {}: {e}", repeater.name)),
+        }
+    }
+}
+
 /// Applies an add-role or remove-role task while preserving the member's other roles.
 async fn apply_scheduled_role(bot: &mut Bot, task: &schedule::Task, role_key: &str, grant_role: bool) -> Result<()> {
     let members = colibri::list_members(&bot.client, &bot.session, &bot.space).await?;
@@ -2059,6 +2159,7 @@ async fn run() -> Result<()> {
     let stored = settings::get(&client, &session, &space).await?;
     let reaction_binding_settings = stored.as_ref().map(|s| s.reaction_roles.clone()).unwrap_or_default();
     let timed_role_settings = stored.as_ref().map(|s| s.timed_roles.clone()).unwrap_or_default();
+    let repeater_settings = stored.as_ref().map(|s| s.repeaters.clone()).unwrap_or_default();
     let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
     let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
     let suggestions_anonymous = stored.as_ref().is_some_and(|s| s.suggestions_anonymous);
@@ -2128,6 +2229,9 @@ async fn run() -> Result<()> {
     if !timed_roles.is_empty() {
         log(&format!("{} timed join role(s) loaded; restart clyde to pick up changes", timed_roles.len()));
     }
+    if !repeater_settings.is_empty() {
+        log(&format!("{} repeater(s) loaded; restart clyde to pick up changes", repeater_settings.len()));
+    }
     if let Some(channel) = &starboard_channel {
         log(&format!("starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"));
     }
@@ -2148,6 +2252,12 @@ async fn run() -> Result<()> {
     let starboard_file = starboard_path();
     let starboard_store = starboard::Store::load(&starboard_file)
         .with_context(|| format!("could not load starboard mappings from {}", starboard_file.display()))?;
+    let repeater_file = repeaters_path();
+    let mut repeater_state = repeaters::Store::load(&repeater_file)
+        .with_context(|| format!("could not load repeater state from {}", repeater_file.display()))?;
+    repeater_state
+        .sync(&space, &repeater_settings, schedule::now_secs(), !session.dry_run)
+        .with_context(|| format!("could not save repeater state to {}", repeater_file.display()))?;
     let mut bot = Bot {
         client,
         session,
@@ -2170,6 +2280,8 @@ async fn run() -> Result<()> {
         messages: std::collections::HashMap::new(),
         reaction_bindings,
         timed_roles,
+        repeaters: repeater_settings,
+        repeater_state,
         suggestions_channel,
         suggestions_log_channel,
         suggestions_anonymous,
@@ -2212,7 +2324,9 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     }
 
     run_due_tasks(bot).await;
+    run_due_repeaters(bot).await;
     let mut next_schedule_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(15), Duration::from_secs(15));
+    let mut next_repeater_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(5), Duration::from_secs(5));
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     let mut reconcile = tokio::time::interval(Duration::from_secs(cfg.reconcile_minutes * 60));
     reconcile.tick().await; // the catch-up above already ran
@@ -2221,6 +2335,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
         tokio::select! {
             _ = heartbeat.tick() => events::heartbeat(&mut writer).await.map_err(|e| anyhow!("heartbeat failed: {e}"))?,
             _ = next_schedule_tick.tick() => run_due_tasks(bot).await,
+            _ = next_repeater_tick.tick() => run_due_repeaters(bot).await,
             _ = reconcile.tick() => {
                 if let Err(e) = bot.reconcile().await {
                     log(&format!("reconcile failed: {e}"));

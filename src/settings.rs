@@ -111,6 +111,20 @@ pub struct TimedRole {
     pub delay_seconds: u64,
 }
 
+/// A repeating message posted to a channel every `interval_seconds`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repeater {
+    /// Lowercase letters, digits, `-` and `_`, 1 to 32 characters.
+    pub name: String,
+    /// Channel space-ref to post in.
+    pub channel: String,
+    /// Message template to post, 1 to 2000 characters.
+    pub text: String,
+    /// Seconds between posts, at least 1.
+    pub interval_seconds: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceSettings {
@@ -192,6 +206,9 @@ pub struct SpaceSettings {
     /// Join roles granted after a delay. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timed_roles: Vec<TimedRole>,
+    /// Repeating messages posted to channels on a schedule. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeaters: Vec<Repeater>,
     /// Channel (space-ref) where `!suggest` posts suggestions. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestions_channel: Option<String>,
@@ -451,6 +468,27 @@ impl SpaceSettings {
                 bail!("timed role \"{}\" is listed twice", tr.role);
             }
         }
+        let mut repeater_names = std::collections::BTreeSet::new();
+        for r in &self.repeaters {
+            let valid = !r.name.is_empty()
+                && r.name.chars().count() <= 32
+                && r.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+            if !valid {
+                bail!("repeater name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", r.name);
+            }
+            if !repeater_names.insert(&r.name) {
+                bail!("repeater \"{}\" is listed twice", r.name);
+            }
+            if !r.channel.starts_with("at:space/") {
+                bail!("repeater \"{}\" channel must be a channel space-ref, got \"{}\"", r.name, r.channel);
+            }
+            if r.text.trim().is_empty() || r.text.chars().count() > 2000 {
+                bail!("the text for repeater \"{}\" must be 1 to 2000 characters", r.name);
+            }
+            if r.interval_seconds == 0 {
+                bail!("repeater \"{}\" interval must be at least 1 second", r.name);
+            }
+        }
         let mut seen_bindings = std::collections::BTreeSet::new();
         for rr in &self.reaction_roles {
             if !rr.channel.starts_with("at:space/") {
@@ -575,6 +613,7 @@ mod tests {
             triggers: vec![],
             reaction_roles: vec![],
             timed_roles: vec![],
+            repeaters: vec![],
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
@@ -783,6 +822,48 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.triggers[0].roles = vec!["Moderator".into(), "moderator".into()];
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn repeaters_validate_and_round_trip_with_backward_compatible_defaults() {
+        let channel = "at:space/did:plc:space/social.colibri.beta.channel.text/3n4general";
+        let mut s = sample();
+        s.repeaters.push(Repeater {
+            name: "daily-rules".into(),
+            channel: channel.into(),
+            text: "Rules: {space}".into(),
+            interval_seconds: 86_400,
+        });
+        assert!(s.validate().is_ok());
+        let record = s.to_record();
+        assert_eq!(record["repeaters"][0]["name"], "daily-rules");
+        assert_eq!(record["repeaters"][0]["channel"], channel);
+        assert_eq!(record["repeaters"][0]["text"], "Rules: {space}");
+        assert_eq!(record["repeaters"][0]["intervalSeconds"], 86_400);
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let legacy = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
+        });
+        assert!(SpaceSettings::from_record(&legacy).unwrap().repeaters.is_empty());
+
+        let mut bad = s.clone();
+        bad.repeaters[0].name = "Bad Name".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.repeaters.push(Repeater { name: "daily-rules".into(), ..s.repeaters[0].clone() });
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.repeaters[0].channel = "nope".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.repeaters[0].text = "  ".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.repeaters[0].interval_seconds = 0;
         assert!(bad.validate().is_err());
     }
 
