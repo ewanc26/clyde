@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "uk.ewancroft.clyde.note",
+  "description": "A moderator note about a member of a Colibri space, stored in the bot account's repo.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "subject", "moderator", "note", "createdAt"],
+        "properties": {
+          "space": { "type": "string", "format": "did" },
+          "subject": { "type": "string", "format": "did" },
+          "moderator": { "type": "string", "format": "did", "description": "The moderator on whose behalf clyde acted." },
+          "note": { "type": "string", "maxLength": 4000, "maxGraphemes": 1000, "description": "The moderator's note about the member." },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

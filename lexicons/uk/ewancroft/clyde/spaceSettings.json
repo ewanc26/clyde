@@ -138,6 +138,10 @@
             "type": "boolean",
             "description": "Whether posted suggestions hide their author."
           },
+          "reportsChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) where member !report reports are posted. Optional."
+          },
           "starboardChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) where starred messages are echoed. Optional."

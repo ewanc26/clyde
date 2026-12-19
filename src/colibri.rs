@@ -2,7 +2,7 @@
 //! with `atproto-proxy`, which signs the service auth for us.
 
 use anyhow::{anyhow, bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const DEFAULT_APPVIEW_DID: &str = "did:web:api.colibri.social#colibri_appview";
@@ -36,6 +36,40 @@ pub struct Member {
 pub struct Role {
     pub rkey: String,
     pub name: String,
+    /// Whether every member holds this role from the moment they join.
+    pub default: bool,
+}
+
+/// One channel permission override: allow/deny lists for a role or a member.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+/// A channel's name and current permission overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub space: String,
+    pub name: String,
+    pub overrides: Vec<PermissionOverride>,
+}
+
+/// A message as returned by `channel.listMessages`, reduced to what purge needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMessage {
+    pub uri: String,
+    pub rkey: String,
+    pub author: String,
+    pub text: String,
+    pub created_at: String,
+    pub has_link: bool,
 }
 
 #[derive(Deserialize)]
@@ -78,13 +112,23 @@ pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result
 }
 
 /// Signs in with the account's password and returns the session.
-pub async fn login(http: &reqwest::Client, identifier: &str, password: &str, plc_url: &str, bsky_api: &str) -> Result<Session> {
+pub async fn login(
+    http: &reqwest::Client,
+    identifier: &str,
+    password: &str,
+    plc_url: &str,
+    bsky_api: &str,
+    pds_url: Option<&str>,
+) -> Result<Session> {
     let did = if identifier.starts_with("did:") {
         identifier.to_string()
     } else {
         crate::bluesky::resolve_handle(http, bsky_api, identifier).await?
     };
-    let pds = pds_for(http, &did, plc_url).await?;
+    let pds = match pds_url {
+        Some(url) => url.trim_end_matches('/').to_string(),
+        None => pds_for(http, &did, plc_url).await?,
+    };
     let reply: SessionReply = http
         .post(format!("{pds}/xrpc/com.atproto.server.createSession"))
         .json(&json!({ "identifier": did, "password": password }))
@@ -194,6 +238,7 @@ pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Res
             Some(Role {
                 rkey: r["rkey"].as_str()?.to_string(),
                 name: r["name"].as_str()?.to_string(),
+                default: r["default"].as_bool().unwrap_or(false),
             })
         })
         .collect())
@@ -427,18 +472,30 @@ pub async fn delete_message(http: &reqwest::Client, s: &Session, channel: &str, 
     Ok(Write::Applied)
 }
 
-/// Hides (moderates) a message in a space by writing a moderation label.
-pub async fn block_message(http: &reqwest::Client, s: &Session, space: &str, message: &str) -> Result<Write> {
+/// Hides a message by applying the AppView's `hidden` moderation label to it.
+pub async fn hide_message(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    target: &MessageTarget,
+    reason: Option<&str>,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
-    appview_post(
-        http,
-        s,
-        "social.colibri.beta.community.blockMessage",
-        &json!({ "community": space, "message": message }),
-    )
-    .await?;
+    let mut body = json!({
+        "space": channel,
+        "subject": {
+            "did": target.author,
+            "collection": MESSAGE_COLLECTION,
+            "rkey": target.rkey,
+        },
+        "val": "hidden",
+    });
+    if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
+        body["reason"] = json!(reason);
+    }
+    appview_post(http, s, "social.colibri.beta.community.applyLabel", &body).await?;
     Ok(Write::Applied)
 }
 
@@ -509,6 +566,107 @@ pub async fn text_channels(http: &reqwest::Client, s: &Session, space: &str) -> 
         .filter(|c| c["type"].as_str() == Some("social.colibri.beta.channel.text"))
         .filter_map(|c| c["space"].as_str().map(str::to_string))
         .collect())
+}
+
+/// Reads one channel's name and current permission overrides.
+pub async fn get_channel(http: &reqwest::Client, s: &Session, channel: &str) -> Result<ChannelInfo> {
+    let reply = appview_get(
+        http,
+        s,
+        "social.colibri.beta.channel.getChannel",
+        &[("channel", channel.to_string())],
+    )
+    .await?;
+    let view = &reply["channel"];
+    let overrides = match view.get("permissionOverrides") {
+        Some(value) if !value.is_null() => {
+            serde_json::from_value(value.clone()).context("invalid permissionOverrides returned by getChannel")?
+        }
+        _ => Vec::new(),
+    };
+    Ok(ChannelInfo {
+        space: view["space"].as_str().unwrap_or(channel).to_string(),
+        name: view["name"].as_str().unwrap_or_default().to_string(),
+        overrides,
+    })
+}
+
+/// Replaces a channel's permission overrides. Honours the dry-run flag.
+pub async fn update_channel_overrides(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    overrides: &[PermissionOverride],
+) -> Result<Write> {
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    appview_post(
+        http,
+        s,
+        "social.colibri.beta.channel.update",
+        &json!({ "channel": channel, "permissionOverrides": overrides }),
+    )
+    .await?;
+    Ok(Write::Applied)
+}
+
+/// One page of a channel's newest messages, up to `limit` (1 to 100).
+pub async fn list_messages(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    limit: u64,
+) -> Result<Vec<ChannelMessage>> {
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.channel.listMessages",
+        &[("channel", channel.to_string()), ("limit", limit.to_string())],
+    )
+    .await?;
+    Ok(parse_messages(&page))
+}
+
+/// Reads messages out of a `channel.listMessages` response.
+pub fn parse_messages(value: &Value) -> Vec<ChannelMessage> {
+    value["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let rkey = m["rkey"].as_str()?.to_string();
+            let author = m["author"]["did"]
+                .as_str()
+                .or_else(|| m["author"].as_str())?
+                .to_string();
+            if rkey.is_empty() || author.is_empty() {
+                return None;
+            }
+            let text = m["text"].as_str().unwrap_or_default().to_string();
+            let uri = m["uri"].as_str().unwrap_or_default().to_string();
+            let created_at = m["createdAt"].as_str().unwrap_or_default().to_string();
+            let has_link = message_has_link(&text, m.get("facets"));
+            Some(ChannelMessage { uri, rkey, author, text, created_at, has_link })
+        })
+        .collect()
+}
+
+/// Whether a message contains a link, either in its text or in a link facet.
+fn message_has_link(text: &str, facets: Option<&Value>) -> bool {
+    if text.contains("http://") || text.contains("https://") {
+        return true;
+    }
+    facets
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|facet| {
+            facet["features"].as_array().into_iter().flatten().any(|feature| {
+                feature["$type"].as_str().is_some_and(|kind| kind.ends_with("#link"))
+                    || feature.get("uri").and_then(Value::as_str).is_some_and(|uri| !uri.is_empty())
+            })
+        })
 }
 
 /// Joins a space with an invite code.
@@ -597,9 +755,33 @@ mod tests {
     async fn dry_run_sends_no_moderation_write() {
         let (url, server) = counting_server().await;
         let http = reqwest::Client::new();
-        let result = block_message(&http, &session(url, true), "did:plc:space", "at://did:plc:a/social.colibri.beta.message/3k").await;
-        assert_eq!(result.unwrap(), Write::DryRun);
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let target = MessageTarget {
+            channel: channel.into(),
+            uri: message_uri(channel, "did:plc:a", "3k"),
+            author: "did:plc:a".into(),
+            rkey: "3k".into(),
+        };
+        let s = session(url, true);
+        assert_eq!(hide_message(&http, &s, channel, &target, None).await.unwrap(), Write::DryRun);
+        assert_eq!(update_channel_overrides(&http, &s, channel, &[]).await.unwrap(), Write::DryRun);
         assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[test]
+    fn parse_messages_reads_authors_and_links() {
+        let page = json!({
+            "messages": [
+                { "uri": "at:space/x", "rkey": "3n4a", "author": { "did": "did:plc:a" }, "text": "see https://example.test", "createdAt": "2026-12-19T20:00:00Z" },
+                { "uri": "at:space/y", "rkey": "3n4b", "author": { "did": "did:plc:b" }, "text": "click", "createdAt": "2026-12-19T20:01:00Z", "facets": [{ "features": [{ "$type": "social.colibri.beta.richtext.facet#link", "uri": "https://example.test" }] }] },
+                { "uri": "at:space/z", "rkey": "3n4c", "author": { "did": "did:plc:c" }, "text": "plain", "createdAt": "2026-12-19T20:02:00Z", "facets": [] }
+            ]
+        });
+        let messages = parse_messages(&page);
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0].has_link && messages[1].has_link && !messages[2].has_link);
+        assert_eq!(messages[1].author, "did:plc:b");
+        assert_eq!(messages[1].rkey, "3n4b");
     }
 
     #[test]

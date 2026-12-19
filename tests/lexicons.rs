@@ -3,6 +3,7 @@
 //! known values the lexicon names are respected.
 
 use clyde::cases::{Case, CaseAction};
+use clyde::notes::Note;
 use clyde::settings::SpaceSettings;
 use clyde::suggestions::{Suggestion, SuggestionStatus};
 use serde_json::Value;
@@ -10,6 +11,7 @@ use serde_json::Value;
 const SETTINGS_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/spaceSettings.json");
 const CASE_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/case.json");
 const SUGGESTION_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/suggestion.json");
+const NOTE_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/note.json");
 
 /// Checks one record body against a lexicon's main record definition.
 fn check_record(lexicon_text: &str, record: &Value) {
@@ -80,6 +82,7 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         suggestions_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into()),
         suggestions_log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into()),
         suggestions_anonymous: true,
+        reports_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222n".into()),
         starboard_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222m".into()),
         starboard_emoji: Some("🌟".into()),
         starboard_threshold: Some(5),
@@ -114,6 +117,7 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         suggestions_channel: None,
         suggestions_log_channel: None,
         suggestions_anonymous: false,
+        reports_channel: None,
         starboard_channel: None,
         starboard_emoji: None,
         starboard_threshold: None,
@@ -169,4 +173,17 @@ fn suggestion_record_matches_its_lexicon() {
     decided.reason = Some("great idea".into());
     decided.validate().unwrap();
     check_record(SUGGESTION_LEXICON, &decided.to_record());
+}
+
+#[test]
+fn note_record_matches_its_lexicon() {
+    let note = Note {
+        space: "did:plc:space".into(),
+        subject: "did:plc:member".into(),
+        moderator: "did:plc:bot".into(),
+        note: "Warned about spamming links.".into(),
+        created_at: "2026-12-19T20:00:00Z".into(),
+    };
+    note.validate().unwrap();
+    check_record(NOTE_LEXICON, &note.to_record());
 }

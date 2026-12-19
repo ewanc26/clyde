@@ -34,7 +34,7 @@ pub async fn set_avatar(
     password: &str,
     dry_run: bool,
 ) -> Result<(AvatarAccount, Option<String>)> {
-    let session: Session = login(http, identifier, password, crate::PLC_URL, crate::bluesky::PUBLIC_APPVIEW).await?;
+    let session: Session = login(http, identifier, password, crate::PLC_URL, crate::bluesky::PUBLIC_APPVIEW, None).await?;
     let account = account_for(http, &session.did).await?;
     let pixels = render_avatar(&account, AVATAR_SIZE);
     let png = encode_png(AVATAR_SIZE as u32, AVATAR_SIZE as u32, &pixels)?;

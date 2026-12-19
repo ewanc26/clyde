@@ -122,7 +122,7 @@ mod tests {
     }
 
     fn role(rkey: &str, name: &str) -> Role {
-        Role { rkey: rkey.into(), name: name.into() }
+        Role { rkey: rkey.into(), name: name.into(), default: false }
     }
 
     #[test]

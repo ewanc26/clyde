@@ -180,6 +180,9 @@ pub struct SpaceSettings {
     /// Hide the author on posted suggestions. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suggestions_anonymous: bool,
+    /// Channel (space-ref) where member `!report` reports are posted. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_channel: Option<String>,
     /// Channel (space-ref) where starred messages are echoed. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starboard_channel: Option<String>,
@@ -240,6 +243,7 @@ impl SpaceSettings {
             ("logChannel", &self.log_channel),
             ("suggestionsChannel", &self.suggestions_channel),
             ("suggestionsLogChannel", &self.suggestions_log_channel),
+            ("reportsChannel", &self.reports_channel),
             ("starboardChannel", &self.starboard_channel),
         ] {
             if let Some(channel) = channel {
@@ -446,6 +450,7 @@ mod tests {
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
+            reports_channel: None,
             starboard_channel: None,
             starboard_emoji: None,
             starboard_threshold: None,
@@ -540,6 +545,15 @@ mod tests {
         let mut bad = s.clone();
         bad.suggestions_channel = Some("nope".into());
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn reports_channel_must_be_a_channel_space_ref() {
+        let mut s = sample();
+        s.reports_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4rep".into());
+        assert!(s.validate().is_ok());
+        s.reports_channel = Some("https://example.test/not-a-channel".into());
+        assert!(s.validate().is_err());
     }
 
     #[test]

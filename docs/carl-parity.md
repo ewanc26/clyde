@@ -10,7 +10,7 @@ modules onto what a Colibri space bot can do.
 | --- | --- | --- |
 | Greetings | Welcome, leave, ban messages, join DMs, birthdays, variables | Welcome/farewell templates with variables and leave events added. Ban messages and join DMs are not implemented (Colibri has no DM endpoint; leave events cover kicks/bans). |
 | Roles | Autoroles, sticky roles, delayed/timed roles, reaction roles, temproles, bulk role management | List-driven role sync, per-space `joinRoles`, sticky roles (30-day rejoin window, blacklist), reaction roles (normal/reversed/verify/unique/binding, with panels), delayed join roles and temproles implemented. |
-| Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns` implemented. Tempban lifts automatically from the persisted schedule while clyde is running; Colibri has no timeout/mute equivalent. Notes, reports, purge and lockdown are open issues. |
+| Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns`, member notes (`mod notes|addnote|removenote`), `!report` to a reports channel, `mod purge` and `mod lockdown|unlockdown` implemented. Tempban lifts automatically from the persisted schedule while clyde is running; Colibri has no timeout/mute equivalent. |
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
 | Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave and moderation logs to a log channel; optional every-message log; edits and deletes logged using a small in-memory cache. Split channels and richer event filters are an open issue. |
 | Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies with `{user}`/`{space}`/`{random: ...}` variables, keyword triggers, and built-in `!help`. Richer scripting is an open issue. |
@@ -105,14 +105,36 @@ modules onto what a Colibri space bot can do.
 - All writes honour `COLIBRI_BOT_DRY_RUN`; threshold and update decisions are
   unit-tested without network access.
 
+## Moderation notes, reports, purge and lockdown (issue #49)
+
+- Member notes are stored as `uk.ewancroft.clyde.note` records in the bot's
+  repo, scoped to a space and member DID (1 to 1000 characters) with the
+  moderator DID and timestamp. `clyde mod notes [DID]` lists notes in the
+  space (optionally for one member), `mod addnote DID NOTE...` adds one and
+  `mod removenote RKEY` deletes one.
+- Reports use the optional `reportsChannel` setting (CLI `--reports CHANNEL`).
+  When set, `!report [MESSAGE_URI] REASON...` posts the reporter, optional
+  reported message URI and reason (1 to 1000 characters) to that channel.
+  There is no automatic action on a report.
+- `clyde mod purge CHANNEL [--author DID] [--links] [--limit N]` reads the
+  channel's newest messages (limit 1 to 100, default 50), filters by author
+  and/or link presence, and hides matching messages with the AppView's
+  `hidden` label (`community.applyLabel`).
+- `clyde mod lockdown CHANNEL` / `clyde mod unlockdown CHANNEL` add or remove
+  a `message.send` deny override for the space's default role on that
+  channel's `permissionOverrides`; other overrides are preserved. Existing
+  lockdowns are recognised so repeating the command is a no-op.
+- Automod `hide` now uses `community.applyLabel` with `val: "hidden"` on the
+  message's channel space-ref, because `community.blockMessage` is not present
+  on current Colibri AppViews. All writes honour `COLIBRI_BOT_DRY_RUN`.
+
 ## Open issues
 
-The remaining Carl-style modules were filed as GitHub issues (issues #45, #46,
-#47 and #48 are now implemented in the parity batches above):
+The remaining Carl-style modules were filed as GitHub issues (issues #45,
+#46, #47, #48 and #49 are now implemented in the parity batches above):
 
 | Issue | Feature |
 | --- | --- |
-| #49 | Moderation notes, reports, message purge and lockdown |
 | #50 | Levels, XP and leaderboard |
 | #51 | Repeating announcements and scheduled messages |
 | #52 | External feeds and notifications |
@@ -123,8 +145,8 @@ The remaining Carl-style modules were filed as GitHub issues (issues #45, #46,
 ## Colibri capability notes
 
 - Messages live in their author's repository; only the author can delete them.
-  Moderation hides messages through labels (`community.blockMessage`), not
-  deletion.
+  Moderation hides messages through labels (`community.applyLabel` with
+  `val: "hidden"`, retracted with `community.negateLabel`), not deletion.
 - Roles are managed with `community.setMemberRoles`, which replaces the whole
   role set, so all role changes read the current set first.
 - The events socket supplies member join/leave, message create/update/delete,
