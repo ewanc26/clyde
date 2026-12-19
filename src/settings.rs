@@ -23,6 +23,9 @@ pub struct SpaceSettings {
     /// Extra accounts to follow, by DID, on top of the list. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dids: Vec<String>,
+    /// Channel (space-ref, `at:space/...`) that livestream announcements are posted to. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announce_channel: Option<String>,
 }
 
 impl SpaceSettings {
@@ -36,6 +39,11 @@ impl SpaceSettings {
         }
         if !self.list.starts_with("at://") {
             bail!("list must be an at:// URI, got \"{}\"", self.list);
+        }
+        if let Some(channel) = &self.announce_channel {
+            if !channel.starts_with("at:space/") {
+                bail!("announceChannel must be a channel space-ref, got \"{channel}\"");
+            }
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
             bail!("dids must all be DIDs, got \"{bad}\"");
@@ -115,6 +123,7 @@ mod tests {
             role_name: "Supporter".into(),
             list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
             dids: vec![],
+            announce_channel: None,
         }
     }
 
@@ -169,6 +178,15 @@ mod tests {
     fn explicit_dids_must_be_dids() {
         let mut s = sample();
         s.dids = vec!["alice.example".into()];
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn announce_channel_must_be_a_channel_space_ref() {
+        let mut s = sample();
+        s.announce_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into());
+        assert!(s.validate().is_ok());
+        s.announce_channel = Some("https://example.test/not-a-channel".into());
         assert!(s.validate().is_err());
     }
 }
