@@ -40,8 +40,7 @@
           },
           "announceChannel": {
             "type": "string",
-            "format": "at-uri",
-            "description": "Channel (space-ref, at:space/...) that livestream announcements from followed accounts are posted to. Optional."
+            "description": "Channel space-ref (at:space/...) that livestream announcements are posted to. Optional."
           }
         }
       }
