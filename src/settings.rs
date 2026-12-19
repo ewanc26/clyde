@@ -26,6 +26,9 @@ pub struct SpaceSettings {
     /// Channel (space-ref, `at:space/...`) that livestream announcements are posted to. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announce_channel: Option<String>,
+    /// Channel (space-ref) that a welcome message is posted to when a member joins. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome_channel: Option<String>,
 }
 
 impl SpaceSettings {
@@ -40,9 +43,11 @@ impl SpaceSettings {
         if !self.list.starts_with("at://") {
             bail!("list must be an at:// URI, got \"{}\"", self.list);
         }
-        if let Some(channel) = &self.announce_channel {
-            if !channel.starts_with("at:space/") {
-                bail!("announceChannel must be a channel space-ref, got \"{channel}\"");
+        for (field, channel) in [("announceChannel", &self.announce_channel), ("welcomeChannel", &self.welcome_channel)] {
+            if let Some(channel) = channel {
+                if !channel.starts_with("at:space/") {
+                    bail!("{field} must be a channel space-ref, got \"{channel}\"");
+                }
             }
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
@@ -124,6 +129,7 @@ mod tests {
             list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
             dids: vec![],
             announce_channel: None,
+            welcome_channel: None,
         }
     }
 

@@ -16,6 +16,7 @@ pub mod noise;
 pub mod png;
 pub mod profile;
 pub mod settings;
+pub mod welcome;
 pub mod time;
 pub mod tls;
 

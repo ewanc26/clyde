@@ -16,7 +16,7 @@ use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::{announce, jetstream};
+use clyde::{announce, jetstream, welcome};
 use clyde::settings;
 use clyde::{bluesky, colibri, config, profile};
 use futures_util::StreamExt;
@@ -122,6 +122,20 @@ async fn jetstream_listen() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Posts a welcome message if the space has a welcome channel set.
+async fn welcome_member(bot: &Bot, did: &str) {
+    match settings::get(&bot.client, &bot.session, &bot.space).await {
+        Ok(Some(stored)) => match welcome::welcome(&bot.client, &bot.session, &stored, did).await {
+            Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
+            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
+            Ok(None) => {}
+            Err(e) => log(&format!("could not welcome {did}: {e}")),
+        },
+        Ok(None) => {}
+        Err(e) => log(&format!("could not read settings for the welcome: {e}")),
+    }
 }
 
 /// Posts one livestream announcement if the space wants it, and remembers it.
@@ -262,14 +276,28 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL_SPACE_REF]";
-            let (role, list, announce_channel) = match args {
-                [_, role, list] => (role, list, None),
-                [_, role, list, flag, channel] if flag == "--announce" => (role, list, Some(channel.clone())),
-                _ => bail!("{usage}"),
-            };
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL]";
+            let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
+            // Flags replace one field each. Anything not given keeps its stored value.
+            let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
+                space: cfg.space_did.clone(),
+                role_name: String::new(),
+                list: String::new(),
+                dids: vec![],
+                announce_channel: None,
+                welcome_channel: None,
+            });
+            let mut rest = flags.iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().cloned();
+                match (flag.as_str(), value) {
+                    ("--announce", Some(channel)) => stored.announce_channel = Some(channel),
+                    ("--welcome", Some(channel)) => stored.welcome_channel = Some(channel),
+                    _ => bail!("{usage}"),
+                }
+            }
             let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, &cfg.bsky_api, list).await? };
-            let record = settings::SpaceSettings { space: cfg.space_did.clone(), role_name: role.clone(), list, dids: vec![], announce_channel };
+            let record = settings::SpaceSettings { role_name: role.clone(), list, ..stored };
             match settings::put(&client, &session, &record).await? {
                 Write::Applied => log("stored settings for this space"),
                 Write::DryRun => log("[dry run] would store settings for this space"),
@@ -396,6 +424,7 @@ async fn serve(bot: &Bot, cfg: &Config) -> Result<()> {
                     if let Err(e) = bot.on_join(&did, &roles).await {
                         log(&format!("could not apply role on join for {did}: {e}"));
                     }
+                    welcome_member(&bot, &did).await;
                 }
                 Some(Ok(Frame::Error(e))) => log(&format!("events error frame: {e}")),
                 Some(Ok(_)) => {}
