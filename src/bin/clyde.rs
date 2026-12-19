@@ -26,7 +26,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, starboard, suggestions, utility};
+use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -613,7 +613,7 @@ async fn automod_listen() -> Result<()> {
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
     let rules = automod::Rules { words, max_messages: 5, window_ms: 10_000 };
-    let channels = colibri::text_channels(&client, &session, &cfg.space_did).await?;
+    let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
     log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
 
     let token = colibri::events_token(&client, &session).await?;
@@ -637,6 +637,7 @@ async fn automod_listen() -> Result<()> {
                             client: &client,
                             session: &session,
                             space: &cfg.space_did,
+                            channel_names: &channel_names,
                             welcome_message: welcome_message.as_deref(),
                             commands: &commands,
                             triggers: &triggers,
@@ -739,26 +740,36 @@ async fn command_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde command list | add NAME REPLY... | remove NAME";
+    let usage = "usage: clyde command list | add NAME REPLY... [--rich] | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
-    let saved = match args {
-        [sub] if sub == "list" => {
+    let mut rich = false;
+    let mut rest: Vec<String> = Vec::new();
+    for arg in args {
+        if arg == "--rich" {
+            rich = true;
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let saved = match rest_refs.as_slice() {
+        ["list"] => {
             for c in &stored.commands {
-                println!("!{}  {}", c.name, c.reply);
+                println!("!{}  {}{}", c.name, if c.rich { "[rich] " } else { "" }, c.reply);
             }
             return Ok(());
         }
-        [sub, name, reply @ ..] if sub == "add" && !reply.is_empty() => {
+        ["add", name, reply @ ..] if !reply.is_empty() => {
             let name = name.trim_start_matches('!').to_lowercase();
             stored.commands.retain(|c| c.name != name);
-            stored.commands.push(settings::Command { name: name.clone(), reply: reply.join(" ") });
+            stored.commands.push(settings::Command { name: name.clone(), reply: reply.join(" "), rich });
             stored.commands.sort_by(|a, b| a.name.cmp(&b.name));
             settings::put(&client, &session, &stored).await?;
             format!("command !{name}")
         }
-        [sub, name] if sub == "remove" => {
+        ["remove", name] => {
             let name = name.trim_start_matches('!').to_lowercase();
             let before = stored.commands.len();
             stored.commands.retain(|c| c.name != name);
@@ -786,26 +797,68 @@ async fn trigger_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde trigger list | add PHRASE REPLY... | remove PHRASE";
+    let usage = "usage: clyde trigger list | add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHANNEL]... [--role ROLE]... [--rich] | remove PHRASE";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
-    let saved = match args {
-        [sub] if sub == "list" => {
+    let mut mode = settings::TriggerMode::Contains;
+    let mut channels: Vec<String> = Vec::new();
+    let mut roles: Vec<String> = Vec::new();
+    let mut rich = false;
+    let mut rest: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--mode" => {
+                let value = it.next().ok_or_else(|| anyhow!("--mode needs a value"))?;
+                mode = settings::TriggerMode::parse(value).ok_or_else(|| anyhow!("--mode takes contains, exact or prefix"))?;
+            }
+            "--channel" => {
+                let value = it.next().ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?;
+                channels.push(value.clone());
+            }
+            "--role" => {
+                let value = it.next().ok_or_else(|| anyhow!("--role needs a role name or key"))?;
+                roles.push(value.clone());
+            }
+            "--rich" => rich = true,
+            _ => rest.push(arg.clone()),
+        }
+    }
+    let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let saved = match rest_refs.as_slice() {
+        ["list"] => {
             for t in &stored.triggers {
-                println!("{}  ->  {}", t.contains, t.reply);
+                let mut extras = vec![format!("mode={}", t.mode.as_str())];
+                if !t.channels.is_empty() {
+                    extras.push(format!("channels={}", t.channels.join(",")));
+                }
+                if !t.roles.is_empty() {
+                    extras.push(format!("roles={}", t.roles.join(",")));
+                }
+                if t.rich {
+                    extras.push("rich".into());
+                }
+                println!("{}  [{}]  ->  {}", t.contains, extras.join(" "), t.reply);
             }
             return Ok(());
         }
-        [sub, phrase, reply @ ..] if sub == "add" && !reply.is_empty() => {
+        ["add", phrase, reply @ ..] if !reply.is_empty() => {
             let phrase = phrase.trim().to_string();
             stored.triggers.retain(|t| !t.contains.eq_ignore_ascii_case(&phrase));
-            stored.triggers.push(settings::Trigger { contains: phrase.clone(), reply: reply.join(" ") });
+            stored.triggers.push(settings::Trigger {
+                contains: phrase.clone(),
+                reply: reply.join(" "),
+                mode,
+                channels: channels.clone(),
+                roles: roles.clone(),
+                rich,
+            });
             stored.triggers.sort_by_key(|t| t.contains.to_lowercase());
             settings::put(&client, &session, &stored).await?;
             format!("trigger {phrase}")
         }
-        [sub, phrase] if sub == "remove" => {
+        ["remove", phrase] => {
             let before = stored.triggers.len();
             stored.triggers.retain(|t| !t.contains.eq_ignore_ascii_case(phrase.trim()));
             if stored.triggers.len() == before {
@@ -1755,40 +1808,143 @@ struct CommandState<'a> {
     client: &'a reqwest::Client,
     session: &'a Session,
     space: &'a str,
+    channel_names: &'a HashMap<String, String>,
     welcome_message: Option<&'a str>,
     commands: &'a [settings::Command],
     triggers: &'a [settings::Trigger],
 }
 
-async fn post_command_reply(state: &CommandState<'_>, channel: &str, author: &str, what: &str, reply: &str) {
-    match colibri::post_message(state.client, state.session, channel, reply).await {
+async fn post_command_reply(
+    state: &CommandState<'_>,
+    channel: &str,
+    author: &str,
+    what: &str,
+    reply: &str,
+    facets: &[serde_json::Value],
+) {
+    let result = if facets.is_empty() {
+        colibri::post_message(state.client, state.session, channel, reply).await
+    } else {
+        colibri::post_message_with_facets(state.client, state.session, channel, reply, facets).await
+    };
+    match result {
         Ok(Write::Applied) => log(&format!("answered {what} from {author}")),
         Ok(Write::DryRun) => log(&format!("[dry run] would answer {what} from {author}")),
         Err(e) => log(&format!("could not answer {what} from {author}: {e}")),
     }
 }
 
+async fn post_rendered_reply(state: &CommandState<'_>, channel: &str, author: &str, what: &str, rendered: &str, rich: bool) {
+    if rich {
+        let parsed = richtext::parse(rendered);
+        let facets = parsed.facets_json();
+        post_command_reply(state, channel, author, what, &parsed.text, &facets).await;
+    } else {
+        post_command_reply(state, channel, author, what, rendered, &[]).await;
+    }
+}
+
+/// Fetches the extra data a reply template needs and renders it.
+async fn render_command_reply(state: &CommandState<'_>, channel: &str, author: &str, template: &str) -> String {
+    let needs = commands::reply_needs(template);
+    let mut data = commands::ReplyData::default();
+    let mut members: Option<Vec<colibri::Member>> = None;
+    let mut roles: Option<Vec<colibri::Role>> = None;
+    if needs.members {
+        match colibri::list_members(state.client, state.session, state.space).await {
+            Ok(list) => members = Some(list),
+            Err(e) => log(&format!("could not read members for a reply: {e}")),
+        }
+    }
+    if needs.roles {
+        match colibri::list_roles(state.client, state.session, state.space).await {
+            Ok(list) => roles = Some(list),
+            Err(e) => log(&format!("could not read roles for a reply: {e}")),
+        }
+    }
+    if needs.author_roles {
+        if let (Some(members), Some(roles)) = (&members, &roles) {
+            let keys = members.iter().find(|m| m.did == author).map(|m| m.roles.as_slice()).unwrap_or(&[]);
+            data.author_roles = Some(commands::role_names_for(keys, roles));
+        }
+    }
+    if let Some(list) = &members {
+        data.member_count = Some(list.len());
+    }
+    if let Some(list) = &roles {
+        data.role_count = Some(list.len());
+    }
+    if needs.channels {
+        match colibri::text_channels(state.client, state.session, state.space).await {
+            Ok(list) => data.channel_count = Some(list.len()),
+            Err(e) => log(&format!("could not read channels for a reply: {e}")),
+        }
+    }
+    let ctx = commands::ReplyContext {
+        author,
+        space: state.space,
+        channel,
+        channel_name: state.channel_names.get(channel).map(String::as_str),
+        author_roles: data.author_roles.as_deref(),
+        member_count: data.member_count,
+        role_count: data.role_count,
+        channel_count: data.channel_count,
+    };
+    commands::render_reply(template, &ctx)
+}
+
 /// Handles custom `!name` replies, built-in utility commands and keyword
 /// triggers. Shared by `clyde run` and `clyde automod`.
 async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str, text: &str) {
-    if let Some(reply) = commands::reply(state.commands, text) {
-        let rendered = commands::render_reply(reply, author, state.space);
-        post_command_reply(state, channel, author, "a command", &rendered).await;
+    if let Some(command) = commands::find_command(state.commands, text) {
+        let rendered = render_command_reply(state, channel, author, &command.reply).await;
+        post_rendered_reply(state, channel, author, "a command", &rendered, command.rich).await;
         return;
     }
     if let Some(command) = utility::parse(text) {
         match run_utility_command(state, author, command).await {
-            Ok(reply) => post_command_reply(state, channel, author, "a utility command", &reply).await,
+            Ok(reply) => post_command_reply(state, channel, author, "a utility command", &reply, &[]).await,
             Err(e) => {
                 log(&format!("utility command from {author} failed: {e}"));
-                post_command_reply(state, channel, author, "a utility command", &format!("Command failed: {e}")).await;
+                post_command_reply(state, channel, author, "a utility command", &format!("Command failed: {e}"), &[]).await;
             }
         }
         return;
     }
-    if let Some(reply) = commands::trigger_reply(state.triggers, text) {
-        let rendered = commands::render_reply(reply, author, state.space);
-        post_command_reply(state, channel, author, "a trigger", &rendered).await;
+    let candidates = commands::matching_triggers(state.triggers, text, channel);
+    let mut selected: Option<&settings::Trigger> = None;
+    let mut role_info: Option<(Vec<String>, Vec<colibri::Role>)> = None;
+    let mut role_fetch_failed = false;
+    for trigger in candidates {
+        if trigger.roles.is_empty() {
+            selected = Some(trigger);
+            break;
+        }
+        if role_info.is_none() && !role_fetch_failed {
+            let members = colibri::list_members(state.client, state.session, state.space).await;
+            let roles = colibri::list_roles(state.client, state.session, state.space).await;
+            match (members, roles) {
+                (Ok(members), Ok(roles)) => {
+                    let author_roles =
+                        members.iter().find(|m| m.did == author).map(|m| m.roles.clone()).unwrap_or_default();
+                    role_info = Some((author_roles, roles));
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    log(&format!("could not read roles for a trigger: {e}"));
+                    role_fetch_failed = true;
+                }
+            }
+        }
+        if let Some((author_roles, all_roles)) = &role_info {
+            if commands::trigger_allows_roles(trigger, author_roles, all_roles) {
+                selected = Some(trigger);
+                break;
+            }
+        }
+    }
+    if let Some(trigger) = selected {
+        let rendered = render_command_reply(state, channel, author, &trigger.reply).await;
+        post_rendered_reply(state, channel, author, "a trigger", &rendered, trigger.rich).await;
     }
 }
 
@@ -2168,6 +2324,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             client: &bot.client,
                             session: &bot.session,
                             space: &bot.space,
+                            channel_names: &bot.channel_names,
                             welcome_message: bot.welcome_message.as_deref(),
                             commands: &bot.commands,
                             triggers: &bot.triggers,

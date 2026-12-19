@@ -215,11 +215,59 @@ pub struct SpaceSettings {
     pub starboard_threshold: Option<u64>,
 }
 
-/// One keyword trigger: a message containing `contains` (case-insensitive) gets `reply`.
+/// How a trigger's phrase is matched against a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerMode {
+    /// The phrase appears anywhere in the message.
+    #[default]
+    Contains,
+    /// The whole message, trimmed, equals the phrase.
+    Exact,
+    /// The message starts with the phrase.
+    Prefix,
+}
+
+impl TriggerMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "contains" => Some(Self::Contains),
+            "exact" => Some(Self::Exact),
+            "prefix" => Some(Self::Prefix),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Contains => "contains",
+            Self::Exact => "exact",
+            Self::Prefix => "prefix",
+        }
+    }
+
+    fn is_contains(&self) -> bool {
+        *self == Self::Contains
+    }
+}
+
+/// One keyword trigger: a message matching `contains` (case-insensitive) gets `reply`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trigger {
     pub contains: String,
     pub reply: String,
+    /// How `contains` is matched against a message. Defaults to contains.
+    #[serde(default, skip_serializing_if = "TriggerMode::is_contains")]
+    pub mode: TriggerMode,
+    /// Channels (space-refs) the trigger is limited to. Empty means any channel. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    /// Roles (names or keys) a member must hold for the trigger. Empty means everyone. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    /// Whether the reply is parsed as Markdown-like markup into Colibri facets. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rich: bool,
 }
 
 /// One custom reply: a member posts `!name` and the bot posts `reply`.
@@ -229,6 +277,9 @@ pub struct Command {
     pub name: String,
     /// Text to post, 1 to 500 characters.
     pub reply: String,
+    /// Whether the reply is parsed as Markdown-like markup into Colibri facets. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rich: bool,
 }
 
 impl SpaceSettings {
@@ -368,6 +419,24 @@ impl SpaceSettings {
             }
             if t.reply.trim().is_empty() || t.reply.chars().count() > 500 {
                 bail!("the reply for trigger \"{}\" must be 1 to 500 characters", t.contains);
+            }
+            let mut trigger_channels = std::collections::BTreeSet::new();
+            for channel in &t.channels {
+                if !channel.starts_with("at:space/") {
+                    bail!("trigger \"{}\" channels must be channel space-refs, got \"{channel}\"", t.contains);
+                }
+                if !trigger_channels.insert(channel) {
+                    bail!("trigger \"{}\" channel \"{channel}\" is listed twice", t.contains);
+                }
+            }
+            let mut trigger_roles = std::collections::BTreeSet::new();
+            for role in &t.roles {
+                if role.trim().is_empty() || role.chars().count() > 100 {
+                    bail!("trigger \"{}\" roles must be 1 to 100 characters, got \"{role}\"", t.contains);
+                }
+                if !trigger_roles.insert(role.to_lowercase()) {
+                    bail!("trigger \"{}\" role \"{role}\" is listed twice", t.contains);
+                }
             }
         }
         let mut timed_names = std::collections::BTreeSet::new();
@@ -649,6 +718,71 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.log_ignore_prefixes = vec!["!".into(), "!".into()];
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn command_and_trigger_extensions_validate_and_round_trip() {
+        let channel = "at:space/did:plc:space/social.colibri.beta.channel.text/3n4a";
+        let mut s = sample();
+        s.commands.push(Command { name: "rules".into(), reply: "# Rules\n- Be kind".into(), rich: true });
+        s.triggers.push(Trigger {
+            contains: "hello".into(),
+            reply: "Hi {user}".into(),
+            mode: TriggerMode::Exact,
+            channels: vec![channel.into()],
+            roles: vec!["Moderator".into()],
+            rich: true,
+        });
+        assert!(s.validate().is_ok());
+        let record = s.to_record();
+        assert_eq!(record["commands"][0]["rich"], true);
+        assert_eq!(record["triggers"][0]["mode"], "exact");
+        assert_eq!(record["triggers"][0]["channels"][0], channel);
+        assert_eq!(record["triggers"][0]["roles"][0], "Moderator");
+        assert_eq!(record["triggers"][0]["rich"], true);
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let legacy = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc",
+            "commands": [{ "name": "rules", "reply": "Be kind." }],
+            "triggers": [{ "contains": "hello", "reply": "Hi" }]
+        });
+        let decoded = SpaceSettings::from_record(&legacy).unwrap();
+        assert!(!decoded.commands[0].rich);
+        assert_eq!(decoded.triggers[0].mode, TriggerMode::Contains);
+        assert!(decoded.triggers[0].channels.is_empty());
+        assert!(decoded.triggers[0].roles.is_empty());
+        assert!(!decoded.triggers[0].rich);
+
+        let command = Command { name: "x".into(), reply: "y".into(), rich: false };
+        assert!(serde_json::to_value(command).unwrap().get("rich").is_none());
+        let trigger = Trigger {
+            contains: "x".into(),
+            reply: "y".into(),
+            mode: TriggerMode::Contains,
+            channels: vec![],
+            roles: vec![],
+            rich: false,
+        };
+        let trigger = serde_json::to_value(trigger).unwrap();
+        for field in ["mode", "channels", "roles", "rich"] {
+            assert!(trigger.get(field).is_none(), "default {field} is omitted");
+        }
+
+        let mut bad = s.clone();
+        bad.triggers[0].channels = vec!["not-a-channel".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.triggers[0].channels.push(channel.into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.triggers[0].roles = vec!["  ".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.triggers[0].roles = vec!["Moderator".into(), "moderator".into()];
         assert!(bad.validate().is_err());
     }
 

@@ -17,7 +17,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
 - **Logging:** split channels for messages, members (role changes, member updates, kicks/bans/unbans), joins/leaves and server changes (channels and roles) with the single log channel as fallback; optional every-message logging, message edits/deletes, ignore lists for channels/members and ignored prefixes.
 - **Utility commands and role management:** built-in `!ping`, `!help`, `!userinfo`/`!memberinfo`, `!roles`, `!spaceinfo`, `!testgreet` and `!role add|remove|list`, with `role.manage` permission checks and bulk role updates.
-- **Custom commands and triggers:** `!name` replies and keyword triggers with variables, plus built-in help and utility commands.
+- **Custom commands and triggers:** `!name` replies and keyword triggers with variables (`{user.roles}`, `{channel.name}`, counts), `{random: ...}`, `{if: condition ? then : else}` conditionals and `{math: ...}`, optional Markdown-like rich output via Colibri facets (`--rich`), trigger match modes (`contains`, `exact`, `prefix`) and per-trigger channel or role restrictions.
 - **Streamplace announcements:** livestream announcements via Jetstream in the space's announcement channel (`clyde jetstream`).
 
 ## Why Rust, and why "Clyde"?
@@ -63,10 +63,10 @@ cargo run --release -- settings set ROLE LIST [flags]
 
 # Custom commands and triggers
 cargo run --release -- command list
-cargo run --release -- command add NAME REPLY...
+cargo run --release -- command add NAME REPLY... [--rich]
 cargo run --release -- command remove NAME
 cargo run --release -- trigger list
-cargo run --release -- trigger add PHRASE REPLY...
+cargo run --release -- trigger add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHANNEL]... [--role ROLE]... [--rich]
 cargo run --release -- trigger remove PHRASE
 
 # Reaction roles, timed and temporary roles
@@ -139,6 +139,12 @@ Each flag updates one setting; omitted flags keep their stored values. Repeatabl
 
 `command`, `trigger`, `rr` and `timedrole` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. The bot reads stored settings and bindings when it starts, so restart it after changing commands, triggers, reaction roles, timed roles or any per-space setting.
 
+`command add` and `trigger add` replace any existing entry with the same name or phrase. `trigger add` accepts `--mode contains|exact|prefix` (default `contains`), repeatable `--channel CHANNEL` (channel space-ref) and `--role ROLE` (role name or key) restrictions, and `--rich`; adding a trigger without flags resets it to `contains` in every channel for everyone. Matching is case-insensitive: `contains` anywhere in the message, `exact` against the trimmed whole message, and `prefix` at the start. A trigger with channels only fires in those channels; a trigger with roles only fires for members holding at least one listed role.
+
+Custom command and trigger replies support these variables: `{user}` / `{mention}` / `{did}` / `{user.did}`, `{user.roles}`, `{user.role_count}`, `{space}` / `{server}`, `{channel}`, `{channel.id}`, `{channel.name}`, `{member_count}`, `{role_count}` and `{channel_count}`. They also support `{random: a ~ b}` (or comma-separated choices), `{if: condition ? then : else}` (else is optional; conditions accept `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`, `!`, parentheses and truthy values) and `{math: expression}` (integer `+ - * / %`, parentheses and variables). Branches, choices and math are expanded recursively; unknown or malformed tokens are posted unchanged. Welcome and farewell templates use the same engine with their own variable set.
+
+With `--rich`, the rendered reply is parsed as simple Markdown-like markup and posted with Colibri rich-text facets: `# `, `## `, `### ` headings, `> ` quotes, `- ` / `* ` bullet lists, `1. ` ordered items, triple-backtick fenced code blocks, plus `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`, `||spoiler||` and `[label](https://...)` links. Markup markers are removed from the posted text; unrecognised or unclosed markers stay literal. Multi-line replies can be stored by passing a quoted argument containing newlines. Without `--rich`, replies are posted as plain text.
+
 `mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
 
 Logging channels are split by category: messages (creates when `--log-messages true`, plus edits and deletes), members (role changes, member updates and kick/ban/unban events), joins/leaves, and server changes (channel and role create/update/delete events). Any category without its own channel falls back to `--log`. Ignore lists suppress matching events: `--log-ignore-channel` drops events from that channel, `--log-ignore-member` drops events about that DID, and `--log-ignore-prefix` drops message logs whose text starts with the prefix. Message logs are never echoed into their own source channel. Log lines are posted as `📝 ...` and honour `COLIBRI_BOT_DRY_RUN`.
@@ -192,7 +198,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

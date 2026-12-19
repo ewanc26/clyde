@@ -13,7 +13,7 @@ modules onto what a Colibri space bot can do.
 | Moderation | Warn/kick/ban/unban/softban, tempban, mute/timeout, warns management, notes, reports, purge, lockdown | Warn/kick/ban/unban/softban/tempban with case records, `mod warns`, `mod removewarn`, `mod clearwarns`, member notes (`mod notes|addnote|removenote`), `!report` to a reports channel, `mod purge` and `mod lockdown|unlockdown` implemented. Tempban lifts automatically from the persisted schedule while clyde is running; Colibri has no timeout/mute equivalent. |
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
 | Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave, member updates, role changes, kick/ban/unban, channel and role events, and message edits/deletes logged with category channels (messages, members, joins/leaves, server) falling back to one log channel, plus channel/member ignore lists and ignored prefixes. |
-| Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies with `{user}`/`{space}`/`{random: ...}` variables, keyword triggers, and built-in `!help`. Richer scripting is an open issue. |
+| Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies and keyword triggers with variables (`{user.roles}`, `{channel.name}`, counts), `{random: ...}`, `{if: condition ? then : else}` conditionals and `{math: ...}`, optional Markdown-like rich output via Colibri facets (`--rich`), trigger modes (`contains`, `exact`, `prefix`) and per-trigger channel/role restrictions, plus built-in `!help`. |
 | Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`. General feeds and repeaters are open issues. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
@@ -172,18 +172,48 @@ modules onto what a Colibri space bot can do.
   tests cover command parsing, formatting, role resolution, permission
   helpers and role-change planning.
 
+## Richer custom commands and triggers (issue #53)
+
+- Template engine: `{if: condition ? then : else}` conditionals (else
+  optional) support `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`, `!`,
+  parentheses and truthiness checks; `{math: expression}` evaluates integer
+  `+ - * / %` with parentheses and variables; `{random: a ~ b}` choices
+  recursively expand tokens. Unknown or malformed tokens are left unchanged.
+- Richer variables for custom command and trigger replies: `{user.roles}`
+  (readable role names), `{user.role_count}`, `{user.did}`, `{channel}`,
+  `{channel.id}`, `{channel.name}`, `{member_count}`, `{role_count}` and
+  `{channel_count}`. Member, role and channel data is fetched only when a
+  template uses the corresponding variable.
+- Optional rich output: `command add ... --rich` and `trigger add ... --rich`
+  store `rich: true`; the rendered reply is parsed as simple Markdown-like
+  markup (`#`/`##`/`###` headings, `>` quotes, `-`/`*` and `1.` lists,
+  fenced code blocks, `**bold**`, `*italic*`, `` `code` ``,
+  `~~strikethrough~~`, `||spoiler||` and `[label](https://...)` links) and
+  posted with `social.colibri.beta.richtext.facet` facets and byte-offset
+  indices. Markers are stripped from the posted text; plain replies are
+  unchanged.
+- Trigger extensions: optional `mode` (`contains` default, `exact` or
+  `prefix`), `channels` (space-ref restrictions) and `roles` (member must hold
+  at least one listed role name or key), managed with `clyde trigger add
+  PHRASE REPLY... --mode ... --channel ... --role ... [--rich]` and shown by
+  `trigger list`.
+- Lexicon and validation updated for `command.rich`, `trigger.mode`,
+  `trigger.channels`, `trigger.roles` and `trigger.rich`; old stored commands
+  and triggers deserialize with the previous behaviour. Unit tests cover
+  conditionals, math, recursive random choices, trigger modes and
+  restrictions, rich-text markup and byte offsets.
+
 ## Open issues
 
 The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48, #49, #54 and #55 are now implemented in the parity batches
-above):
+#46, #47, #48, #49, #53, #54 and #55 are now implemented in the parity
+batches above):
 
 | Issue | Feature |
 | --- | --- |
 | #50 | Levels, XP and leaderboard |
 | #51 | Repeating announcements and scheduled messages |
 | #52 | External feeds and notifications |
-| #53 | Richer custom commands and triggers (TagScript-like) |
 
 ## Colibri capability notes
 

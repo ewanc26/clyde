@@ -220,6 +220,10 @@
           "maxGraphemes": 500,
           "maxLength": 5000,
           "minLength": 1
+        },
+        "rich": {
+          "type": "boolean",
+          "description": "Whether the rendered reply is parsed as Markdown-like markup into Colibri facets. Optional."
         }
       }
     },
@@ -238,6 +242,35 @@
           "maxGraphemes": 500,
           "maxLength": 5000,
           "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "knownValues": ["contains", "exact", "prefix"],
+          "description": "How the phrase is matched. Defaults to contains."
+        },
+        "channels": {
+          "type": "array",
+          "description": "Channels the trigger is limited to; empty means any channel. Optional.",
+          "maxLength": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        },
+        "roles": {
+          "type": "array",
+          "description": "Roles (names or keys) a member must hold for the trigger; empty means everyone. Optional.",
+          "maxLength": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1
+          }
+        },
+        "rich": {
+          "type": "boolean",
+          "description": "Whether the rendered reply is parsed as Markdown-like markup into Colibri facets. Optional."
         }
       }
     },

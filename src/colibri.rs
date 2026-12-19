@@ -332,10 +332,30 @@ pub struct PostedMessage {
 /// Posts a text message to a channel (space-ref) and returns its rkey and URI.
 /// Honours the dry-run flag; in a dry run the rkey is still generated.
 pub async fn post_message_ref(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<PostedMessage> {
+    post_message_ref_with_facets(http, s, channel, text, &[]).await
+}
+
+/// Posts a text message with optional rich-text facets, returning its rkey and URI.
+/// Honours the dry-run flag; in a dry run the rkey is still generated.
+pub async fn post_message_ref_with_facets(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    text: &str,
+    facets: &[Value],
+) -> Result<PostedMessage> {
     let rkey = next_tid();
     let expected_uri = message_uri(channel, &s.did, &rkey);
     if s.dry_run {
         return Ok(PostedMessage { rkey, uri: expected_uri, write: Write::DryRun });
+    }
+    let mut value = json!({
+        "$type": MESSAGE_COLLECTION,
+        "text": text,
+        "createdAt": crate::time::now_iso(),
+    });
+    if !facets.is_empty() {
+        value["facets"] = json!(facets);
     }
     let body = json!({
         "space": channel,
@@ -343,11 +363,7 @@ pub async fn post_message_ref(http: &reqwest::Client, s: &Session, channel: &str
             "$type": "social.colibri.beta.polyfill.applyWrites#create",
             "collection": MESSAGE_COLLECTION,
             "rkey": rkey.clone(),
-            "value": {
-                "$type": MESSAGE_COLLECTION,
-                "text": text,
-                "createdAt": crate::time::now_iso(),
-            },
+            "value": value,
         }],
     });
     let reply = appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
@@ -362,6 +378,17 @@ pub async fn post_message_ref(http: &reqwest::Client, s: &Session, channel: &str
 /// Posts a text message to a channel (space-ref). Honours the dry-run flag.
 pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<Write> {
     Ok(post_message_ref(http, s, channel, text).await?.write)
+}
+
+/// Posts a text message with optional rich-text facets. Honours the dry-run flag.
+pub async fn post_message_with_facets(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    text: &str,
+    facets: &[Value],
+) -> Result<Write> {
+    Ok(post_message_ref_with_facets(http, s, channel, text, facets).await?.write)
 }
 
 /// Adds clyde's reaction to a message. Honours the dry-run flag.
@@ -864,6 +891,13 @@ mod tests {
         let s = session(url, true);
         let posted = post_message_ref(&http, &s, "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a", "hi").await.unwrap();
         assert_eq!(posted.write, Write::DryRun);
+        let facets = [json!({ "index": { "byteStart": 0, "byteEnd": 2 }, "features": [{ "$type": "social.colibri.beta.richtext.facet#bold" }] })];
+        assert_eq!(
+            post_message_with_facets(&http, &s, "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a", "hi", &facets)
+                .await
+                .unwrap(),
+            Write::DryRun
+        );
         assert_eq!(posted.rkey.len(), 13);
         assert!(posted.uri.ends_with(&format!("/did:plc:bot/social.colibri.beta.message/{}", posted.rkey)));
         let target = parse_message_uri(&posted.uri).unwrap();

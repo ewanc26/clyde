@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn formats_help_roles_members_and_space_info() {
-        let rules = Command { name: "rules".into(), reply: "Be kind.".into() };
+        let rules = Command { name: "rules".into(), reply: "Be kind.".into(), rich: false };
         let help = help_text(&[rules]);
         assert!(help.contains("!ping"));
         assert!(help.contains("!role add|remove"));

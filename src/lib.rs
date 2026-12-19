@@ -23,6 +23,7 @@ pub mod purge;
 pub mod logging;
 pub mod reaction_roles;
 pub mod reports;
+pub mod richtext;
 pub mod schedule;
 pub mod settings;
 pub mod starboard;
