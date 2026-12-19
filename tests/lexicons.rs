@@ -4,10 +4,12 @@
 
 use clyde::cases::{Case, CaseAction};
 use clyde::settings::SpaceSettings;
+use clyde::suggestions::{Suggestion, SuggestionStatus};
 use serde_json::Value;
 
 const SETTINGS_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/spaceSettings.json");
 const CASE_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/case.json");
+const SUGGESTION_LEXICON: &str = include_str!("../lexicons/uk/ewancroft/clyde/suggestion.json");
 
 /// Checks one record body against a lexicon's main record definition.
 fn check_record(lexicon_text: &str, record: &Value) {
@@ -67,6 +69,17 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         automod_words: vec!["spamword".into()],
         automod_action: Some(clyde::settings::AutomodAction::Hide),
         triggers: vec![clyde::settings::Trigger { contains: "hello".into(), reply: "Hi {user}!".into() }],
+        reaction_roles: vec![clyde::settings::ReactionRole {
+            channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
+            message: "3n4panel".into(),
+            emoji: "🎨".into(),
+            role: "Artist".into(),
+            mode: clyde::settings::ReactionRoleMode::Unique,
+        }],
+        timed_roles: vec![clyde::settings::TimedRole { role: "Member".into(), delay_seconds: 3600 }],
+        suggestions_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into()),
+        suggestions_log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into()),
+        suggestions_anonymous: true,
     };
     settings.validate().unwrap();
     check_record(SETTINGS_LEXICON, &settings.to_record());
@@ -93,13 +106,18 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
         automod_words: vec![],
         automod_action: None,
         triggers: vec![],
+        reaction_roles: vec![],
+        timed_roles: vec![],
+        suggestions_channel: None,
+        suggestions_log_channel: None,
+        suggestions_anonymous: false,
     };
     check_record(SETTINGS_LEXICON, &settings.to_record());
 }
 
 #[test]
 fn case_record_matches_its_lexicon_for_every_action() {
-    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban, CaseAction::Softban] {
+    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban, CaseAction::Softban, CaseAction::Tempban] {
         let case = Case {
             space: "did:plc:space".into(),
             action,
@@ -123,4 +141,26 @@ fn case_record_without_a_reason_matches_its_lexicon() {
         created_at: "2026-12-18T20:00:00Z".into(),
     };
     check_record(CASE_LEXICON, &case.to_record());
+}
+
+#[test]
+fn suggestion_record_matches_its_lexicon() {
+    let suggestion = Suggestion {
+        space: "did:plc:space".into(),
+        channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into(),
+        message: "3n4suggestmsg".into(),
+        author: "did:plc:alice".into(),
+        text: "Add a monthly community call".into(),
+        status: SuggestionStatus::Open,
+        reason: None,
+        created_at: "2026-12-19T20:00:00Z".into(),
+    };
+    suggestion.validate().unwrap();
+    check_record(SUGGESTION_LEXICON, &suggestion.to_record());
+
+    let mut decided = suggestion;
+    decided.status = SuggestionStatus::Approved;
+    decided.reason = Some("great idea".into());
+    decided.validate().unwrap();
+    check_record(SUGGESTION_LEXICON, &decided.to_record());
 }

@@ -10,3 +10,5 @@ target
 .clyde-announced
 .clyde-sticky-roles.json
 .clyde-sticky-roles.tmp
+.clyde-schedule.json
+.clyde-schedule.tmp

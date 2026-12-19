@@ -113,6 +113,30 @@
             "description": "Keyword triggers that get a reply when a message contains the phrase.",
             "maxLength": 100,
             "items": { "type": "ref", "ref": "#trigger" }
+          },
+          "reactionRoles": {
+            "type": "array",
+            "description": "Reaction-role bindings on panel messages.",
+            "maxLength": 100,
+            "items": { "type": "ref", "ref": "#reactionRole" }
+          },
+          "timedRoles": {
+            "type": "array",
+            "description": "Roles granted to new members after a delay.",
+            "maxLength": 20,
+            "items": { "type": "ref", "ref": "#timedRole" }
+          },
+          "suggestionsChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) where !suggest posts suggestions. Optional."
+          },
+          "suggestionsLogChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) where suggestion decisions are logged. Optional."
+          },
+          "suggestionsAnonymous": {
+            "type": "boolean",
+            "description": "Whether posted suggestions hide their author."
           }
         }
       }
@@ -152,6 +176,53 @@
           "maxGraphemes": 500,
           "maxLength": 5000,
           "minLength": 1
+        }
+      }
+    },
+    "reactionRole": {
+      "type": "object",
+      "required": ["channel", "message", "emoji", "role"],
+      "properties": {
+        "channel": {
+          "type": "string",
+          "description": "Channel space-ref that the panel message lives in."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200,
+          "minLength": 1,
+          "description": "Record key of the panel message in the channel."
+        },
+        "emoji": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "knownValues": ["normal", "reversed", "verify", "unique", "binding"],
+          "description": "How reactions on the panel message affect the role. Defaults to normal."
+        }
+      }
+    },
+    "timedRole": {
+      "type": "object",
+      "required": ["role", "delaySeconds"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1
+        },
+        "delaySeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How long after joining the role is granted."
         }
       }
     }

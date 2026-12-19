@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "uk.ewancroft.clyde.suggestion",
+  "description": "A suggestion posted by clyde on behalf of a space member, stored in the bot account's repo so moderators can decide on it.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "channel", "message", "author", "text", "status", "createdAt"],
+        "properties": {
+          "space": { "type": "string", "format": "did" },
+          "channel": { "type": "string", "description": "Channel space-ref where the suggestion was posted." },
+          "message": { "type": "string", "description": "Record key of the suggestion message in the channel." },
+          "author": { "type": "string", "format": "did" },
+          "text": { "type": "string", "maxLength": 4000, "maxGraphemes": 1000 },
+          "status": {
+            "type": "string",
+            "knownValues": ["open", "approved", "denied", "considered", "implemented"]
+          },
+          "reason": { "type": "string", "maxLength": 512 },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

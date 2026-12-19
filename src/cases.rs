@@ -17,6 +17,7 @@ pub enum CaseAction {
     Ban,
     Unban,
     Softban,
+    Tempban,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

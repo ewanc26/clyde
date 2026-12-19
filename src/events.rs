@@ -36,6 +36,8 @@ pub enum Frame {
     MessageUpdate { channel: String, did: String, text: String, uri: String, created_at: String },
     /// A message was deleted (or its record key is known) in a subscribed channel.
     MessageDelete { channel: String, uri: String },
+    /// A reaction was added to or removed from a message in a subscribed channel.
+    Reaction { channel: String, actor: String, emoji: String, target_did: String, target_rkey: String, added: bool },
     Error(String),
     Other,
 }
@@ -107,9 +109,52 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                 }
             }
         }
+        k if k.ends_with("#reactionEvent") => {
+            let event = v["event"].as_str().unwrap_or_default();
+            let added = match event {
+                "create" | "add" | "added" => true,
+                "delete" | "remove" | "removed" => false,
+                _ => return Some(Frame::Other),
+            };
+            let channel = v["channel"].as_str().unwrap_or_default().to_string();
+            let emoji = v["emoji"].as_str().unwrap_or_default().to_string();
+            let actor = v["actor"]["did"]
+                .as_str()
+                .or_else(|| v["actor"].as_str())
+                .or_else(|| v["did"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            match parse_reaction_target(&v) {
+                Some((target_did, target_rkey)) if !channel.is_empty() && !emoji.is_empty() && !actor.is_empty() => {
+                    Frame::Reaction { channel, actor, emoji, target_did, target_rkey, added }
+                }
+                _ => Frame::Other,
+            }
+        }
         k if k.ends_with("#error") => Frame::Error(v["error"].as_str().unwrap_or("unknown").to_string()),
         _ => Frame::Other,
     })
+}
+
+/// Reads the message a reaction targets, either from `target: {did, rkey}` or
+/// from the message at-uri (`.../<author did>/social.colibri.beta.message/<rkey>`).
+fn parse_reaction_target(v: &Value) -> Option<(String, String)> {
+    if let (Some(did), Some(rkey)) = (v["target"]["did"].as_str(), v["target"]["rkey"].as_str()) {
+        if did.starts_with("did:") && !rkey.is_empty() {
+            return Some((did.to_string(), rkey.to_string()));
+        }
+    }
+    let uri = v["uri"].as_str()?;
+    let parts: Vec<&str> = uri.split('/').collect();
+    let n = parts.len();
+    if n >= 3
+        && parts[n - 2] == "social.colibri.beta.message"
+        && parts[n - 3].starts_with("did:")
+        && !parts[n - 1].is_empty()
+    {
+        return Some((parts[n - 3].to_string(), parts[n - 1].to_string()));
+    }
+    None
 }
 
 /// Opens the socket on `host`, authenticated with a service-auth token for the events method.
@@ -219,6 +264,35 @@ mod tests {
     fn ignores_a_real_moderation_frame_from_the_appview() {
         let raw = r#"{"$type":"social.colibri.beta.sync.defs#moderationEvent","community":"did:plc:5z6trif7v5uk3wrsq67dvb2u","entry":{"rkey":"3n4zzdyj6dp22","action":"kick","subject":{"did":"did:plc:grco7z4wyhopb3a35yt7ha6p","handle":"handle.invalid","displayName":"did:plc:grco7z4wyhopb3a35yt7ha6p","isBot":false,"syncBluesky":false},"reason":"payload check kick","createdBy":"did:plc:d6opgw7ei76o6dlzqauspdpa","createdAt":"2026-12-19T17:19:31.615Z"}}"#;
         assert_eq!(parse_frame(raw), Some(Frame::Other));
+    }
+
+    #[test]
+    fn parses_reaction_add_and_remove_frames() {
+        let add = r#"{"$type":"social.colibri.beta.sync.defs#reactionEvent","event":"create","channel":"at:space/did:plc:s/social.colibri.beta.channel.text/3n4a","emoji":"🎨","actor":{"did":"did:plc:r"},"target":{"did":"did:plc:a","rkey":"3n4msg"}}"#;
+        assert_eq!(
+            parse_frame(add),
+            Some(Frame::Reaction {
+                channel: "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a".into(),
+                actor: "did:plc:r".into(),
+                emoji: "🎨".into(),
+                target_did: "did:plc:a".into(),
+                target_rkey: "3n4msg".into(),
+                added: true,
+            })
+        );
+        let remove = r#"{"$type":"social.colibri.beta.sync.defs#reactionEvent","event":"delete","channel":"at:space/did:plc:s/social.colibri.beta.channel.text/3n4a","emoji":"🎨","actor":"did:plc:r","uri":"at:space/did:plc:s/social.colibri.beta.channel.text/3n4a/did:plc:a/social.colibri.beta.message/3n4msg"}"#;
+        assert_eq!(
+            parse_frame(remove),
+            Some(Frame::Reaction {
+                channel: "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a".into(),
+                actor: "did:plc:r".into(),
+                emoji: "🎨".into(),
+                target_did: "did:plc:a".into(),
+                target_rkey: "3n4msg".into(),
+                added: false,
+            })
+        );
+        assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#reactionEvent","event":"other","channel":"c","emoji":"x","actor":"did:plc:r"}"#), Some(Frame::Other));
     }
 
     #[test]

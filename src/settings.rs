@@ -45,6 +45,72 @@ impl AutomodAction {
     }
 }
 
+/// How a reaction-role binding reacts to reactions on its panel message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReactionRoleMode {
+    /// Adding the reaction grants the role; removing it takes the role away.
+    Normal,
+    /// Adding the reaction takes the role away; removing it grants the role.
+    Reversed,
+    /// Adding the reaction grants the role; removing it leaves the role in place.
+    Verify,
+    /// Only one role from the panel can be held at a time.
+    Unique,
+    /// The first reaction on the panel binds the member's role; later ones are ignored.
+    Binding,
+}
+
+impl ReactionRoleMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "normal" => Some(Self::Normal),
+            "reversed" => Some(Self::Reversed),
+            "verify" => Some(Self::Verify),
+            "unique" => Some(Self::Unique),
+            "binding" => Some(Self::Binding),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Reversed => "reversed",
+            Self::Verify => "verify",
+            Self::Unique => "unique",
+            Self::Binding => "binding",
+        }
+    }
+}
+
+/// One reaction-role binding: `emoji` on `message` in `channel` grants `role`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionRole {
+    /// Channel space-ref that the panel message lives in.
+    pub channel: String,
+    /// Record key of the panel message in that channel.
+    pub message: String,
+    pub emoji: String,
+    /// Role name, matched against the space's roles when clyde starts.
+    pub role: String,
+    #[serde(default = "default_reaction_mode")]
+    pub mode: ReactionRoleMode,
+}
+
+fn default_reaction_mode() -> ReactionRoleMode {
+    ReactionRoleMode::Normal
+}
+
+/// A role granted to a new member after `delay_seconds`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimedRole {
+    pub role: String,
+    pub delay_seconds: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceSettings {
@@ -99,6 +165,21 @@ pub struct SpaceSettings {
     /// Keyword triggers: a message containing `contains` gets `reply`. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<Trigger>,
+    /// Reaction-role bindings on panel messages. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_roles: Vec<ReactionRole>,
+    /// Join roles granted after a delay. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timed_roles: Vec<TimedRole>,
+    /// Channel (space-ref) where `!suggest` posts suggestions. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions_channel: Option<String>,
+    /// Channel (space-ref) where suggestion decisions are logged. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions_log_channel: Option<String>,
+    /// Hide the author on posted suggestions. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggestions_anonymous: bool,
 }
 
 /// One keyword trigger: a message containing `contains` (case-insensitive) gets `reply`.
@@ -134,6 +215,8 @@ impl SpaceSettings {
             ("welcomeChannel", &self.welcome_channel),
             ("farewellChannel", &self.farewell_channel),
             ("logChannel", &self.log_channel),
+            ("suggestionsChannel", &self.suggestions_channel),
+            ("suggestionsLogChannel", &self.suggestions_log_channel),
         ] {
             if let Some(channel) = channel {
                 if !channel.starts_with("at:space/") {
@@ -205,6 +288,36 @@ impl SpaceSettings {
             }
             if t.reply.trim().is_empty() || t.reply.chars().count() > 500 {
                 bail!("the reply for trigger \"{}\" must be 1 to 500 characters", t.contains);
+            }
+        }
+        let mut timed_names = std::collections::BTreeSet::new();
+        for tr in &self.timed_roles {
+            if tr.role.trim().is_empty() || tr.role.chars().count() > 100 {
+                bail!("timedRoles role names must be 1 to 100 characters, got \"{}\"", tr.role);
+            }
+            if tr.delay_seconds == 0 {
+                bail!("timed role \"{}\" delay must be at least 1 second", tr.role);
+            }
+            if !timed_names.insert(&tr.role) {
+                bail!("timed role \"{}\" is listed twice", tr.role);
+            }
+        }
+        let mut seen_bindings = std::collections::BTreeSet::new();
+        for rr in &self.reaction_roles {
+            if !rr.channel.starts_with("at:space/") {
+                bail!("reactionRole channel must be a channel space-ref, got \"{}\"", rr.channel);
+            }
+            if rr.message.trim().is_empty() || rr.message.contains('/') || rr.message.chars().count() > 200 {
+                bail!("reactionRole message must be a record key, got \"{}\"", rr.message);
+            }
+            if rr.emoji.trim().is_empty() || rr.emoji.chars().count() > 64 {
+                bail!("reactionRole emoji must be 1 to 64 characters, got \"{}\"", rr.emoji);
+            }
+            if rr.role.trim().is_empty() || rr.role.chars().count() > 100 {
+                bail!("reactionRole role names must be 1 to 100 characters, got \"{}\"", rr.role);
+            }
+            if !seen_bindings.insert((rr.channel.as_str(), rr.message.as_str(), rr.emoji.as_str(), rr.role.as_str())) {
+                bail!("reaction role for {} on {} with {} is listed twice", rr.role, rr.message, rr.emoji);
             }
         }
         Ok(())
@@ -296,6 +409,11 @@ mod tests {
             automod_words: vec![],
             automod_action: None,
             triggers: vec![],
+            reaction_roles: vec![],
+            timed_roles: vec![],
+            suggestions_channel: None,
+            suggestions_log_channel: None,
+            suggestions_anonymous: false,
         }
     }
 
@@ -360,5 +478,32 @@ mod tests {
         assert!(s.validate().is_ok());
         s.announce_channel = Some("https://example.test/not-a-channel".into());
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn reaction_roles_and_timed_roles_validate() {
+        let mut s = sample();
+        s.reaction_roles.push(ReactionRole {
+            channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4a".into(),
+            message: "3n4msg".into(),
+            emoji: "🎨".into(),
+            role: "Artist".into(),
+            mode: ReactionRoleMode::Normal,
+        });
+        s.timed_roles.push(TimedRole { role: "Member".into(), delay_seconds: 60 });
+        assert!(s.validate().is_ok());
+
+        let mut bad = s.clone();
+        bad.reaction_roles[0].emoji = "  ".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.timed_roles[0].delay_seconds = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.timed_roles.push(TimedRole { role: "Member".into(), delay_seconds: 10 });
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.suggestions_channel = Some("nope".into());
+        assert!(bad.validate().is_err());
     }
 }

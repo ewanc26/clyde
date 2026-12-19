@@ -6,6 +6,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const DEFAULT_APPVIEW_DID: &str = "did:web:api.colibri.social#colibri_appview";
+pub const MESSAGE_COLLECTION: &str = "social.colibri.beta.message";
+pub const REACTION_COLLECTION: &str = "social.colibri.beta.reaction";
 
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -197,21 +199,129 @@ pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Res
         .collect())
 }
 
-/// Replaces a member's roles with the full set given.
-/// Posts a text message to a channel (space-ref). Honours the dry-run flag.
-pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<Write> {
+/// A next-generation TID record key, scoped to this process: base32-sortable,
+/// 13 characters, never repeating even when two are made in the same microsecond.
+pub fn next_tid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
+    let mut prev = LAST.load(Ordering::SeqCst);
+    let micros = loop {
+        let next = if now <= prev { prev.saturating_add(1) } else { now };
+        match LAST.compare_exchange(prev, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break next,
+            Err(actual) => prev = actual,
+        }
+    };
+    let mut value = micros << 10;
+    let alphabet = b"234567abcdefghijklmnopqrstuvwxyz";
+    let mut out = [b'2'; 13];
+    for slot in out.iter_mut().rev() {
+        *slot = alphabet[(value & 31) as usize];
+        value >>= 5;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The at-uri of a message in a channel's space.
+pub fn message_uri(channel: &str, author_did: &str, rkey: &str) -> String {
+    format!("{}/{}/{}/{}", channel.trim_end_matches('/'), author_did, MESSAGE_COLLECTION, rkey)
+}
+
+/// Where a message lives, read out of its Colibri message at-uri.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageTarget {
+    pub channel: String,
+    pub uri: String,
+    pub author: String,
+    pub rkey: String,
+}
+
+/// Parses a Colibri message at-uri:
+/// `at:space/<did>/<channel collection>/<channel rkey>/<author did>/social.colibri.beta.message/<rkey>`.
+pub fn parse_message_uri(uri: &str) -> Option<MessageTarget> {
+    let parts: Vec<&str> = uri.split('/').collect();
+    let n = parts.len();
+    if n < 7 || parts[n - 2] != MESSAGE_COLLECTION || !parts[n - 3].starts_with("did:") || parts[n - 1].is_empty() {
+        return None;
+    }
+    let channel = parts[..n - 3].join("/");
+    if !channel.starts_with("at:space/") {
+        return None;
+    }
+    Some(MessageTarget {
+        channel,
+        uri: uri.to_string(),
+        author: parts[n - 3].to_string(),
+        rkey: parts[n - 1].to_string(),
+    })
+}
+
+/// A message clyde posted, with its record key and URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostedMessage {
+    pub rkey: String,
+    pub uri: String,
+    pub write: Write,
+}
+
+/// Posts a text message to a channel (space-ref) and returns its rkey and URI.
+/// Honours the dry-run flag; in a dry run the rkey is still generated.
+pub async fn post_message_ref(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<PostedMessage> {
+    let rkey = next_tid();
+    let expected_uri = message_uri(channel, &s.did, &rkey);
     if s.dry_run {
-        return Ok(Write::DryRun);
+        return Ok(PostedMessage { rkey, uri: expected_uri, write: Write::DryRun });
     }
     let body = json!({
         "space": channel,
         "writes": [{
             "$type": "social.colibri.beta.polyfill.applyWrites#create",
-            "collection": "social.colibri.beta.message",
+            "collection": MESSAGE_COLLECTION,
+            "rkey": rkey.clone(),
             "value": {
-                "$type": "social.colibri.beta.message",
+                "$type": MESSAGE_COLLECTION,
                 "text": text,
                 "createdAt": crate::time::now_iso(),
+            },
+        }],
+    });
+    let reply = appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    let uri = reply["results"][0]["uri"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .unwrap_or(expected_uri);
+    Ok(PostedMessage { rkey, uri, write: Write::Applied })
+}
+
+/// Posts a text message to a channel (space-ref). Honours the dry-run flag.
+pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<Write> {
+    Ok(post_message_ref(http, s, channel, text).await?.write)
+}
+
+/// Adds clyde's reaction to a message. Honours the dry-run flag.
+pub async fn add_reaction(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str) -> Result<Write> {
+    if emoji.trim().is_empty() || emoji.chars().count() > 64 {
+        bail!("reaction emoji must be 1 to 64 characters");
+    }
+    if s.dry_run {
+        return Ok(Write::DryRun);
+    }
+    let body = json!({
+        "space": target.channel,
+        "writes": [{
+            "$type": "social.colibri.beta.polyfill.applyWrites#create",
+            "collection": REACTION_COLLECTION,
+            "rkey": next_tid(),
+            "value": {
+                "$type": REACTION_COLLECTION,
+                "emoji": emoji,
+                "target": { "did": target.author, "rkey": target.rkey },
+                "uri": target.uri,
             },
         }],
     });
@@ -391,6 +501,45 @@ mod tests {
         let http = reqwest::Client::new();
         let result = block_message(&http, &session(url, true), "did:plc:space", "at://did:plc:a/social.colibri.beta.message/3k").await;
         assert_eq!(result.unwrap(), Write::DryRun);
+        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+    }
+
+    #[test]
+    fn tids_are_base32_sortable_and_unique() {
+        let a = next_tid();
+        let b = next_tid();
+        assert_eq!(a.len(), 13);
+        assert!(a.chars().all(|c| "234567abcdefghijklmnopqrstuvwxyz".contains(c)));
+        assert_ne!(a, b);
+        assert!("234567abcdefghij".contains(a.chars().next().unwrap()));
+        assert!(a < b, "successive tids sort in creation order: {a} vs {b}");
+    }
+
+    #[test]
+    fn message_uris_round_trip() {
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let uri = message_uri(channel, "did:plc:a", "3n4msg");
+        assert_eq!(uri, format!("{channel}/did:plc:a/social.colibri.beta.message/3n4msg"));
+        let target = parse_message_uri(&uri).unwrap();
+        assert_eq!(target.channel, channel);
+        assert_eq!(target.author, "did:plc:a");
+        assert_eq!(target.rkey, "3n4msg");
+        assert_eq!(target.uri, uri);
+        assert!(parse_message_uri("at://did:plc:a/social.colibri.beta.message/3k").is_none());
+        assert!(parse_message_uri(&format!("{channel}/did:plc:a/other.collection/3n4msg")).is_none());
+    }
+
+    #[tokio::test]
+    async fn dry_run_post_and_reaction_send_nothing() {
+        let (url, server) = counting_server().await;
+        let http = reqwest::Client::new();
+        let s = session(url, true);
+        let posted = post_message_ref(&http, &s, "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a", "hi").await.unwrap();
+        assert_eq!(posted.write, Write::DryRun);
+        assert_eq!(posted.rkey.len(), 13);
+        assert!(posted.uri.ends_with(&format!("/did:plc:bot/social.colibri.beta.message/{}", posted.rkey)));
+        let target = parse_message_uri(&posted.uri).unwrap();
+        assert_eq!(add_reaction(&http, &s, &target, "👍").await.unwrap(), Write::DryRun);
         assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
     }
 

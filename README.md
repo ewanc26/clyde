@@ -1,28 +1,43 @@
 # clyde
 
-A general-purpose bot for Colibri Social: auto-roles, moderation, automod, logging, custom commands/triggers, greetings and Atmosphere announcements. It aims to cover the same ground as Carl-bot for Colibri spaces; see [docs/carl-parity.md](docs/carl-parity.md) for the feature map and open issues.
+A general-purpose bot for Colibri Social: auto-roles, moderation, automod, logging, custom commands and triggers, greetings, and Atmosphere announcements. It aims to cover the same ground as Carl-bot for Colibri spaces. See [docs/carl-parity.md](docs/carl-parity.md) for the feature map and open issues.
 
-- When someone joins the space and is on the list, the bot grants the role straight away.
-- Every `COLIBRI_BOT_RECONCILE_MINUTES` (default 15) it walks the whole space and grants the role to any listed member who lacks it. Colibri does not replay membership events, so this catches joins that happened while the bot was offline.
-- It only grants. Removing someone from the list does not remove the role.
-- Per-space `joinRoles` grant roles to every joiner; `stickyRoles` restores a member's roles if they rejoin within 30 days (with an optional role-name blacklist).
-- Greetings: custom welcome and farewell templates with `{user}`, `{space}` and `{random: a ~ b}` variables, posted on join/leave.
-- Moderation: `warn`, `kick`, `ban`, `unban`, `softban`, case records, and `mod warns` / `mod removewarn` / `mod clearwarns`.
-- Automod: word-list and message-rate spam checks; `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
-- Logging: joins, leaves, moderation actions, optional every-message logging, and message edits/deletes to a log channel.
-- Custom `!name` replies and keyword triggers, with variables and a built-in `!help`.
-- Streamplace livestream announcements via Jetstream in the space's announcement channel.
+## Features
+
+- **List role on join:** when a listed member joins the space, the bot grants the role straight away.
+- **Reconciliation:** every `COLIBRI_BOT_RECONCILE_MINUTES` (default 15), it walks the whole space and grants the role to any listed member who lacks it. Colibri does not replay membership events, so this catches joins that happened while the bot was offline.
+- It only grants; removing someone from the list does not remove the role.
+- **Join and sticky roles:** per-space `joinRoles` apply to every joiner; `stickyRoles` restores a member's roles if they rejoin within 30 days (with an optional role-name blacklist).
+- **Greetings:** welcome and farewell templates with `{user}`, `{space}` and `{random: a ~ b}` variables, posted on join and leave.
+- **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
+- **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
+- **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators mark it approved/denied/considered/implemented.
+- **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`.
+- **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
+- **Logging:** joins, leaves, moderation actions, optional every-message logging, and message edits/deletes to a log channel.
+- **Custom commands and triggers:** `!name` replies and keyword triggers with variables, plus a built-in `!help`.
+- **Streamplace announcements:** livestream announcements via Jetstream in the space's announcement channel (`clyde jetstream`).
+
+## Why Rust, and why "Clyde"?
+
+The bot started as a TypeScript `colibri-bot` and was rewritten in Rust (issue #1). Rust suits a bot meant to run unattended:
+
+- It builds to a single native binary: no Node runtime, `node_modules` or lockfile to carry on the server. Deploying is the binary plus an `.env` file.
+- Compile-time ownership and data-race checks keep the long-lived event socket, its heartbeats and its reconnect loop predictable. `tokio` runs the socket, the scheduled reconciliation and the CLI without a single-threaded JS event loop.
+- `serde` turns every Colibri lexicon record and socket frame into an explicit type, and `reqwest`/`tokio-tungstenite` with `rustls` give a modern TLS and WebSocket stack without the JavaScript dependency tree.
+- It matches the author's other self-hosted tools, which are also written in Rust.
+
+The name is a deliberate sibling to Carl-bot, the Discord bot this project aims to match for Colibri spaces: a short, friendly human name starting with C, and an easy command name to type (`clyde mod warn`, `clyde settings set …`). The package and binary were renamed from `colibri-bot` to `clyde` in #12; the `COLIBRI_BOT_*` environment variables and the avatar seed prefix were kept so existing `.env` files and profile avatars continue to work.
 
 ## Requirements
 
+- Rust 1.80 or later.
 - A bot account that a space admin has invited to the space.
-- The bot's role in the space must include `role.manage`, and it must sit above the role it grants.
-- The role must already exist in the space. The bot does not create it.
+- A bot role in the space that includes `role.manage` and sits above the role it grants.
+- The role must already exist in the space; the bot does not create it.
 - The list must be public, so it can be read without signing in.
 
 ## Setup
-
-Rust 1.80 or later.
 
 ```sh
 cp .env.example .env   # then fill it in; keep .env out of git
@@ -34,28 +49,86 @@ Settings are read from environment variables. See `.env.example` for each one. T
 
 ```sh
 set -a; . ./.env; set +a
-cargo run --release           # run the bot until stopped
-cargo run --release -- automod              # run automod enforcement (default log-only)
-cargo run --release -- mod warns            # list warnings in this space
-cargo run --release -- trigger list         # list keyword triggers
-cargo run --release -- settings show        # print stored per-space settings
-cargo run --release -- avatar avatar.png   # write its avatar (changes nothing)
-cargo run --release -- set-avatar         # set the profile picture
+
+# Long-running processes
+cargo run --release                    # run the bot until stopped
+cargo run --release -- automod         # run automod enforcement (default log-only)
+cargo run --release -- jetstream       # watch Jetstream and announce livestreams
+
+# Settings
+cargo run --release -- settings show
+cargo run --release -- settings set ROLE LIST [flags]
+
+# Custom commands and triggers
+cargo run --release -- command list
+cargo run --release -- command add NAME REPLY...
+cargo run --release -- command remove NAME
+cargo run --release -- trigger list
+cargo run --release -- trigger add PHRASE REPLY...
+cargo run --release -- trigger remove PHRASE
+
+# Reaction roles, timed and temporary roles
+cargo run --release -- rr list
+cargo run --release -- rr add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding]
+cargo run --release -- rr panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...]
+cargo run --release -- rr remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]
+cargo run --release -- timedrole list
+cargo run --release -- timedrole add DELAY ROLE...
+cargo run --release -- timedrole remove ROLE...
+cargo run --release -- temprole add DID DURATION ROLE...
+cargo run --release -- temprole list
+cargo run --release -- temprole cancel ID
+
+# Suggestions
+cargo run --release -- suggest list
+cargo run --release -- suggest show ID
+cargo run --release -- suggest decide ID STATUS [REASON...]
+
+# Moderation
+cargo run --release -- mod warn|kick|ban|unban|softban|tempban DID ...
+cargo run --release -- mod tempban DID DURATION [REASON...] [--hide-messages]
+cargo run --release -- mod warns [DID]
+cargo run --release -- mod removewarn RKEY
+cargo run --release -- mod clearwarns DID
+
+# Avatar
+cargo run --release -- avatar [FILE]   # writes FILE (default avatar.png); changes nothing
+cargo run --release -- set-avatar      # set the profile picture
 ```
 
-`clyde settings set ROLE LIST` accepts extra flags for the new modules:
-`--welcome-message TEXT`, `--farewell CHANNEL`, `--farewell-message TEXT`,
-`--sticky-roles true|false`, `--sticky-blacklist ROLE`, `--automod-action
-log|hide|warn|kick|ban`, `--automod-word WORD`, `--join-role NAME`,
-`--log CHANNEL` and `--log-messages true|false`. Commands and triggers are
-managed with `clyde command list|add|remove` and `clyde trigger
-list|add|remove`.
+`clyde settings set ROLE LIST` requires `ROLE` and `LIST`; `LIST` can be a `bsky.app` list URL or an `at://` list URI. It accepts these flags:
 
-The bot logs what it grants. It runs until stopped, and it closes the connection cleanly on `SIGINT` or `SIGTERM`.
+```text
+--announce CHANNEL         channel for livestream announcements
+--welcome CHANNEL          channel for welcome messages
+--welcome-message TEXT     welcome template
+--farewell CHANNEL         channel for farewell messages
+--farewell-message TEXT    farewell template
+--log CHANNEL              channel for membership and moderation logs
+--log-messages true|false  also log every message to the log channel
+--join-role NAME           role granted to every joiner (repeatable)
+--sticky-roles true|false  restore roles on rejoin within 30 days
+--sticky-blacklist NAME    role never restored by sticky roles (repeatable)
+--automod-action log|hide|warn|kick|ban
+--automod-word WORD        extra automod word (repeatable)
+--suggestions CHANNEL      channel where !suggest posts suggestions
+--suggestions-log CHANNEL  channel where suggestion decisions are logged
+--suggestions-anonymous true|false  hide suggestion authors
+```
+
+Each flag replaces one setting; omitted flags keep their stored values. Repeatable flags can be given several times.
+
+`command` and `trigger` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. Commands and triggers are read when the bot starts, so restart it after changing them.
+
+`mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
+
+Durations are used by `tempban`, `timedrole add` and `temprole add`. Pending timed-role and unban tasks live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `clyde suggest` stores suggestion records in the bot repo; `!suggest` requires `suggestionsChannel` to be set.
+
+The bot logs what it grants. It runs until stopped, and it closes the connection cleanly on `SIGINT` (Ctrl-C).
 
 ## How it works
 
-- `setMemberRoles` replaces a member's whole role set. The bot reads each member's current roles and writes the list back with the granted role added, so existing roles are kept.
+- `setMemberRoles` replaces a member's whole role set, so the bot reads each member's current roles and writes them back with the granted role added. Existing roles are kept.
 - If a member already holds the role, nothing is written.
 - A failure on one member is logged, and the run carries on.
 
@@ -67,7 +140,11 @@ The bot can render a deterministic avatar from its own account details: the DID 
 COLIBRI_BOT_HANDLE=did:plc:... cargo run --release -- avatar avatar.png
 ```
 
-This writes a PNG and changes nothing on the account. Setting it as the profile picture is a separate step: `cargo run --release -- set-avatar`.
+This writes a PNG and changes nothing on the account. Setting it as the profile picture is a separate step:
+
+```sh
+cargo run --release -- set-avatar
+```
 
 ## Testing
 
@@ -75,7 +152,7 @@ This writes a PNG and changes nothing on the account. Setting it as the profile 
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant/sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and command templates, triggers, automod and case records, event parsing, reaction-role and duration/schedule logic, suggestions, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

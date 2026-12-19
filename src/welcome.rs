@@ -74,6 +74,11 @@ mod tests {
             automod_words: vec![],
             automod_action: None,
             triggers: vec![],
+            reaction_roles: vec![],
+            timed_roles: vec![],
+            suggestions_channel: None,
+            suggestions_log_channel: None,
+            suggestions_anonymous: false,
         }
     }
 

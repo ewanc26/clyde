@@ -9,6 +9,10 @@
 //!   clyde automod      watch text channels and log or act on automod hits
 //!   clyde command list|add|remove custom !name replies
 //!   clyde trigger list|add|remove keyword triggers
+//!   clyde rr list|add|panel|remove reaction roles
+//!   clyde timedrole list|add|remove delayed join roles
+//!   clyde temprole add|list|cancel temporary roles
+//!   clyde suggest list|show|decide member suggestions
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
 
@@ -22,7 +26,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, logging, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, profile};
+use clyde::{bluesky, colibri, config, duration, profile, reaction_roles, schedule, suggestions};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -62,10 +66,14 @@ async fn main() -> Result<()> {
         Some("settings") => settings_command(&args[1..]).await,
         Some("command") => command_command(&args[1..]).await,
         Some("trigger") => trigger_command(&args[1..]).await,
+        Some("rr") => reaction_role_command(&args[1..]).await,
+        Some("timedrole") => timed_role_command(&args[1..]).await,
+        Some("temprole") => temp_role_command(&args[1..]).await,
+        Some("suggest") => suggest_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, suggest, settings or run"),
     }
 }
 
@@ -277,13 +285,62 @@ async fn mod_command(args: &[String]) -> Result<()> {
         _ => {}
     }
 
+    if rest.first().map(|s| s.as_str()) == Some("tempban") {
+        let Some(did) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod tempban DID DURATION [REASON...] [--hide-messages]") };
+        if !did.starts_with("did:") {
+            bail!("the member must be given as a DID");
+        }
+        let Some(raw_duration) = rest.get(2).map(|s| s.as_str()) else { bail!("tempban needs a duration, like 2h30m or 7d") };
+        let seconds = duration::parse_duration(raw_duration)?;
+        let reason = Some(rest[3..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
+        let reason_ref = reason.as_deref();
+        match colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await? {
+            Write::Applied => log(&format!("tempban applied to {did} for {raw_duration}")),
+            Write::DryRun => log(&format!("[dry run] would tempban {did} for {raw_duration}")),
+        }
+        let case = cases::Case {
+            space: space.clone(),
+            action: cases::CaseAction::Tempban,
+            subject: did.to_string(),
+            moderator: session.did.clone(),
+            reason: reason.clone(),
+            created_at: clyde::time::now_iso(),
+        };
+        match cases::record(&client, &session, &case, &cases::rkey_now()).await? {
+            Write::Applied => {
+                log(&format!("case logged for tempban on {did}"));
+                let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
+                log_to_channel(&client, &session, &cfg.space_did, &format!("tempban {did} by {}{suffix}", session.did)).await;
+            }
+            Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
+        }
+        let now = schedule::now_secs();
+        let task = schedule::Task {
+            id: schedule::new_task_id(),
+            due_at: now.saturating_add(seconds),
+            space: space.clone(),
+            subject: did.to_string(),
+            action: schedule::TaskAction::Unban,
+            created_at: now,
+        };
+        if session.dry_run {
+            log(&format!("[dry run] would schedule an unban for {did} in {raw_duration}"));
+        } else {
+            let path = schedule_path();
+            let mut sched = schedule::Schedule::load(&path).with_context(|| format!("could not load schedule from {}", path.display()))?;
+            sched.upsert(task)?;
+            log(&format!("scheduled an unban for {did} in {raw_duration}"));
+        }
+        return Ok(());
+    }
+
     let (action, subject) = match (rest.first().map(|s| s.as_str()), rest.get(1)) {
         (Some("warn"), Some(d)) => (cases::CaseAction::Warn, d.to_string()),
         (Some("kick"), Some(d)) => (cases::CaseAction::Kick, d.to_string()),
         (Some("ban"), Some(d)) => (cases::CaseAction::Ban, d.to_string()),
         (Some("unban"), Some(d)) => (cases::CaseAction::Unban, d.to_string()),
         (Some("softban"), Some(d)) => (cases::CaseAction::Softban, d.to_string()),
-        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages] | warns [DID] | removewarn RKEY | clearwarns DID"),
+        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban|tempban DID [REASON...] [--hide-messages] | warns [DID] | removewarn RKEY | clearwarns DID"),
     };
     if !subject.starts_with("did:") {
         bail!("the member must be given as a DID");
@@ -301,6 +358,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
             let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
             if banned == Write::DryRun || unbanned == Write::DryRun { Write::DryRun } else { Write::Applied }
         }
+        cases::CaseAction::Tempban => bail!("tempban needs a duration"),
     };
     let verb = format!("{action:?}").to_lowercase();
     match (action, performed) {
@@ -544,6 +602,314 @@ async fn trigger_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `clyde rr list`, `add MESSAGE_URI EMOJI ROLE [--mode MODE]`,
+/// `panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode MODE]` and
+/// `remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]`.
+async fn reaction_role_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde rr list | add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding] | panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...] | remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let mut mode = settings::ReactionRoleMode::Normal;
+    let mut rest: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--mode" {
+            let value = it.next().ok_or_else(|| anyhow!("--mode needs a value"))?;
+            mode = settings::ReactionRoleMode::parse(value).ok_or_else(|| anyhow!("--mode takes normal, reversed, verify, unique or binding"))?;
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let saved = match rest_refs.as_slice() {
+        ["list"] => {
+            for rr in &stored.reaction_roles {
+                println!("{}  {}  {}  {}  {}", rr.channel, rr.message, rr.emoji, rr.role, rr.mode.as_str());
+            }
+            return Ok(());
+        }
+        ["add", message_uri, emoji, role] => {
+            let target = colibri::parse_message_uri(message_uri).ok_or_else(|| anyhow!("message must be a Colibri message at-uri"))?;
+            stored.reaction_roles.retain(|rr| !(rr.channel == target.channel && rr.message == target.rkey && rr.emoji == *emoji && rr.role == *role));
+            stored.reaction_roles.push(settings::ReactionRole {
+                channel: target.channel,
+                message: target.rkey,
+                emoji: (*emoji).to_string(),
+                role: (*role).to_string(),
+                mode,
+            });
+            stored.reaction_roles.sort_by(|a, b| (&a.channel, &a.message, &a.emoji, &a.role).cmp(&(&b.channel, &b.message, &b.emoji, &b.role)));
+            settings::put(&client, &session, &stored).await?;
+            format!("reaction role {emoji} -> {role}")
+        }
+        ["panel", channel, pairs @ ..] if pairs.len() >= 2 && pairs.len() % 2 == 0 => {
+            let mut bindings = Vec::new();
+            for pair in pairs.chunks(2) {
+                bindings.push((pair[0], pair[1]));
+            }
+            let lines: Vec<String> = bindings.iter().map(|(e, r)| format!("{e} → {r}")).collect();
+            let body = format!("React to get a role:\n{}", lines.join("\n"));
+            let posted = colibri::post_message_ref(&client, &session, channel, &body).await?;
+            let target = colibri::MessageTarget {
+                channel: (*channel).to_string(),
+                uri: posted.uri,
+                author: session.did.clone(),
+                rkey: posted.rkey.clone(),
+            };
+            let mut seen_emojis: Vec<&str> = Vec::new();
+            for (emoji, _) in &bindings {
+                if !seen_emojis.contains(emoji) {
+                    seen_emojis.push(emoji);
+                    if let Err(e) = colibri::add_reaction(&client, &session, &target, emoji).await {
+                        log(&format!("could not add {emoji} to the panel: {e}"));
+                    }
+                }
+            }
+            for (emoji, role) in &bindings {
+                stored.reaction_roles.push(settings::ReactionRole {
+                    channel: (*channel).to_string(),
+                    message: posted.rkey.clone(),
+                    emoji: (*emoji).to_string(),
+                    role: (*role).to_string(),
+                    mode,
+                });
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("reaction role panel {} in {channel}", posted.rkey)
+        }
+        ["remove", message, emoji] => {
+            let (channel_filter, rkey) = match colibri::parse_message_uri(message) {
+                Some(target) => (Some(target.channel), target.rkey),
+                None => (None, (*message).to_string()),
+            };
+            let before = stored.reaction_roles.len();
+            stored.reaction_roles.retain(|rr| {
+                !(rr.message == rkey && rr.emoji == *emoji && channel_filter.as_ref().is_none_or(|c| c == &rr.channel))
+            });
+            if stored.reaction_roles.len() == before {
+                bail!("no reaction role for {emoji} on {rkey}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed {} reaction role binding(s) for {emoji} on {rkey}", before - stored.reaction_roles.len())
+        }
+        ["remove", message, emoji, role] => {
+            let (channel_filter, rkey) = match colibri::parse_message_uri(message) {
+                Some(target) => (Some(target.channel), target.rkey),
+                None => (None, (*message).to_string()),
+            };
+            let before = stored.reaction_roles.len();
+            stored.reaction_roles.retain(|rr| {
+                !(rr.message == rkey
+                    && rr.emoji == *emoji
+                    && rr.role == *role
+                    && channel_filter.as_ref().is_none_or(|c| c == &rr.channel))
+            });
+            if stored.reaction_roles.len() == before {
+                bail!("no reaction role for {role} with {emoji} on {rkey}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed {} reaction role binding(s) for {role} on {rkey}", before - stored.reaction_roles.len())
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
+/// `clyde timedrole list | add DELAY ROLE... | remove ROLE...`.
+async fn timed_role_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde timedrole list | add DELAY ROLE... | remove ROLE...";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let saved = match args {
+        [sub] if sub == "list" => {
+            for tr in &stored.timed_roles {
+                println!("{}  {}s", tr.role, tr.delay_seconds);
+            }
+            return Ok(());
+        }
+        [sub, delay, role @ ..] if sub == "add" && !role.is_empty() => {
+            let seconds = duration::parse_duration(delay)?;
+            let role = role.join(" ");
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("role name must be 1 to 100 characters");
+            }
+            stored.timed_roles.retain(|t| t.role != role);
+            stored.timed_roles.push(settings::TimedRole { role: role.clone(), delay_seconds: seconds });
+            stored.timed_roles.sort_by(|a, b| a.role.cmp(&b.role));
+            settings::put(&client, &session, &stored).await?;
+            format!("timed role {role} after {seconds}s")
+        }
+        [sub, role @ ..] if sub == "remove" && !role.is_empty() => {
+            let role = role.join(" ");
+            let before = stored.timed_roles.len();
+            stored.timed_roles.retain(|t| t.role != role);
+            if stored.timed_roles.len() == before {
+                bail!("no timed role named {role}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed timed role {role}")
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
+/// `clyde temprole add DID DURATION ROLE... | list | cancel ID`.
+async fn temp_role_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde temprole add DID DURATION ROLE... | list | cancel ID";
+    let path = schedule_path();
+    let mut sched = schedule::Schedule::load(&path).with_context(|| format!("could not load schedule from {}", path.display()))?;
+    match args {
+        [sub] if sub == "list" => {
+            for task in sched.all().iter().filter(|t| {
+                t.space == cfg.space_did
+                    && matches!(t.action, schedule::TaskAction::AddRole { .. } | schedule::TaskAction::RemoveRole { .. })
+            }) {
+                println!("{}  due {}  {}  {}", task.id, task.due_at, task.subject, task.action.label());
+            }
+            Ok(())
+        }
+        [sub, id] if sub == "cancel" => {
+            let Some(task) = sched.all().iter().find(|t| t.id == *id && t.space == cfg.space_did).cloned() else {
+                bail!("no scheduled task with id {id}");
+            };
+            if session.dry_run {
+                log(&format!("[dry run] would cancel scheduled task {id}"));
+            } else {
+                sched.remove(id)?;
+                log(&format!("cancelled {} for {}", task.action.label(), task.subject));
+            }
+            Ok(())
+        }
+        [sub, did, raw_duration, role @ ..] if sub == "add" && !role.is_empty() => {
+            if !did.starts_with("did:") {
+                bail!("the member must be given as a DID");
+            }
+            let seconds = duration::parse_duration(raw_duration)?;
+            let role_name = role.join(" ");
+            let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
+            let role_key = grant::find_role_key(&roles, &role_name)?;
+            let members = colibri::list_members(&client, &session, &cfg.space_did).await?;
+            let Some(member) = members.into_iter().find(|m| m.did == *did) else {
+                bail!("{did} is not a member of this space");
+            };
+            if let Some(next) = grant::roles_after_join(&member.roles, std::slice::from_ref(&role_key)) {
+                match colibri::set_member_roles(&client, &session, &cfg.space_did, did, &next).await? {
+                    Write::Applied => log(&format!("gave role {role_name} to {did}")),
+                    Write::DryRun => log(&format!("[dry run] would give role {role_name} to {did}")),
+                }
+            }
+            let now = schedule::now_secs();
+            let task = schedule::Task {
+                id: schedule::new_task_id(),
+                due_at: now.saturating_add(seconds),
+                space: cfg.space_did.clone(),
+                subject: did.to_string(),
+                action: schedule::TaskAction::RemoveRole { role_key },
+                created_at: now,
+            };
+            if session.dry_run {
+                log(&format!("[dry run] would schedule removal of {role_name} from {did} in {raw_duration}"));
+            } else {
+                sched.upsert(task)?;
+                log(&format!("scheduled removal of {role_name} from {did} in {raw_duration}"));
+            }
+            Ok(())
+        }
+        _ => bail!("{usage}"),
+    }
+}
+
+/// `clyde suggest list | show ID | decide ID STATUS [REASON...]`.
+async fn suggest_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde suggest list | show ID | decide ID STATUS [REASON...]";
+    match args {
+        [sub] if sub == "list" => {
+            let all = suggestions::list(&client, &session).await?;
+            let mut found = false;
+            for stored in all.into_iter().filter(|s| s.suggestion.space == cfg.space_did) {
+                found = true;
+                println!(
+                    "{}  {}  {}  {}",
+                    stored.rkey,
+                    stored.suggestion.status.as_str(),
+                    stored.suggestion.author,
+                    stored.suggestion.text.replace('\n', " ")
+                );
+            }
+            if !found {
+                log("no suggestions found");
+            }
+            Ok(())
+        }
+        [sub, id] if sub == "show" => {
+            let Some(suggestion) = suggestions::get(&client, &session, id).await? else {
+                bail!("no suggestion with record key {id}");
+            };
+            println!("{}", serde_json::to_string_pretty(&suggestion.to_record())?);
+            Ok(())
+        }
+        [sub, id, status, reason @ ..] if sub == "decide" => {
+            let status = suggestions::SuggestionStatus::parse(status)
+                .ok_or_else(|| anyhow!("status must be open, approved, denied, considered or implemented"))?;
+            let Some(mut suggestion) = suggestions::get(&client, &session, id).await? else {
+                bail!("no suggestion with record key {id}");
+            };
+            suggestion.status = status;
+            suggestion.reason = Some(reason.join(" ")).filter(|r| !r.is_empty());
+            match suggestions::record(&client, &session, &suggestion, id).await? {
+                Write::Applied => {
+                    log(&format!("suggestion {id} marked {}", status.as_str()));
+                    if let Ok(Some(space_settings)) = settings::get(&client, &session, &suggestion.space).await {
+                        if let Some(log_channel) = space_settings.suggestions_log_channel.as_ref() {
+                            let reason_text = suggestion.reason.as_ref().map(|r| format!(": {r}")).unwrap_or_default();
+                            let line = format!("suggestion {id} ({}) {}{reason_text}", suggestion.author, status.as_str());
+                            if let Err(e) = colibri::post_message(&client, &session, log_channel, &line).await {
+                                log(&format!("could not post the suggestion decision to the log channel: {e}"));
+                            }
+                        }
+                    }
+                }
+                Write::DryRun => log(&format!("[dry run] would mark suggestion {id} as {}", status.as_str())),
+            }
+            Ok(())
+        }
+        _ => bail!("{usage}"),
+    }
+}
+
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
@@ -557,7 +923,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -579,6 +945,11 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 automod_words: vec![],
                 automod_action: None,
                 triggers: vec![],
+                reaction_roles: vec![],
+                timed_roles: vec![],
+                suggestions_channel: None,
+                suggestions_log_channel: None,
+                suggestions_anonymous: false,
             });
             let mut rest = flags.iter();
             while let Some(flag) = rest.next() {
@@ -610,6 +981,11 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         if !word.is_empty() && !stored.automod_words.contains(&word) {
                             stored.automod_words.push(word);
                         }
+                    }
+                    ("--suggestions", Some(channel)) => stored.suggestions_channel = Some(channel),
+                    ("--suggestions-log", Some(channel)) => stored.suggestions_log_channel = Some(channel),
+                    ("--suggestions-anonymous", Some(value)) => {
+                        stored.suggestions_anonymous = value.parse::<bool>().map_err(|_| anyhow!("--suggestions-anonymous takes true or false"))?;
                     }
                     _ => bail!("{usage}"),
                 }
@@ -657,6 +1033,30 @@ struct Bot {
     member_roles: std::collections::HashMap<String, Vec<String>>,
     /// Recent message text by at-uri, for edit and delete logging.
     messages: std::collections::HashMap<String, CachedMessage>,
+    /// Reaction-role bindings resolved to role record keys.
+    reaction_bindings: Vec<reaction_roles::Binding>,
+    /// Delayed join roles resolved to role record keys.
+    timed_roles: Vec<TimedRoleBinding>,
+    /// Where `!suggest` posts suggestions, if configured.
+    suggestions_channel: Option<String>,
+    /// Where suggestion decisions are logged, if configured.
+    suggestions_log_channel: Option<String>,
+    /// Whether posted suggestions hide their author.
+    suggestions_anonymous: bool,
+    /// Pending timed-role and temporary-moderation tasks.
+    schedule: schedule::Schedule,
+}
+
+#[derive(Clone)]
+struct TimedRoleBinding {
+    role_key: String,
+    delay_seconds: u64,
+}
+
+fn schedule_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_SCHEDULE_FILE").unwrap_or_else(|_| ".clyde-schedule.json".into()),
+    )
 }
 
 struct CachedMessage {
@@ -715,8 +1115,182 @@ impl Bot {
                 }
             }
         }
+        let effective = self.member_roles.get(did).cloned().unwrap_or_else(|| roles.to_vec());
+        let timed_roles = self.timed_roles.clone();
+        let now = schedule::now_secs();
+        for tr in timed_roles {
+            if effective.contains(&tr.role_key) {
+                continue;
+            }
+            if self.session.dry_run {
+                log(&format!("[dry run] would schedule role {} for {did} in {}s", tr.role_key, tr.delay_seconds));
+                continue;
+            }
+            let task = schedule::Task {
+                id: schedule::new_task_id(),
+                due_at: now.saturating_add(tr.delay_seconds),
+                space: self.space.clone(),
+                subject: did.to_string(),
+                action: schedule::TaskAction::AddRole { role_key: tr.role_key.clone() },
+                created_at: now,
+            };
+            match self.schedule.upsert(task) {
+                Ok(()) => log(&format!("scheduled role {} for {did} in {}s", tr.role_key, tr.delay_seconds)),
+                Err(e) => log(&format!("could not schedule role {} for {did}: {e}", tr.role_key)),
+            }
+        }
         Ok(())
     }
+}
+
+/// Applies reaction-role changes for a reaction event, preserving the full role set.
+async fn handle_reaction(bot: &mut Bot, channel: &str, actor: &str, emoji: &str, target_rkey: &str, added: bool) {
+    let matches = bot
+        .reaction_bindings
+        .iter()
+        .any(|b| b.channel == channel && b.message == target_rkey && b.emoji == emoji);
+    if !matches {
+        return;
+    }
+    let members = match colibri::list_members(&bot.client, &bot.session, &bot.space).await {
+        Ok(members) => members,
+        Err(e) => {
+            log(&format!("could not read members for a reaction role: {e}"));
+            return;
+        }
+    };
+    let Some(member) = members.into_iter().find(|m| m.did == actor) else {
+        return;
+    };
+    let Some(next) = reaction_roles::plan(&bot.reaction_bindings, channel, target_rkey, emoji, added, &member.roles) else {
+        return;
+    };
+    match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, actor, &next).await {
+        Ok(Write::Applied) => {
+            log(&format!("reaction role updated for {actor} in {channel}"));
+            bot.member_roles.insert(actor.to_string(), next);
+        }
+        Ok(Write::DryRun) => log(&format!("[dry run] would update reaction roles for {actor} in {channel}")),
+        Err(e) => log(&format!("could not update reaction roles for {actor}: {e}")),
+    }
+}
+
+/// Handles `!suggest`: posts the idea with vote reactions and stores a suggestion record.
+async fn handle_suggestion(bot: &Bot, author: &str, idea: &str) {
+    let Some(channel) = bot.suggestions_channel.as_ref() else {
+        log(&format!("!suggest from {author} ignored: no suggestions channel configured (use --suggestions CHANNEL)"));
+        return;
+    };
+    let idea = idea.trim();
+    if idea.is_empty() || idea.chars().count() > 1000 {
+        log(&format!("!suggest from {author} ignored: suggestion must be 1 to 1000 characters"));
+        return;
+    }
+    let body = if bot.suggestions_anonymous {
+        format!("💡 Anonymous suggestion:\n{idea}")
+    } else {
+        format!("💡 Suggestion from {author}:\n{idea}")
+    };
+    let posted = match colibri::post_message_ref(&bot.client, &bot.session, channel, &body).await {
+        Ok(posted) => posted,
+        Err(e) => {
+            log(&format!("could not post a suggestion from {author}: {e}"));
+            return;
+        }
+    };
+    let target = colibri::MessageTarget {
+        channel: channel.clone(),
+        uri: posted.uri.clone(),
+        author: bot.session.did.clone(),
+        rkey: posted.rkey.clone(),
+    };
+    for emoji in ["👍", "👎"] {
+        if let Err(e) = colibri::add_reaction(&bot.client, &bot.session, &target, emoji).await {
+            log(&format!("could not add a vote reaction to suggestion {}: {e}", posted.rkey));
+        }
+    }
+    match posted.write {
+        Write::Applied => log(&format!("posted suggestion {} from {author} in {channel}", posted.rkey)),
+        Write::DryRun => log(&format!("[dry run] would post suggestion from {author} in {channel}")),
+    }
+    let suggestion = suggestions::Suggestion {
+        space: bot.space.clone(),
+        channel: channel.clone(),
+        message: posted.rkey.clone(),
+        author: author.to_string(),
+        text: idea.to_string(),
+        status: suggestions::SuggestionStatus::Open,
+        reason: None,
+        created_at: clyde::time::now_iso(),
+    };
+    let rkey = colibri::next_tid();
+    match suggestions::record(&bot.client, &bot.session, &suggestion, &rkey).await {
+        Ok(Write::Applied) => log(&format!("stored suggestion {rkey}")),
+        Ok(Write::DryRun) => log(&format!("[dry run] would store suggestion {rkey}")),
+        Err(e) => log(&format!("could not store suggestion for {author}: {e}")),
+    }
+    if let Some(log_channel) = bot.suggestions_log_channel.as_ref().filter(|c| *c != channel) {
+        let line = format!("suggestion {} from {author}: {idea}", posted.rkey);
+        if let Err(e) = colibri::post_message(&bot.client, &bot.session, log_channel, &line).await {
+            log(&format!("could not log suggestion {}: {e}", posted.rkey));
+        }
+    }
+}
+
+/// Runs scheduled tasks whose due time has passed. Failed tasks stay queued for retry.
+async fn run_due_tasks(bot: &mut Bot) {
+    let due = bot.schedule.due(schedule::now_secs());
+    for task in due {
+        if task.space != bot.space {
+            continue;
+        }
+        if bot.session.dry_run {
+            log(&format!("[dry run] would run scheduled task {}: {} for {}", task.id, task.action.label(), task.subject));
+            continue;
+        }
+        let outcome: Result<()> = match task.action.clone() {
+            schedule::TaskAction::Unban => colibri::unban(&bot.client, &bot.session, &bot.space, &task.subject, Some("temporary ban expired"))
+                .await
+                .map(|_| ()),
+            schedule::TaskAction::AddRole { role_key } => apply_scheduled_role(bot, &task, &role_key, true).await,
+            schedule::TaskAction::RemoveRole { role_key } => apply_scheduled_role(bot, &task, &role_key, false).await,
+        };
+        match outcome {
+            Ok(()) => {
+                if let Err(e) = bot.schedule.remove(&task.id) {
+                    log(&format!("could not remove finished scheduled task {}: {e}", task.id));
+                } else {
+                    log(&format!("ran scheduled task {}: {} for {}", task.id, task.action.label(), task.subject));
+                }
+            }
+            Err(e) => log(&format!("scheduled task {} failed for {}: {e}", task.id, task.subject)),
+        }
+    }
+}
+
+/// Applies an add-role or remove-role task while preserving the member's other roles.
+async fn apply_scheduled_role(bot: &mut Bot, task: &schedule::Task, role_key: &str, grant_role: bool) -> Result<()> {
+    let members = colibri::list_members(&bot.client, &bot.session, &bot.space).await?;
+    let Some(member) = members.into_iter().find(|m| m.did == task.subject) else {
+        log(&format!("{} is no longer in the space; dropping scheduled task {}", task.subject, task.id));
+        return Ok(());
+    };
+    let next = if grant_role {
+        grant::roles_after_join(&member.roles, &[role_key.to_string()])
+    } else if member.roles.iter().any(|r| r == role_key) {
+        Some(member.roles.iter().filter(|r| r.as_str() != role_key).cloned().collect())
+    } else {
+        None
+    };
+    if let Some(next) = next {
+        match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, &task.subject, &next).await? {
+            Write::Applied => {
+                bot.member_roles.insert(task.subject.clone(), next);
+            }
+            Write::DryRun => log(&format!("[dry run] would apply scheduled task {} for {}", task.id, task.subject)),
+        }
+    }
+    Ok(())
 }
 
 async fn run() -> Result<()> {
@@ -745,6 +1319,11 @@ async fn run() -> Result<()> {
 
     // A stored per-space settings record overrides the environment's role and list.
     let stored = settings::get(&client, &session, &space).await?;
+    let reaction_binding_settings = stored.as_ref().map(|s| s.reaction_roles.clone()).unwrap_or_default();
+    let timed_role_settings = stored.as_ref().map(|s| s.timed_roles.clone()).unwrap_or_default();
+    let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
+    let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
+    let suggestions_anonymous = stored.as_ref().is_some_and(|s| s.suggestions_anonymous);
     let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
     let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
     let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
@@ -773,7 +1352,33 @@ async fn run() -> Result<()> {
             Err(e) => log(&format!("sticky role blacklist entry ignored: {e}")),
         }
     }
+    let mut reaction_bindings = Vec::new();
+    for rr in &reaction_binding_settings {
+        match grant::find_role_key(&roles, &rr.role) {
+            Ok(role_key) => reaction_bindings.push(reaction_roles::Binding {
+                channel: rr.channel.clone(),
+                message: rr.message.clone(),
+                emoji: rr.emoji.clone(),
+                role_key,
+                mode: rr.mode,
+            }),
+            Err(e) => log(&format!("reaction role on {} ignored: {e}", rr.message)),
+        }
+    }
+    let mut timed_roles = Vec::new();
+    for tr in &timed_role_settings {
+        match grant::find_role_key(&roles, &tr.role) {
+            Ok(role_key) => timed_roles.push(TimedRoleBinding { role_key, delay_seconds: tr.delay_seconds }),
+            Err(e) => log(&format!("timed role {} ignored: {e}", tr.role)),
+        }
+    }
     let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
+    if !reaction_bindings.is_empty() {
+        log(&format!("{} reaction role binding(s) loaded; restart clyde to pick up changes", reaction_bindings.len()));
+    }
+    if !timed_roles.is_empty() {
+        log(&format!("{} timed join role(s) loaded; restart clyde to pick up changes", timed_roles.len()));
+    }
     if !commands.is_empty() {
         log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
     }
@@ -785,6 +1390,9 @@ async fn run() -> Result<()> {
     );
     let sticky = sticky::StickyRoles::load(&sticky_path)
         .with_context(|| format!("could not load sticky roles from {}", sticky_path.display()))?;
+    let schedule_file = schedule_path();
+    let schedule = schedule::Schedule::load(&schedule_file)
+        .with_context(|| format!("could not load schedule from {}", schedule_file.display()))?;
     let mut bot = Bot {
         client,
         session,
@@ -804,6 +1412,12 @@ async fn run() -> Result<()> {
         sticky,
         member_roles: std::collections::HashMap::new(),
         messages: std::collections::HashMap::new(),
+        reaction_bindings,
+        timed_roles,
+        suggestions_channel,
+        suggestions_log_channel,
+        suggestions_anonymous,
+        schedule,
     };
 
     log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
@@ -826,7 +1440,12 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     let (mut writer, mut reader) = socket.split();
     events::subscribe(&mut writer, &bot.space).await?;
     log("subscribed to member events");
-    if (!bot.commands.is_empty() || !bot.triggers.is_empty() || bot.log_messages || bot.log_channel.is_some())
+    if (!bot.commands.is_empty()
+        || !bot.triggers.is_empty()
+        || bot.log_messages
+        || bot.log_channel.is_some()
+        || !bot.reaction_bindings.is_empty()
+        || bot.suggestions_channel.is_some())
         && !bot.channels.is_empty()
     {
         events::subscribe_channels(&mut writer, &bot.channels).await?;
@@ -837,6 +1456,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
         log(&format!("reconcile failed: {e}"));
     }
 
+    run_due_tasks(bot).await;
+    let mut next_schedule_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(15), Duration::from_secs(15));
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     let mut reconcile = tokio::time::interval(Duration::from_secs(cfg.reconcile_minutes * 60));
     reconcile.tick().await; // the catch-up above already ran
@@ -844,6 +1465,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     loop {
         tokio::select! {
             _ = heartbeat.tick() => events::heartbeat(&mut writer).await.map_err(|e| anyhow!("heartbeat failed: {e}"))?,
+            _ = next_schedule_tick.tick() => run_due_tasks(bot).await,
             _ = reconcile.tick() => {
                 if let Err(e) = bot.reconcile().await {
                     log(&format!("reconcile failed: {e}"));
@@ -862,6 +1484,13 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                 }
                 Some(Ok(Frame::MemberLeave { community, did })) if community == bot.space => {
                     log(&format!("member left: {did}"));
+                    if !bot.session.dry_run {
+                        match bot.schedule.cancel_role_tasks(&bot.space, &did) {
+                            Ok(n) if n > 0 => log(&format!("cancelled {n} scheduled role task(s) for {did}")),
+                            Ok(_) => {}
+                            Err(e) => log(&format!("could not cancel scheduled role tasks for {did}: {e}")),
+                        }
+                    }
                     let roles = bot.member_roles.remove(&did).unwrap_or_default();
                     if bot.sticky_enabled {
                         if let Err(e) = bot.sticky.remember(&bot.space, &did, &roles, sticky::now_secs(), &bot.sticky_blacklist) {
@@ -884,7 +1513,9 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             }
                         }
                     }
-                    if let Some(reply) = commands::reply(&bot.commands, &text) {
+                    if let Some(idea) = suggestions::suggestion_text(&text) {
+                        handle_suggestion(bot, &did, idea).await;
+                    } else if let Some(reply) = commands::reply(&bot.commands, &text) {
                         let rendered = commands::render_reply(reply, &did, &bot.space);
                         match colibri::post_message(&bot.client, &bot.session, &channel, &rendered).await {
                             Ok(colibri::Write::Applied) => log(&format!("answered a command from {did}")),
@@ -920,6 +1551,9 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         let line = logging::delete_line(&old.did, &old.channel, Some(&old.text));
                         log_to_channel(&bot.client, &bot.session, &bot.space, &line).await;
                     }
+                }
+                Some(Ok(Frame::Reaction { channel, actor, emoji, target_rkey, added, .. })) if actor != bot.session.did => {
+                    handle_reaction(bot, &channel, &actor, &emoji, &target_rkey, added).await;
                 }
                 Some(Ok(Frame::Error(e))) => log(&format!("events error frame: {e}")),
                 Some(Ok(_)) => {}
