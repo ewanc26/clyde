@@ -35,6 +35,9 @@ pub struct SpaceSettings {
     /// Roles (by name) granted to every member who joins, whether or not they are on the list. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub join_roles: Vec<String>,
+    /// Whether each message in a text channel is also written to the log channel. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_messages: bool,
     /// Custom `!name` replies that the bot posts in text channels. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Command>,
@@ -178,6 +181,7 @@ mod tests {
             welcome_channel: None,
             log_channel: None,
             join_roles: vec![],
+            log_messages: false,
             commands: vec![],
         }
     }
