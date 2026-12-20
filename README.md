@@ -1,4 +1,8 @@
+<p align="center"><img src="site/public/assets/logo.svg" width="96" height="96" alt="The Clyde logo: a river winding through an indigo square and widening towards the sea"></p>
+
 # clyde
+
+Website: https://clyde.croft.click
 
 A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation, automod, logging, greetings, suggestions, starboard, custom commands and triggers, and Atmosphere announcements. It aims to cover the same ground as Carl-bot for Colibri spaces. See [docs/carl-parity.md](docs/carl-parity.md) for the feature map and open issues.
 
