@@ -18,7 +18,7 @@ OUT = SITE / "public"
 
 REPO = "https://github.com/ewanc26/clyde"
 # Set to the live origin (for example https://clyde.example) so link previews get an absolute image URL.
-SITE_URL = os.environ.get("CLYDE_SITE_URL", "").rstrip("/")
+SITE_URL = os.environ.get("CLYDE_SITE_URL", "https://clyde.croft.click").rstrip("/")
 
 # (file, nav label). Order is the nav order.
 NAV = [

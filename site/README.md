@@ -52,7 +52,7 @@ Facts on the site come from the main README, `docs/carl-parity.md` and the sourc
 
 `rsvg-convert` comes with librsvg (`brew install librsvg`).
 
-Link previews need an absolute image URL. Once the domain is set, build with it:
+The site lives at https://clyde.croft.click, which is the default for link-preview URLs. To build for another address:
 
 ```sh
 CLYDE_SITE_URL=https://your-domain.example python3 site/source/build.py
@@ -64,7 +64,7 @@ The site is plain files, so any static host works. Cloudflare Pages is the sugge
 
 1. In Cloudflare Pages, create a project from this GitHub repository.
 2. Set the build command to `python3 site/source/build.py` (or leave it empty, since the built files are committed) and the output directory to `site/public`.
-3. Add the custom domain in the project's settings.
+3. Add the custom domain `clyde.croft.click` in the project's settings.
 
 Cloudflare Pages serves `404.html` for missing pages and applies `_headers` automatically. On another host, serve `site/public/` and set the same headers there.
 
