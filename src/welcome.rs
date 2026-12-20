@@ -77,6 +77,8 @@ mod tests {
             log_ignore_members: vec![],
             log_ignore_prefixes: vec![],
             join_roles: vec![],
+            automod_caps: false,
+            automod_links: false,
             log_messages: false,
             commands: vec![],
             welcome_message: None,
