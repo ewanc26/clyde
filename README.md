@@ -129,7 +129,7 @@ cargo run --release -- mod unlockdown CHANNEL
 
 # Avatar
 cargo run --release -- avatar [FILE]   # writes FILE (default avatar.png); changes nothing
-cargo run --release -- set-avatar      # set the profile picture
+cargo run --release -- set-avatar      # set the profile picture to the Clyde logo
 ```
 
 `clyde settings set ROLE LIST` requires `ROLE` and `LIST`; `LIST` can be a `bsky.app` list URL or an `at://` list URI. It accepts these flags:
@@ -231,16 +231,18 @@ Role changes require the caller to hold `role.manage` (or `community.admin` or t
 
 ## Avatar
 
-The bot can render a deterministic avatar from its own account details: the DID and the lower-cased handle. The same account always gets the same image, and the image changes only if the handle changes.
-
-```sh
-COLIBRI_BOT_HANDLE=did:plc:... cargo run --release -- avatar avatar.png
-```
-
-This writes a PNG and changes nothing on the account. Setting it as the profile picture is a separate step:
+`set-avatar` sets the bot's profile picture to the Clyde logo, a river winding to the sea. The picture is checked in as `assets/avatar.png` (400 x 400) and compiled into the binary, so it needs no network access beyond signing in. Re-render it from the site's logo with `rsvg-convert -w 400 -h 400 site/public/assets/logo.svg -o assets/avatar.png`.
 
 ```sh
 cargo run --release -- set-avatar
+```
+
+It keeps the rest of the profile record as it is. With `COLIBRI_BOT_DRY_RUN=true` it signs in and uploads nothing.
+
+The bot can also render a deterministic avatar from its account details (the DID and the lower-cased handle). This writes a PNG and changes nothing on the account:
+
+```sh
+COLIBRI_BOT_HANDLE=did:plc:... cargo run --release -- avatar avatar.png
 ```
 
 ## Testing

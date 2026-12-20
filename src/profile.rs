@@ -1,4 +1,7 @@
 //! Writing the bot's own profile: the avatar picture.
+//!
+//! `set-avatar` uploads the Clyde logo (the River Clyde), which is checked in
+//! as `assets/avatar.png` and rendered from `site/public/assets/logo.svg`.
 
 use crate::avatar::{render_avatar, AvatarAccount};
 use crate::bluesky::lookup_account;
@@ -8,6 +11,9 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 pub const AVATAR_SIZE: usize = 400;
+
+/// The Clyde logo as a 400 x 400 PNG: the picture `set-avatar` uploads.
+pub const LOGO_PNG: &[u8] = include_bytes!("../assets/avatar.png");
 
 /// The only profile collection Clyde reads or writes: Colibri's actor profile.
 pub const PROFILE_NSID: &str = "social.colibri.beta.actor.profile";
@@ -26,8 +32,8 @@ pub async fn avatar_png(http: &reqwest::Client, identifier: &str) -> Result<(Ava
     Ok((account, png))
 }
 
-/// Renders the avatar and sets it on the profile. With `dry_run`, signs in and
-/// renders, then returns `None` without uploading or writing anything.
+/// Sets the Clyde logo as the profile picture. With `dry_run`, signs in, then
+/// returns `None` without uploading or writing anything.
 pub async fn set_avatar(
     http: &reqwest::Client,
     identifier: &str,
@@ -36,8 +42,6 @@ pub async fn set_avatar(
 ) -> Result<(AvatarAccount, Option<String>)> {
     let session: Session = login(http, identifier, password, crate::PLC_URL, crate::bluesky::PUBLIC_APPVIEW, None).await?;
     let account = account_for(http, &session.did).await?;
-    let pixels = render_avatar(&account, AVATAR_SIZE);
-    let png = encode_png(AVATAR_SIZE as u32, AVATAR_SIZE as u32, &pixels)?;
     if dry_run {
         return Ok((account, None));
     }
@@ -46,7 +50,7 @@ pub async fn set_avatar(
         .post(format!("{}/xrpc/com.atproto.repo.uploadBlob", session.pds))
         .bearer_auth(&session.jwt)
         .header("content-type", "image/png")
-        .body(png)
+        .body(LOGO_PNG)
         .send()
         .await?
         .error_for_status()
@@ -93,4 +97,17 @@ pub async fn set_avatar(
         .context("putRecord failed")?;
 
     Ok((account, Some(cid)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_logo_is_a_square_png_of_the_avatar_size() {
+        assert_eq!(&LOGO_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(LOGO_PNG[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(LOGO_PNG[20..24].try_into().unwrap());
+        assert_eq!((width, height), (AVATAR_SIZE as u32, AVATAR_SIZE as u32));
+    }
 }
