@@ -220,6 +220,7 @@ Both `clyde run` and `clyde automod` answer chat commands through the same dispa
 - `!role list [DID]` — lists the space's roles, or one member's roles.
 - `!rank [DID]` (alias `!level`) — shows a member's level, XP, rank and progress to the next level; defaults to the author.
 - `!leaderboard` (aliases `!lb`, `!levels`) — shows the top 10 members by XP.
+- `!source` (aliases `!license`, `!licence`) — replies with the licence and a link to the source of the running version, as the AGPL asks of a network service.
 
 Role changes require the caller to hold `role.manage` (or `community.admin` or the protected owner role), outrank the target member, and outrank each changed role. Default roles cannot be removed and protected roles cannot be changed. `COLIBRI_BOT_DRY_RUN` logs role-command writes without sending them.
 
