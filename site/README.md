@@ -60,13 +60,13 @@ CLYDE_SITE_URL=https://your-domain.example python3 site/source/build.py
 
 ## Deploying
 
-The site is plain files, so any static host works. Cloudflare Pages is the suggested host:
+The site is served by a static-assets Cloudflare Worker named `clyde`, with the custom domain `clyde.croft.click`. Deploy by hand from the repository root with the Cloudflare CLI (`npm install --global cf`):
 
-1. In Cloudflare Pages, create a project from this GitHub repository.
-2. Set the build command to `python3 site/source/build.py` (or leave it empty, since the built files are committed) and the output directory to `site/public`.
-3. Add the custom domain `clyde.croft.click` in the project's settings.
+```sh
+cf deploy site/public
+```
 
-Cloudflare Pages serves `404.html` for missing pages and applies `_headers` automatically. On another host, serve `site/public/` and set the same headers there.
+Cloudflare serves `404.html` for missing pages, applies `_headers`, and redirects `page.html` to `/page`. The deploy writes build output to `.cloudflare/`, which is ignored by git. Deploys are not automatic: run the command after merging site changes.
 
 ## Checks before publishing
 
