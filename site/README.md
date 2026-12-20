@@ -37,7 +37,7 @@ Facts on the site come from the main README, `docs/carl-parity.md` and the sourc
 
 ## Assets
 
-- `logo.svg` and `favicon.svg` are hand-written SVG. The mark is a speech bubble with a C, in indigo `#4338ca`.
+- `logo.svg` and `favicon.svg` are hand-written SVG. The mark is the River Clyde: a river winding through an indigo `#4338ca` square and widening towards the sea.
 - `apple-touch-icon.png` is rendered from the logo:
 
   ```sh
