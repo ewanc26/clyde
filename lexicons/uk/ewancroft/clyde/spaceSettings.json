@@ -269,6 +269,36 @@
             "minimum": 1,
             "description": "Stars needed before a message is echoed. Defaults to 3 when absent."
           },
+          "automodIgnoreChannels": {
+            "type": "array",
+            "description": "Channels automod skips.",
+            "maxLength": 100,
+            "items": {
+              "type": "string"
+            }
+          },
+          "automodIgnoreMembers": {
+            "type": "array",
+            "description": "Members automod skips.",
+            "maxLength": 500,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
+          },
+          "automodIgnoreRoles": {
+            "type": "array",
+            "description": "Names of roles whose holders automod skips.",
+            "maxLength": 50,
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "automodIgnoreModerators": {
+            "type": "boolean",
+            "description": "Whether members whose roles grant role.manage are skipped by automod."
+          },
           "automodCaps": {
             "type": "boolean",
             "description": "Whether the automod caps rule (mostly capitals in a long message) is on."

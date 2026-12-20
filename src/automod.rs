@@ -12,6 +12,8 @@ const CAPS_MIN_LETTERS: usize = 12;
 /// Share of letters that must be capitals for the caps rule to fire.
 const CAPS_RATIO: f64 = 0.8;
 
+use crate::colibri::Role;
+use crate::utility::has_role_manage;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,39 @@ pub enum Hit {
     Spam { messages_in_window: usize },
     Caps,
     Links { count: usize },
+}
+
+/// Who and where automod leaves alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exemptions {
+    pub channels: Vec<String>,
+    pub members: Vec<String>,
+    /// Role names (matched case-insensitively) whose holders are skipped.
+    pub roles: Vec<String>,
+    /// Whether holders of a role that grants `role.manage` are skipped.
+    pub moderators: bool,
+}
+
+impl Exemptions {
+    /// Whether any exemption looks at the author's roles, so the caller knows to fetch them.
+    pub fn needs_roles(&self) -> bool {
+        !self.roles.is_empty() || self.moderators
+    }
+
+    /// Whether a channel or an author's DID alone exempts the message. Needs no role lookup.
+    pub fn exempt_without_roles(&self, channel: &str, author: &str) -> bool {
+        self.channels.iter().any(|c| c == channel) || self.members.iter().any(|m| m == author)
+    }
+
+    /// Whether the author's roles exempt the message.
+    pub fn exempt_by_roles(&self, author_roles: &[String], all_roles: &[Role]) -> bool {
+        if self.moderators && has_role_manage(author_roles, all_roles) {
+            return true;
+        }
+        all_roles.iter().any(|role| {
+            author_roles.contains(&role.rkey) && self.roles.iter().any(|name| name.eq_ignore_ascii_case(&role.name))
+        })
+    }
 }
 
 /// Recent message times per author, for the spam rule.
@@ -173,5 +208,45 @@ mod tests {
             check(&rules(), &mut h, "did:a", "hi", t);
         }
         assert!(check(&rules(), &mut h, "did:b", "hi", 5).is_empty());
+    }
+
+    fn role(rkey: &str, name: &str, permissions: &[&str]) -> Role {
+        Role {
+            rkey: rkey.into(),
+            name: name.into(),
+            default: false,
+            permissions: permissions.iter().map(|p| p.to_string()).collect(),
+            position: 1,
+            protected: false,
+        }
+    }
+
+    #[test]
+    fn channel_and_member_exemptions_need_no_roles() {
+        let ex = Exemptions { channels: vec!["at:space/a".into()], members: vec!["did:plc:trusted".into()], ..Default::default() };
+        assert!(ex.exempt_without_roles("at:space/a", "did:plc:x"));
+        assert!(ex.exempt_without_roles("at:space/b", "did:plc:trusted"));
+        assert!(!ex.exempt_without_roles("at:space/b", "did:plc:x"));
+        assert!(!ex.needs_roles());
+    }
+
+    #[test]
+    fn role_exemptions_match_by_name_without_regard_to_case() {
+        let roles = vec![role("r1", "Regulars", &[]), role("r2", "Other", &[])];
+        let ex = Exemptions { roles: vec!["regulars".into()], ..Default::default() };
+        assert!(ex.needs_roles());
+        assert!(ex.exempt_by_roles(&["r1".into()], &roles));
+        assert!(!ex.exempt_by_roles(&["r2".into()], &roles));
+        assert!(!ex.exempt_by_roles(&[], &roles));
+    }
+
+    #[test]
+    fn moderators_are_exempt_only_when_the_setting_is_on() {
+        let roles = vec![role("mod", "Mods", &["role.manage"]), role("plain", "Plain", &[])];
+        let on = Exemptions { moderators: true, ..Default::default() };
+        assert!(on.needs_roles());
+        assert!(on.exempt_by_roles(&["mod".into()], &roles));
+        assert!(!on.exempt_by_roles(&["plain".into()], &roles));
+        assert!(!Exemptions::default().exempt_by_roles(&["mod".into()], &roles));
     }
 }

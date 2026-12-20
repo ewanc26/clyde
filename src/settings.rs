@@ -259,6 +259,18 @@ pub struct SpaceSettings {
     /// Roles (by name) that sticky roles never restores. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticky_role_blacklist: Vec<String>,
+    /// Channels automod skips. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automod_ignore_channels: Vec<String>,
+    /// Members automod skips. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automod_ignore_members: Vec<String>,
+    /// Role names whose holders automod skips. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automod_ignore_roles: Vec<String>,
+    /// Whether members whose roles grant `role.manage` are skipped by automod. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automod_ignore_moderators: bool,
     /// Whether the automod caps rule (mostly capitals) is on. Optional.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automod_caps: bool,
@@ -483,6 +495,33 @@ impl SpaceSettings {
             }
             if !ignored_channels.insert(channel) {
                 bail!("ignored log channel \"{channel}\" is listed twice");
+            }
+        }
+        let mut exempt_channels = std::collections::BTreeSet::new();
+        for channel in &self.automod_ignore_channels {
+            if !channel.starts_with("at:space/") {
+                bail!("automodIgnoreChannels entries must be channel space-refs, got \"{channel}\"");
+            }
+            if !exempt_channels.insert(channel) {
+                bail!("automod-exempt channel \"{channel}\" is listed twice");
+            }
+        }
+        let mut exempt_members = std::collections::BTreeSet::new();
+        for did in &self.automod_ignore_members {
+            if !did.starts_with("did:") {
+                bail!("automodIgnoreMembers entries must be DIDs, got \"{did}\"");
+            }
+            if !exempt_members.insert(did) {
+                bail!("automod-exempt member \"{did}\" is listed twice");
+            }
+        }
+        let mut exempt_roles = std::collections::BTreeSet::new();
+        for role in &self.automod_ignore_roles {
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("automodIgnoreRoles entries must be 1 to 100 characters, got \"{role}\"");
+            }
+            if !exempt_roles.insert(role.to_lowercase()) {
+                bail!("automod-exempt role \"{role}\" is listed twice");
             }
         }
         let mut ignored_members = std::collections::BTreeSet::new();
@@ -815,6 +854,10 @@ mod tests {
             log_ignore_prefixes: vec![],
             join_roles: vec![],
             log_messages: false,
+            automod_ignore_channels: vec![],
+            automod_ignore_members: vec![],
+            automod_ignore_roles: vec![],
+            automod_ignore_moderators: false,
             automod_caps: false,
             automod_links: false,
             automod_spam_max: None,
@@ -982,6 +1025,38 @@ mod tests {
         let mut bad = s.clone();
         bad.log_ignore_prefixes = vec!["!".into(), "!".into()];
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn automod_exemptions_validate_and_round_trip() {
+        let mut s = sample();
+        s.automod_ignore_channels = vec!["at:space/did:plc:space/social.colibri.beta.channel.text/a".into()];
+        s.automod_ignore_members = vec!["did:plc:trusted".into()];
+        s.automod_ignore_roles = vec!["Regulars".into()];
+        s.automod_ignore_moderators = true;
+        s.validate().unwrap();
+        let record = s.to_record();
+        assert_eq!(record["automodIgnoreMembers"][0], "did:plc:trusted");
+        assert_eq!(record["automodIgnoreModerators"], true);
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let mut bad = s.clone();
+        bad.automod_ignore_channels = vec!["general".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.automod_ignore_members = vec!["alice.example".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.automod_ignore_members = vec!["did:plc:a".into(), "did:plc:a".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.automod_ignore_roles = vec!["Regulars".into(), "regulars".into()];
+        assert!(bad.validate().is_err());
+        let mut bad = s;
+        bad.automod_ignore_roles = vec![" ".into()];
+        assert!(bad.validate().is_err());
+
+        assert!(sample().to_record().get("automodIgnoreModerators").is_none());
     }
 
     #[test]

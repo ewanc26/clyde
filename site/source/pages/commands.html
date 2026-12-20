@@ -60,6 +60,10 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--automod-caps true|false</code></td><td>Turn the capitals rule on or off</td></tr>
     <tr><td><code>--automod-links true|false</code></td><td>Turn the links rule on or off</td></tr>
     <tr><td><code>--spam-max N</code></td><td>Messages allowed in the spam window (1 to 100, default 5)</td></tr>
+    <tr><td><code>--automod-ignore-channel CHANNEL</code></td><td>A channel automod skips (repeatable)</td></tr>
+    <tr><td><code>--automod-ignore-member DID</code></td><td>A member automod skips (repeatable)</td></tr>
+    <tr><td><code>--automod-ignore-role NAME</code></td><td>A role whose holders automod skips (repeatable)</td></tr>
+    <tr><td><code>--automod-ignore-moderators true|false</code></td><td>Skip members whose roles grant <code>role.manage</code></td></tr>
     <tr><td><code>--spam-window-secs N</code></td><td>Length of the spam window in seconds (1 to 3600, default 10)</td></tr>
     <tr><td><code>--suggestions CHANNEL</code></td><td>Channel where <code>!suggest</code> posts</td></tr>
     <tr><td><code>--suggestions-log CHANNEL</code></td><td>Channel where suggestion decisions are logged</td></tr>

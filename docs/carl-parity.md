@@ -30,6 +30,11 @@ modules onto what a Colibri space bot can do.
 - Automod action setting (`log`, `hide`, `warn`, `kick`, `ban`) and per-space
   automod words; enforcement writes cases and logs where applicable, and honours
   dry run.
+- Automod exemptions: `automodIgnoreChannels`, `automodIgnoreMembers`,
+  `automodIgnoreRoles` (role names) and `automodIgnoreModerators` (holders of a
+  role with `role.manage`). An exempt message trips no rule and is not counted
+  by the spam rule, but chat commands still work. Role lookups are cached for a
+  minute.
 - Keyword triggers (`clyde trigger list|add|remove`) and variable substitution
   in custom command/trigger replies, plus a built-in `!help`.
 - Moderation: `softban`, `warns [DID]`, `removewarn RKEY`, `clearwarns DID`.
