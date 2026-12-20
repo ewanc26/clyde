@@ -158,7 +158,8 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                     let edited = msg["edited"].as_bool().unwrap_or(false);
                     if event == "update" || event == "edit" || edited {
                         Frame::MessageUpdate { channel, did, text, uri, created_at }
-                    } else if event == "create" || event == "upsert" {
+                    } else if (event == "create" || event == "upsert") && v["imported"].as_bool() != Some(true) {
+                        // Imported messages are old bridge history. Acting on them would answer old commands.
                         Frame::MessageCreate { channel, did, text, uri, created_at }
                     } else {
                         Frame::Other
@@ -573,6 +574,13 @@ mod tests {
                 author: "did:plc:d6opgw7ei76o6dlzqauspdpa".into(),
             })
         );
+    }
+
+    #[test]
+    fn ignores_imported_history_so_old_commands_do_not_fire() {
+        let imported = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"did:plc:ch","imported":true,
+            "message":{"uri":"at://did:plc:a/social.colibri.beta.message/3k","channel":"did:plc:ch","author":{"did":"did:plc:a"},"text":"!rules","createdAt":"2020-01-01T00:00:00Z"}}"#;
+        assert_eq!(parse_frame(imported), Some(Frame::Other));
     }
 
     /// A real `messageEvent` create frame, captured from the Colibri AppView sandbox
