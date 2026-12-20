@@ -238,6 +238,35 @@
               "ref": "#levelReward"
             }
           },
+          "levelsIgnoreChannels": {
+            "type": "array",
+            "description": "Channel space-refs where no XP is earned.",
+            "maxLength": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            }
+          },
+          "levelsIgnoreRoles": {
+            "type": "array",
+            "description": "Role names whose holders earn no XP.",
+            "maxLength": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
+          },
+          "levelsMultipliers": {
+            "type": "array",
+            "description": "XP scaling for a channel or a role.",
+            "maxLength": 50,
+            "items": {
+              "type": "ref",
+              "ref": "#levelMultiplier"
+            }
+          },
           "suggestionsChannel": {
             "type": "string",
             "description": "Channel space-ref (at:space/...) where !suggest posts suggestions. Optional."
@@ -262,7 +291,7 @@
             "type": "string",
             "maxLength": 64,
             "minLength": 1,
-            "description": "Emoji that counts as a star. Defaults to ⭐ when absent."
+            "description": "Emoji that counts as a star. Defaults to \u2b50 when absent."
           },
           "starboardThreshold": {
             "type": "integer",
@@ -277,7 +306,11 @@
           },
           "warnAction": {
             "type": "string",
-            "knownValues": ["kick", "ban", "tempban"],
+            "knownValues": [
+              "kick",
+              "ban",
+              "tempban"
+            ],
             "description": "What happens when a member reaches warnThreshold."
           },
           "warnTempbanSecs": {
@@ -602,6 +635,32 @@
         "enabled": {
           "type": "boolean",
           "description": "Whether the feed subscription is active. Defaults to true when absent."
+        }
+      }
+    },
+    "levelMultiplier": {
+      "type": "object",
+      "required": [
+        "percent"
+      ],
+      "properties": {
+        "channel": {
+          "type": "string",
+          "maxLength": 300,
+          "minLength": 1,
+          "description": "Channel space-ref the multiplier applies to. Set this or role, not both."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Role name whose holders get the multiplier. Set this or channel, not both."
+        },
+        "percent": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 500,
+          "description": "Percent of the normal XP: 100 is unchanged, 150 is one and a half times."
         }
       }
     }

@@ -116,6 +116,10 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--levels-xp-min N</code></td><td>Least XP per message (default 15)</td></tr>
     <tr><td><code>--levels-xp-max N</code></td><td>Most XP per message (default 25)</td></tr>
     <tr><td><code>--levels-cooldown SECONDS</code></td><td>Seconds between XP awards per member (default 60)</td></tr>
+    <tr><td><code>--levels-ignore-channel CHANNEL</code></td><td>No XP in this channel (repeatable)</td></tr>
+    <tr><td><code>--levels-ignore-role NAME</code></td><td>No XP for holders of this role (repeatable)</td></tr>
+    <tr><td><code>--levels-multiplier-channel CHANNEL=PERCENT</code></td><td>Scale XP in a channel, 10 to 500 (100 is normal)</td></tr>
+    <tr><td><code>--levels-multiplier-role NAME=PERCENT</code></td><td>Scale XP for holders of a role, 10 to 500</td></tr>
   </tbody>
 </table>
 </div>
@@ -161,7 +165,9 @@ clyde feed remove NAME</code></pre>
 <h2 id="levels">levels</h2>
 <pre><code>clyde levels list
 clyde levels reward add LEVEL ROLE...
-clyde levels reward remove LEVEL</code></pre>
+clyde levels reward remove LEVEL
+clyde levels reset [DID] --yes</code></pre>
+<p>Several multipliers that apply to one message multiply together, kept between 10% and 500%. <code>levels reset</code> clears saved XP for one member, or for the whole space without a DID, and needs <code>--yes</code>.</p>
 
 <h2 id="suggest">suggest</h2>
 <pre><code>clyde suggest list
