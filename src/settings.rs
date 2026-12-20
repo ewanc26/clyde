@@ -45,6 +45,26 @@ impl AutomodAction {
     }
 }
 
+/// What happens when a member reaches the warning threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WarnAction {
+    Kick,
+    Ban,
+    Tempban,
+}
+
+impl WarnAction {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "kick" => Some(Self::Kick),
+            "ban" => Some(Self::Ban),
+            "tempban" => Some(Self::Tempban),
+            _ => None,
+        }
+    }
+}
+
 /// How a reaction-role binding reacts to reactions on its panel message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -259,6 +279,18 @@ pub struct SpaceSettings {
     /// Roles (by name) that sticky roles never restores. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticky_role_blacklist: Vec<String>,
+    /// Warnings (inside the window) that trigger the warning action, counted as every Nth. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_threshold: Option<u32>,
+    /// What happens at the threshold. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_action: Option<WarnAction>,
+    /// How long a threshold tempban lasts, in seconds. Needed when the action is `tempban`. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_tempban_secs: Option<u64>,
+    /// Only warnings newer than this many seconds count towards the threshold. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_window_secs: Option<u64>,
     /// Channels automod skips. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automod_ignore_channels: Vec<String>,
@@ -495,6 +527,30 @@ impl SpaceSettings {
             }
             if !ignored_channels.insert(channel) {
                 bail!("ignored log channel \"{channel}\" is listed twice");
+            }
+        }
+        if let Some(count) = self.warn_threshold {
+            if !(1..=100).contains(&count) {
+                bail!("warnThreshold must be 1 to 100, got {count}");
+            }
+            if self.warn_action.is_none() {
+                bail!("warnThreshold needs a warnAction (kick, ban or tempban)");
+            }
+        }
+        if self.warn_action.is_some() && self.warn_threshold.is_none() {
+            bail!("warnAction needs a warnThreshold");
+        }
+        if self.warn_action == Some(WarnAction::Tempban) && self.warn_tempban_secs.is_none() {
+            bail!("a tempban warnAction needs warnTempbanSecs");
+        }
+        if let Some(secs) = self.warn_tempban_secs {
+            if !(1..=31_536_000).contains(&secs) {
+                bail!("warnTempbanSecs must be 1 to 31536000, got {secs}");
+            }
+        }
+        if let Some(secs) = self.warn_window_secs {
+            if !(60..=31_536_000).contains(&secs) {
+                bail!("warnWindowSecs must be 60 to 31536000, got {secs}");
             }
         }
         let mut exempt_channels = std::collections::BTreeSet::new();
@@ -854,6 +910,10 @@ mod tests {
             log_ignore_prefixes: vec![],
             join_roles: vec![],
             log_messages: false,
+            warn_threshold: None,
+            warn_action: None,
+            warn_tempban_secs: None,
+            warn_window_secs: None,
             automod_ignore_channels: vec![],
             automod_ignore_members: vec![],
             automod_ignore_roles: vec![],
@@ -1025,6 +1085,41 @@ mod tests {
         let mut bad = s.clone();
         bad.log_ignore_prefixes = vec!["!".into(), "!".into()];
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn warn_threshold_settings_validate_and_round_trip() {
+        let mut s = sample();
+        s.warn_threshold = Some(3);
+        s.warn_action = Some(WarnAction::Tempban);
+        s.warn_tempban_secs = Some(86_400);
+        s.warn_window_secs = Some(604_800);
+        s.validate().unwrap();
+        let record = s.to_record();
+        assert_eq!(record["warnAction"], "tempban");
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let mut bad = s.clone();
+        bad.warn_threshold = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.warn_action = None;
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.warn_threshold = None;
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.warn_tempban_secs = None;
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.warn_window_secs = Some(30);
+        assert!(bad.validate().is_err());
+        let mut kick = s;
+        kick.warn_action = Some(WarnAction::Kick);
+        kick.warn_tempban_secs = None;
+        kick.validate().unwrap();
+
+        assert!(sample().to_record().get("warnThreshold").is_none());
     }
 
     #[test]

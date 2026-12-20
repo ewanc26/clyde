@@ -6,6 +6,7 @@ pub mod announced;
 pub mod automod;
 pub mod commands;
 pub mod avatar;
+pub mod warns;
 pub mod doctor;
 pub mod cases;
 pub mod bluesky;
