@@ -257,4 +257,4 @@ Live joins and role writes need a Colibri AppView. Test them against a sandbox y
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+GNU Affero General Public License, version 3 (AGPL-3.0-only). See [LICENSE](LICENSE). If you run a modified Clyde as a service, the AGPL asks you to offer its users the modified source.
