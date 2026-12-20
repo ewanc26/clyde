@@ -1,0 +1,46 @@
+title: Privacy and data
+description: What Clyde stores, where it stores it, and who can read it.
+
+<h1>Privacy and data</h1>
+<p class="lede">Clyde is self-hosted, so whoever runs it is responsible for its data. This page lists what Clyde keeps and where, so admins and members know what to expect.</p>
+
+<h2>Records in the bot’s repository</h2>
+<p>Clyde saves some data as records in its own AT Protocol repository, signed in as the bot account. <strong>Records in an AT Protocol repository are public: anyone can read them.</strong> Don’t put anything in a reason or note that shouldn’t be public.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Record type</th><th scope="col">What it holds</th></tr></thead>
+  <tbody>
+    <tr><td><code>uk.ewancroft.clyde.spaceSettings</code></td><td>One per space: the space’s settings, including channels, role names, the follow list, custom commands, triggers, repeaters and feeds.</td></tr>
+    <tr><td><code>uk.ewancroft.clyde.case</code></td><td>One per moderation action: the action, the member’s DID, the moderator’s DID, the reason, and the time.</td></tr>
+    <tr><td><code>uk.ewancroft.clyde.note</code></td><td>One per member note: the member’s DID, the note’s text, its author, and the time.</td></tr>
+    <tr><td><code>uk.ewancroft.clyde.suggestion</code></td><td>One per suggestion: its text, the author’s DID (kept even when the suggestion was posted anonymously), its channel and message, its status and any decision reason, and the time.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The schemas for these records are in the repository’s <a href="https://github.com/ewanc26/clyde/tree/main/lexicons/uk/ewancroft/clyde"><code>lexicons</code></a> folder.</p>
+
+<h2>Files on the machine running Clyde</h2>
+<p>Clyde keeps working state in files in the folder it runs from. Each can be moved with the environment variable shown.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">File</th><th scope="col">What it holds</th><th scope="col">Variable</th></tr></thead>
+  <tbody>
+    <tr><td><code>.clyde-messages.json</code></td><td>Recent messages’ text and authors, so edit and delete logs can show the old text. Up to 10,000 messages; the oldest go first.</td><td><code>COLIBRI_BOT_MESSAGES_FILE</code></td></tr>
+    <tr><td><code>.clyde-levels.json</code></td><td>XP and the last award time for each member, if levels are on. Up to 10,000 members.</td><td><code>COLIBRI_BOT_LEVELS_FILE</code></td></tr>
+    <tr><td><code>.clyde-sticky-roles.json</code></td><td>The roles a member held when they left, kept for 30 days, if sticky roles are on.</td><td><code>COLIBRI_BOT_STICKY_ROLES_FILE</code></td></tr>
+    <tr><td><code>.clyde-schedule.json</code></td><td>Pending timed roles, temporary role removals and tempban unbans.</td><td><code>COLIBRI_BOT_SCHEDULE_FILE</code></td></tr>
+    <tr><td><code>.clyde-starboard.json</code></td><td>Which starboard post belongs to which original message.</td><td><code>COLIBRI_BOT_STARBOARD_FILE</code></td></tr>
+    <tr><td><code>.clyde-repeaters.json</code></td><td>When each repeater posts next.</td><td><code>COLIBRI_BOT_REPEATERS_FILE</code></td></tr>
+    <tr><td><code>.clyde-feeds.json</code></td><td>Which feed items have already been posted. Up to 500 per feed.</td><td><code>COLIBRI_BOT_FEEDS_FILE</code></td></tr>
+    <tr><td><code>.clyde-announced</code></td><td>Which livestreams have already been announced.</td><td><code>COLIBRI_BOT_ANNOUNCED_FILE</code></td></tr>
+    <tr><td><code>.clyde-jetstream-cursor</code>, <code>.clyde-jetstream-posts-cursor</code></td><td>Where Clyde got to in the Bluesky event stream, so it can resume after a restart.</td><td><code>COLIBRI_BOT_JETSTREAM_CURSOR_FILE</code>, <code>COLIBRI_BOT_POSTS_CURSOR_FILE</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>Clyde signs in fresh each time it starts and doesn’t save its session.</p>
+
+<h2>Logs</h2>
+<p>If a space turns on logging, Clyde posts log lines into the space’s log channels, where anyone who can read those channels sees them. With every-message logging on, that includes the text of each message.</p>
+
+<h2>This website</h2>
+<p>This site is static. It sets no cookies, runs no analytics or tracking scripts, and loads no third-party fonts or assets.</p>

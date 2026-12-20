@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup · Clyde</title>
+<meta name="description" content="How a space admin runs Clyde, invites its bot account to a Colibri space, gives it permission to manage roles, and stores its settings.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Setup · Clyde">
+<meta property="og:description" content="How a space admin runs Clyde, invites its bot account to a Colibri space, gives it permission to manage roles, and stores its settings.">
+<meta property="og:image" content="assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Clyde logo, a speech bubble with a C, beside the words: Clyde, a general-purpose bot for Colibri Social.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="36" height="36">Clyde</a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="features.html">Features</a></li>
+        <li><a href="commands.html">Commands</a></li>
+        <li><a href="setup.html" aria-current="page">Setup</a></li>
+        <li><a href="not-portable.html">Not portable</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+<h1>Add Clyde to your space</h1>
+<p class="lede">Clyde is self-hosted: you run your own copy, signed in as a bot account you control, and invite that account to your space. This page is the short version. The <a href="https://github.com/ewanc26/clyde#setup">README’s setup</a> and <a href="https://github.com/ewanc26/clyde#running">running</a> sections have the details.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>Rust 1.80 or later, to build Clyde.</li>
+  <li>A separate account for the bot.</li>
+  <li>Admin rights in the Colibri space.</li>
+  <li>The roles you want Clyde to give must already exist. Clyde doesn’t create roles.</li>
+  <li>If you use the list role, the Bluesky list must be public.</li>
+</ul>
+
+<h2>1. Get Clyde</h2>
+<pre><code>git clone https://github.com/ewanc26/clyde
+cd clyde
+cargo build --release</code></pre>
+
+<h2>2. Configure it</h2>
+<p>Copy the example settings file and fill it in. Keep <code>.env</code> out of git: it holds the bot’s password.</p>
+<pre><code>cp .env.example .env</code></pre>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Variable</th><th scope="col">What it is</th></tr></thead>
+  <tbody>
+    <tr><td><code>COLIBRI_BOT_HANDLE</code></td><td>The bot account’s handle</td></tr>
+    <tr><td><code>COLIBRI_BOT_PASSWORD</code></td><td>The bot account’s password</td></tr>
+    <tr><td><code>COLIBRI_BOT_SPACE_DID</code></td><td>The ID of the space to manage (<code>did:plc:…</code>)</td></tr>
+    <tr><td><code>COLIBRI_BOT_LIST</code></td><td>The Bluesky list whose members get the list role</td></tr>
+    <tr><td><code>COLIBRI_BOT_ROLE_NAME</code></td><td>The list role’s exact name (default <code>Supporter</code>)</td></tr>
+    <tr><td><code>COLIBRI_BOT_INVITE</code></td><td>Optional: an invite link, used once to join the space</td></tr>
+    <tr><td><code>COLIBRI_BOT_DRY_RUN</code></td><td>Optional: <code>true</code> logs what Clyde would do and changes nothing</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The other variables are optional and listed in <a href="https://github.com/ewanc26/clyde/blob/main/.env.example"><code>.env.example</code></a>.</p>
+
+<h2>3. Invite the bot to your space</h2>
+<ol>
+  <li>In Colibri, create an invite link for your space.</li>
+  <li>Put it in <code>COLIBRI_BOT_INVITE</code>. Clyde joins with it the first time it starts. If the bot is already a member, it carries on.</li>
+</ol>
+
+<h2>4. Give the bot a role</h2>
+<p>Create a role for the bot that includes the <code>role.manage</code> permission, and place it <strong>above</strong> every role Clyde should give out. A bot can only manage roles below its own.</p>
+<p>Moderation, purge and lockdown also need the bot’s role to have permission to moderate members, apply labels and manage channels.</p>
+
+<h2>5. Store the space’s settings</h2>
+<p>Settings live in the bot’s own repository, one record per space. Start with the list role, then add what you need:</p>
+<pre><code>set -a; . ./.env; set +a
+./target/release/clyde settings set Supporter https://bsky.app/profile/you.example/lists/LIST_ID \
+  --welcome CHANNEL --log CHANNEL --join-role Member
+./target/release/clyde settings show</code></pre>
+<p>Every flag is in the <a href="commands.html#settings">settings reference</a>.</p>
+
+<h2>6. Run it</h2>
+<pre><code>./target/release/clyde              # the bot itself
+./target/release/clyde automod      # automod, if you use it
+./target/release/clyde jetstream    # livestream and Bluesky feed announcements, if you use them</code></pre>
+<p>Each runs until you stop it with Ctrl-C. Keep them running with your usual service manager, such as systemd. Restart Clyde after changing settings.</p>
+
+<p class="note">Try it safely first: set <code>COLIBRI_BOT_DRY_RUN=true</code> and Clyde logs every change it would make without sending any of them.</p>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Clyde is open source under the <a href="https://github.com/ewanc26/clyde/blob/main/LICENSE">MIT licence</a>.</span>
+    <a href="https://github.com/ewanc26/clyde">Source on GitHub</a>
+    <a href="https://github.com/ewanc26/clyde/issues">Issues</a>
+    <span>No cookies, no tracking.</span>
+  </div>
+</footer>
+</body>
+</html>

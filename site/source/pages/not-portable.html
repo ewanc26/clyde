@@ -1,0 +1,19 @@
+title: Not portable from Discord
+description: The Carl-bot features that have no Colibri equivalent, and what Clyde does instead.
+
+<h1>Not portable from Discord</h1>
+<p class="lede">Clyde follows Carl-bot where Colibri allows it. Some Carl-bot features have no Colibri equivalent, so Clyde doesn’t offer them.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Carl-bot feature</th><th scope="col">Why it can’t be ported</th><th scope="col">What to use instead</th></tr></thead>
+  <tbody>
+    <tr><td>Join DMs</td><td>Colibri has no endpoint for direct messages from a bot.</td><td>Greetings are posted in the welcome channel.</td></tr>
+    <tr><td>Timeouts and mutes</td><td>Colibri has no timeout endpoint.</td><td><code>clyde mod tempban</code> or a temporary role.</td></tr>
+    <tr><td>Embeds</td><td>Colibri has no embeds.</td><td>Rich text (Colibri facets), with <code>--rich</code>.</td></tr>
+    <tr><td>Voice, games and fun modules</td><td>Discord-specific.</td><td>Not planned.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>The full comparison with Carl-bot, module by module, is in <a href="https://github.com/ewanc26/clyde/blob/main/docs/carl-parity.md"><code>docs/carl-parity.md</code></a>.</p>

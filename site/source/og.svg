@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#111318"/>
+  <rect x="0" y="590" width="1200" height="40" fill="#4338ca"/>
+  <g transform="translate(110 175) scale(4.4)">
+    <rect width="64" height="64" rx="16" fill="#4338ca"/>
+    <path d="M14 18a6 6 0 0 1 6-6h24a6 6 0 0 1 6 6v18a6 6 0 0 1-6 6H28l-9 8v-8h1a6 6 0 0 1-6-6z" fill="#fff"/>
+    <path d="M40 22.5a9 9 0 1 0 0 9" fill="none" stroke="#4338ca" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+  <text x="440" y="290" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="120" font-weight="700" fill="#ffffff">Clyde</text>
+  <text x="444" y="370" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="38" fill="#c7cbe0">A general-purpose bot for Colibri Social</text>
+  <text x="444" y="425" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="30" fill="#a5b4fc">Roles · moderation · automod · logging</text>
+</svg>

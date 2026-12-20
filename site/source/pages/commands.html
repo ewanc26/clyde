@@ -1,0 +1,162 @@
+title: Commands
+description: Reference for Clyde's admin command line and its chat commands, taken from the source code.
+
+<h1>Commands</h1>
+<p class="lede">Clyde has two kinds of command. Admins run the <strong>command line</strong> on the machine where Clyde is installed. Members type <strong>chat commands</strong> in the space.</p>
+
+<nav aria-label="On this page">
+<ul class="toc">
+  <li><a href="#running">Running the bot</a></li>
+  <li><a href="#settings">settings</a></li>
+  <li><a href="#command">command and trigger</a></li>
+  <li><a href="#roles">rr, timedrole and temprole</a></li>
+  <li><a href="#repeater">repeater</a></li>
+  <li><a href="#feed">feed</a></li>
+  <li><a href="#levels">levels</a></li>
+  <li><a href="#suggest">suggest</a></li>
+  <li><a href="#mod">mod</a></li>
+  <li><a href="#chat">Chat commands</a></li>
+</ul>
+</nav>
+
+<p class="note">In the examples, <code>CHANNEL</code> is a channel reference (<code>at:space/…</code>), <code>DID</code> is an account’s ID (<code>did:plc:…</code>), and <code>...</code> means “one or more”. Durations look like <code>30s</code>, <code>2h30m</code>, <code>7d</code> or <code>1w</code>. Restart Clyde after changing settings, commands, triggers or roles.</p>
+
+<h2 id="running">Running the bot</h2>
+<pre><code>clyde                 # run the bot until stopped (same as: clyde run)
+clyde automod         # run automod enforcement
+clyde jetstream       # announce livestreams and Bluesky feed posts
+clyde avatar [FILE]   # draw the bot's avatar to a PNG; changes nothing
+clyde set-avatar      # set the bot's profile picture</code></pre>
+
+<h2 id="settings">settings</h2>
+<pre><code>clyde settings show
+clyde settings set ROLE LIST [flags]</code></pre>
+<p><code>ROLE</code> is the role given to members of the Bluesky list <code>LIST</code> (a <code>bsky.app</code> list link or an <code>at://</code> list URI). Each flag changes one setting, and anything you leave out keeps its stored value. Flags marked “repeatable” add an entry each time.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Flag</th><th scope="col">What it sets</th></tr></thead>
+  <tbody>
+    <tr><td><code>--announce CHANNEL</code></td><td>Channel for livestream announcements</td></tr>
+    <tr><td><code>--welcome CHANNEL</code></td><td>Channel for welcome messages</td></tr>
+    <tr><td><code>--welcome-message TEXT</code></td><td>Welcome template</td></tr>
+    <tr><td><code>--farewell CHANNEL</code></td><td>Channel for farewell and ban messages</td></tr>
+    <tr><td><code>--farewell-message TEXT</code></td><td>Farewell template</td></tr>
+    <tr><td><code>--ban-message TEXT</code></td><td>Message posted instead of the goodbye when a member is banned</td></tr>
+    <tr><td><code>--log CHANNEL</code></td><td>Default channel for all logs</td></tr>
+    <tr><td><code>--log-message-channel CHANNEL</code></td><td>Channel for message logs</td></tr>
+    <tr><td><code>--log-member-channel CHANNEL</code></td><td>Channel for role, member and moderation logs</td></tr>
+    <tr><td><code>--log-join-channel CHANNEL</code></td><td>Channel for join and leave logs</td></tr>
+    <tr><td><code>--log-server-channel CHANNEL</code></td><td>Channel for channel and role changes</td></tr>
+    <tr><td><code>--log-ignore-channel CHANNEL</code></td><td>A channel whose events aren’t logged (repeatable)</td></tr>
+    <tr><td><code>--log-ignore-member DID</code></td><td>A member whose events aren’t logged (repeatable)</td></tr>
+    <tr><td><code>--log-ignore-prefix PREFIX</code></td><td>Messages starting with this aren’t logged (repeatable)</td></tr>
+    <tr><td><code>--log-messages true|false</code></td><td>Also log every message</td></tr>
+    <tr><td><code>--join-role NAME</code></td><td>A role given to every joiner (repeatable)</td></tr>
+    <tr><td><code>--sticky-roles true|false</code></td><td>Restore roles on rejoin within 30 days</td></tr>
+    <tr><td><code>--sticky-blacklist NAME</code></td><td>A role sticky roles never restores (repeatable)</td></tr>
+    <tr><td><code>--automod-action log|hide|warn|kick|ban</code></td><td>What automod does on a hit (default <code>log</code>)</td></tr>
+    <tr><td><code>--automod-word WORD</code></td><td>An extra automod word (repeatable)</td></tr>
+    <tr><td><code>--automod-caps true|false</code></td><td>Turn the capitals rule on or off</td></tr>
+    <tr><td><code>--automod-links true|false</code></td><td>Turn the links rule on or off</td></tr>
+    <tr><td><code>--spam-max N</code></td><td>Messages allowed in the spam window (1 to 100, default 5)</td></tr>
+    <tr><td><code>--spam-window-secs N</code></td><td>Length of the spam window in seconds (1 to 3600, default 10)</td></tr>
+    <tr><td><code>--suggestions CHANNEL</code></td><td>Channel where <code>!suggest</code> posts</td></tr>
+    <tr><td><code>--suggestions-log CHANNEL</code></td><td>Channel where suggestion decisions are logged</td></tr>
+    <tr><td><code>--suggestions-anonymous true|false</code></td><td>Hide suggestion authors</td></tr>
+    <tr><td><code>--reports CHANNEL</code></td><td>Channel where <code>!report</code> posts</td></tr>
+    <tr><td><code>--starboard CHANNEL</code></td><td>Channel for starred messages</td></tr>
+    <tr><td><code>--starboard-emoji EMOJI</code></td><td>The emoji that counts as a star (default ⭐)</td></tr>
+    <tr><td><code>--starboard-threshold N</code></td><td>Stars needed (default 3)</td></tr>
+    <tr><td><code>--levels true|false</code></td><td>Turn on XP, <code>!rank</code> and <code>!leaderboard</code></td></tr>
+    <tr><td><code>--levels-xp-min N</code></td><td>Least XP per message (default 15)</td></tr>
+    <tr><td><code>--levels-xp-max N</code></td><td>Most XP per message (default 25)</td></tr>
+    <tr><td><code>--levels-cooldown SECONDS</code></td><td>Seconds between XP awards per member (default 60)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="command">command and trigger</h2>
+<pre><code>clyde command list
+clyde command add NAME REPLY... [--rich]
+clyde command remove NAME
+clyde trigger list
+clyde trigger add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHANNEL]... [--role ROLE]... [--rich]
+clyde trigger remove PHRASE</code></pre>
+<p>Adding a command or trigger with an existing name replaces it. <code>--rich</code> posts the reply as rich text.</p>
+
+<h2 id="roles">rr, timedrole and temprole</h2>
+<pre><code>clyde rr list
+clyde rr add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding]
+clyde rr panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...]
+clyde rr remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]
+clyde timedrole list
+clyde timedrole add DELAY ROLE...
+clyde timedrole remove ROLE...
+clyde temprole add DID DURATION ROLE...
+clyde temprole list
+clyde temprole cancel ID</code></pre>
+
+<h2 id="repeater">repeater</h2>
+<pre><code>clyde repeater list
+clyde repeater add NAME CHANNEL INTERVAL TEXT... [--rich] [--disabled]
+clyde repeater edit NAME [--channel CHANNEL] [--interval INTERVAL] [--text TEXT...] [--rich|--plain] [--enable|--disable]
+clyde repeater enable NAME
+clyde repeater disable NAME
+clyde repeater remove NAME</code></pre>
+
+<h2 id="feed">feed</h2>
+<pre><code>clyde feed list
+clyde feed add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] [--disabled]
+clyde feed edit NAME [--channel CHANNEL] [--kind rss|bluesky] [--source SOURCE] [--mention TEXT|--clear-mention] [--role ROLE|--clear-role] [--enable|--disable]
+clyde feed enable NAME
+clyde feed disable NAME
+clyde feed remove NAME</code></pre>
+<p><code>SOURCE</code> is a feed URL for <code>rss</code>, or an account handle or DID for <code>bluesky</code>.</p>
+
+<h2 id="levels">levels</h2>
+<pre><code>clyde levels list
+clyde levels reward add LEVEL ROLE...
+clyde levels reward remove LEVEL</code></pre>
+
+<h2 id="suggest">suggest</h2>
+<pre><code>clyde suggest list
+clyde suggest show ID
+clyde suggest decide ID STATUS [REASON...]</code></pre>
+<p><code>STATUS</code> is <code>open</code>, <code>approved</code>, <code>denied</code>, <code>considered</code> or <code>implemented</code>. <code>list</code> and <code>show</code> include the 👍 and 👎 counts.</p>
+
+<h2 id="mod">mod</h2>
+<pre><code>clyde mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]
+clyde mod tempban DID DURATION [REASON...] [--hide-messages]
+clyde mod warns [DID]
+clyde mod removewarn RKEY
+clyde mod clearwarns DID
+clyde mod notes [DID]
+clyde mod addnote DID NOTE...
+clyde mod removenote RKEY
+clyde mod purge CHANNEL [--author DID] [--links] [--limit N]
+clyde mod lockdown CHANNEL
+clyde mod unlockdown CHANNEL</code></pre>
+<p><code>--hide-messages</code> also hides the member’s messages when used with <code>ban</code> or <code>tempban</code>. <code>purge</code> hides up to 50 messages by default (<code>--limit</code> 1 to 100).</p>
+
+<h2 id="chat">Chat commands</h2>
+<p>Members type these in any channel Clyde watches.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>!ping</code></td><td>Replies “Pong!”</td></tr>
+    <tr><td><code>!help</code></td><td>Lists the built-in commands and the space’s custom commands</td></tr>
+    <tr><td><code>!userinfo [DID]</code></td><td>Shows a member’s roles (also <code>!memberinfo</code>)</td></tr>
+    <tr><td><code>!roles</code></td><td>Lists the space’s roles</td></tr>
+    <tr><td><code>!spaceinfo</code></td><td>Shows member, role and channel counts</td></tr>
+    <tr><td><code>!testgreet [DID]</code></td><td>Previews the welcome message</td></tr>
+    <tr><td><code>!role add|remove DID ROLE...</code></td><td>Adds or removes roles (needs permission to manage roles)</td></tr>
+    <tr><td><code>!role list [DID]</code></td><td>Lists the space’s roles, or one member’s</td></tr>
+    <tr><td><code>!rank [DID]</code></td><td>Shows level, XP and rank (also <code>!level</code>)</td></tr>
+    <tr><td><code>!leaderboard</code></td><td>Shows the top 10 by XP (also <code>!lb</code>, <code>!levels</code>)</td></tr>
+    <tr><td><code>!suggest TEXT</code></td><td>Posts a suggestion to the suggestions channel</td></tr>
+    <tr><td><code>!report [MESSAGE_URI] REASON...</code></td><td>Sends a report to the reports channel</td></tr>
+    <tr><td><code>!name</code></td><td>Any custom command the space has added</td></tr>
+  </tbody>
+</table>
+</div>

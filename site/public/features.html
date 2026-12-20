@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features · Clyde</title>
+<meta name="description" content="Everything Clyde can do in a Colibri space: roles, greetings, moderation, automod, logging, levels, suggestions, starboard, feeds and livestream announcements.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Features · Clyde">
+<meta property="og:description" content="Everything Clyde can do in a Colibri space: roles, greetings, moderation, automod, logging, levels, suggestions, starboard, feeds and livestream announcements.">
+<meta property="og:image" content="assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Clyde logo, a speech bubble with a C, beside the words: Clyde, a general-purpose bot for Colibri Social.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="36" height="36">Clyde</a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="features.html" aria-current="page">Features</a></li>
+        <li><a href="commands.html">Commands</a></li>
+        <li><a href="setup.html">Setup</a></li>
+        <li><a href="not-portable.html">Not portable</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+<h1>Features</h1>
+<p class="lede">Each feature is set per space and stored in the bot’s own repository. Most are off until you turn them on. Clyde reads its settings when it starts, so restart it after a change.</p>
+
+<nav aria-label="On this page">
+<ul class="toc">
+  <li><a href="#roles">Join, list and sticky roles</a></li>
+  <li><a href="#greetings">Greetings, farewells and ban messages</a></li>
+  <li><a href="#reaction-roles">Reaction roles</a></li>
+  <li><a href="#timed">Timed and temporary roles</a></li>
+  <li><a href="#repeaters">Repeaters</a></li>
+  <li><a href="#feeds">Feeds and notifications</a></li>
+  <li><a href="#levels">Levels and XP</a></li>
+  <li><a href="#suggestions">Suggestions with votes</a></li>
+  <li><a href="#starboard">Starboard</a></li>
+  <li><a href="#moderation">Moderation</a></li>
+  <li><a href="#automod">Automod</a></li>
+  <li><a href="#logging">Logging</a></li>
+  <li><a href="#custom">Custom commands and triggers</a></li>
+  <li><a href="#utility">Utility commands</a></li>
+  <li><a href="#livestreams">Streamplace livestream announcements</a></li>
+</ul>
+</nav>
+
+<h2 id="roles">Join, list and sticky roles</h2>
+<ul>
+  <li><strong>Join roles:</strong> roles you name are given to every member who joins.</li>
+  <li><strong>List role:</strong> members of a public Bluesky list get a role as soon as they join. Every 15 minutes (you can change this), Clyde also checks the whole space and gives the role to any listed member who lacks it, which catches joins while it was offline. It only grants: taking someone off the list doesn’t remove the role.</li>
+  <li><strong>Sticky roles:</strong> when on, a member who leaves and rejoins within 30 days gets their roles back. You can name roles that are never restored.</li>
+</ul>
+
+<h2 id="greetings">Greetings, farewells and ban messages</h2>
+<ul>
+  <li>Welcome and farewell messages, posted in the channels you choose when someone joins or leaves.</li>
+  <li>Templates support variables such as <code>{user}</code> and <code>{space}</code>, and random choices like <code>{random: Hi ~ Hello}</code>.</li>
+  <li>A ban message, posted in the farewell channel when a member is banned, in place of their goodbye.</li>
+  <li><code>!testgreet</code> previews the welcome message.</li>
+</ul>
+
+<h2 id="reaction-roles">Reaction roles</h2>
+<p>Members pick up roles by reacting to a message. Clyde can post a panel message for you. Each binding uses one of five modes:</p>
+<ul>
+  <li><code>normal</code>: react to get the role, remove the reaction to lose it.</li>
+  <li><code>reversed</code>: reacting removes the role, and removing the reaction gives it back.</li>
+  <li><code>verify</code>: reacting grants the role, and removing the reaction does nothing.</li>
+  <li><code>unique</code>: only one role from the panel at a time.</li>
+  <li><code>binding</code>: the first choice is final.</li>
+</ul>
+
+<h2 id="timed">Timed and temporary roles</h2>
+<ul>
+  <li><strong>Timed roles:</strong> join roles given after a delay, such as a “Regular” role a week after joining.</li>
+  <li><strong>Temporary roles:</strong> a role that is taken away again after a set time.</li>
+  <li><strong>Tempban:</strong> a ban that lifts itself after a set time.</li>
+</ul>
+<p>Durations look like <code>30s</code>, <code>2h30m</code>, <code>7d</code> or <code>1w</code>. Pending tasks are saved, so they survive a restart.</p>
+
+<h2 id="repeaters">Repeaters</h2>
+<p>Messages posted to a channel on a schedule, such as a weekly reminder. They support template variables and optional rich text, and can be paused and resumed. After a restart, a repeater carries on its schedule without posting twice or posting a backlog.</p>
+
+<h2 id="feeds">Feeds and notifications</h2>
+<p>Subscribe a channel to an RSS or Atom feed, or to a Bluesky account. New items are posted with their title and link, with an optional mention or role ping. Items already in a feed when you subscribe aren’t posted, and Clyde remembers what it has posted so restarts don’t repeat anything. RSS feeds are checked every 5 minutes.</p>
+
+<h2 id="levels">Levels and XP</h2>
+<ul>
+  <li>Opt in per space. Each message earns 15 to 25 XP by default, with a 60-second cooldown per member, so fast messages don’t farm XP. All three numbers are adjustable.</li>
+  <li>Level <em>n</em> needs 100 × <em>n</em>² XP in total: level 1 at 100 XP, level 2 at 400.</li>
+  <li>Role rewards at the levels you choose.</li>
+  <li><code>!rank</code> shows a member’s level and progress, and <code>!leaderboard</code> shows the top 10.</li>
+</ul>
+
+<h2 id="suggestions">Suggestions with votes</h2>
+<p>Members post ideas with <code>!suggest</code>. Clyde posts each one to the suggestions channel with 👍 and 👎 reactions, and keeps a record of it. Moderators see the vote counts and set a status: open, approved, denied, considered or implemented. Decisions can be logged to a channel, and suggestions can be anonymous. Votes don’t change the status on their own.</p>
+
+<h2 id="starboard">Starboard</h2>
+<p>When a message gets enough star reactions (3 ⭐ by default), Clyde copies it into the starboard channel. The copy updates as stars change and goes away if the original is deleted. The channel, emoji and threshold are yours to set.</p>
+
+<h2 id="moderation">Moderation</h2>
+<ul>
+  <li><strong>Actions:</strong> warn, kick, ban, unban, softban and tempban, each with an optional reason. Bans can also hide the member’s messages.</li>
+  <li><strong>Case records:</strong> every action is recorded in the bot’s repository. List a member’s warnings, remove one, or clear them all.</li>
+  <li><strong>Member notes:</strong> notes about a member, for moderators. Like case records, they are stored in the bot’s repository, which anyone can read. See <a href="privacy.html">Privacy and data</a>.</li>
+  <li><strong>Reports:</strong> members report a message or problem with <code>!report</code>, which goes to a reports channel.</li>
+  <li><strong>Purge:</strong> hide a channel’s recent messages, filtered by author or by links.</li>
+  <li><strong>Lockdown:</strong> stop the default role posting in a channel, and lift it again.</li>
+</ul>
+<p>Colibri hides messages with a moderation label rather than deleting them, because only a message’s author can delete it.</p>
+
+<h2 id="automod">Automod</h2>
+<p>Automod checks each message against these rules:</p>
+<ul>
+  <li><strong>Words:</strong> a list of whole words, matched without regard to case.</li>
+  <li><strong>Spam:</strong> too many messages from one member in a short time. The default is more than 5 in 10 seconds, and both numbers are adjustable.</li>
+  <li><strong>Capitals:</strong> a long message written mostly in capitals. Off unless you turn it on.</li>
+  <li><strong>Links:</strong> a message with more than 3 links. Off unless you turn it on.</li>
+</ul>
+<p>You choose what happens on a hit: <code>log</code> (the default), <code>hide</code>, <code>warn</code>, <code>kick</code> or <code>ban</code>.</p>
+
+<h2 id="logging">Logging</h2>
+<p>Clyde can log joins and leaves, role and member changes, kicks, bans and unbans, channel and role changes, and message edits and deletes. You can send each kind to its own channel, or send everything to one. Every-message logging is available too, and is off by default.</p>
+<p>Ignore lists skip chosen channels, members, or messages that start with a prefix. Clyde keeps recent message text so an edit or delete log can show what the message said, even across a restart.</p>
+
+<h2 id="custom">Custom commands and triggers</h2>
+<ul>
+  <li><strong>Commands:</strong> <code>!name</code> replies you define, such as <code>!rules</code>.</li>
+  <li><strong>Triggers:</strong> replies to keywords, matching anywhere in a message, the whole message, or its start. Each trigger can be limited to certain channels or roles.</li>
+  <li><strong>Templates:</strong> variables such as <code>{user}</code>, <code>{user.roles}</code>, <code>{channel.name}</code> and <code>{member_count}</code>, plus random choices, <code>{if: …}</code> conditions and <code>{math: …}</code>.</li>
+  <li><strong>Rich text:</strong> optional headings, lists, bold, italics, code, spoilers and links.</li>
+</ul>
+
+<h2 id="utility">Utility commands</h2>
+<p><code>!ping</code>, <code>!help</code>, <code>!userinfo</code>, <code>!roles</code>, <code>!spaceinfo</code> and <code>!role add|remove|list</code>. Role changes check that the person asking has permission to manage roles and outranks the member and the roles involved. See <a href="commands.html#chat">chat commands</a>.</p>
+
+<h2 id="livestreams">Streamplace livestream announcements</h2>
+<p>When an account on your follow list goes live on Streamplace, Clyde posts the stream’s title and link in your announcement channel. Each stream is announced once, and Clyde remembers this across restarts. The follow list is a Bluesky list plus any accounts you add.</p>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Clyde is open source under the <a href="https://github.com/ewanc26/clyde/blob/main/LICENSE">MIT licence</a>.</span>
+    <a href="https://github.com/ewanc26/clyde">Source on GitHub</a>
+    <a href="https://github.com/ewanc26/clyde/issues">Issues</a>
+    <span>No cookies, no tracking.</span>
+  </div>
+</footer>
+</body>
+</html>
