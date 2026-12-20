@@ -450,6 +450,10 @@
           "maxLength": 100,
           "minLength": 1,
           "description": "Optional role name mentioned with each new item."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the feed subscription is active. Defaults to true when absent."
         }
       }
     }

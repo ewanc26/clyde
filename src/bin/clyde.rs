@@ -13,7 +13,7 @@
 //!   clyde timedrole list|add|remove delayed join roles
 //!   clyde temprole add|list|cancel temporary roles
 //!   clyde repeater list|add|remove repeating scheduled messages
-//!   clyde feed list|add|remove external RSS/Atom and Bluesky feeds
+//!   clyde feed list|add|edit|enable|disable|remove external RSS/Atom and Bluesky feeds
 //!   clyde levels list|reward add|remove levels and XP settings
 //!   clyde suggest list|show|decide member suggestions
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
@@ -116,7 +116,10 @@ async fn jetstream_listen() -> Result<()> {
         .sync(&cfg.space_did, &feed_settings, !session.dry_run)
         .with_context(|| format!("could not save feed state to {}", feeds_file.display()))?;
     let mut post_feeds: Vec<(settings::Feed, String)> = Vec::new();
-    for feed in feed_settings.iter().filter(|feed| feed.kind == settings::FeedKind::Bluesky) {
+    for feed in feed_settings
+        .iter()
+        .filter(|feed| feed.enabled && feed.kind == settings::FeedKind::Bluesky)
+    {
         let resolved = if feed.source.starts_with("did:") {
             Ok(feed.source.clone())
         } else {
@@ -225,7 +228,7 @@ async fn handle_feed_post(
     if post.is_reply || post.text.trim().is_empty() {
         return;
     }
-    for (feed, _) in post_feeds.iter().filter(|(_, did)| did == &post.did) {
+    for (feed, _) in post_feeds.iter().filter(|(feed, did)| feed.enabled && did == &post.did) {
         if feed_state.is_seen(&cfg.space_did, &feed.name, &post.uri) {
             log(&format!("already posted feed item {} for {}", post.uri, feed.name));
             continue;
@@ -1416,15 +1419,16 @@ async fn repeater_command(args: &[String]) -> Result<()> {
 }
 
 /// `clyde feed list`, `clyde feed add NAME CHANNEL SOURCE [--kind rss|bluesky]
-/// [--mention TEXT] [--role ROLE]` and `clyde feed remove NAME`. Feeds live in
-/// the space's settings record.
+/// [--mention TEXT] [--role ROLE] [--disabled]`, `clyde feed edit NAME ...`,
+/// `clyde feed enable NAME`, `clyde feed disable NAME` and
+/// `clyde feed remove NAME`. Feeds live in the space's settings record.
 async fn feed_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde feed list | add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] | remove NAME";
+    let usage = "usage: clyde feed list | add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] [--disabled] | edit NAME [--channel CHANNEL] [--kind rss|bluesky] [--source SOURCE] [--mention TEXT|--clear-mention] [--role ROLE|--clear-role] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
@@ -1439,7 +1443,16 @@ async fn feed_command(args: &[String]) -> Result<()> {
                     extras.push(format!("role: {role}"));
                 }
                 let suffix = if extras.is_empty() { String::new() } else { format!("  {}", extras.join("  ")) };
-                println!("{}  {}  {}  {}{}", feed.name, feed.kind.as_str(), feed.channel, feed.source, suffix);
+                let marker = if feed.enabled { String::new() } else { "[disabled] ".to_string() };
+                println!(
+                    "{}  {}  {}  {}{}{}",
+                    feed.name,
+                    feed.kind.as_str(),
+                    feed.channel,
+                    marker,
+                    feed.source,
+                    suffix
+                );
             }
             return Ok(());
         }
@@ -1447,6 +1460,7 @@ async fn feed_command(args: &[String]) -> Result<()> {
             let mut kind: Option<settings::FeedKind> = None;
             let mut mention: Option<String> = None;
             let mut role: Option<String> = None;
+            let mut disabled = false;
             let mut rest: Vec<String> = Vec::new();
             let mut i = 1;
             while i < args.len() {
@@ -1468,6 +1482,10 @@ async fn feed_command(args: &[String]) -> Result<()> {
                     "--role" => {
                         i += 1;
                         role = Some(args.get(i).ok_or_else(|| anyhow!("--role needs a role name"))?.clone());
+                        i += 1;
+                    }
+                    "--disabled" => {
+                        disabled = true;
                         i += 1;
                     }
                     _ => {
@@ -1492,10 +1510,119 @@ async fn feed_command(args: &[String]) -> Result<()> {
                 channel: (*channel).to_string(),
                 mention,
                 role,
+                enabled: !disabled,
             });
             stored.feeds.sort_by(|a, b| a.name.cmp(&b.name));
             settings::put(&client, &session, &stored).await?;
             format!("feed {name}")
+        }
+        Some("edit") => {
+            let Some(raw_name) = args.get(1) else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let mut channel: Option<String> = None;
+            let mut kind: Option<settings::FeedKind> = None;
+            let mut source: Option<String> = None;
+            let mut mention: Option<Option<String>> = None;
+            let mut role: Option<Option<String>> = None;
+            let mut enabled: Option<bool> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--channel" => {
+                        i += 1;
+                        channel = Some(args.get(i).ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?.clone());
+                        i += 1;
+                    }
+                    "--kind" => {
+                        i += 1;
+                        let value = args.get(i).ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
+                        kind = Some(
+                            settings::FeedKind::parse(value)
+                                .ok_or_else(|| anyhow!("--kind takes rss or bluesky"))?,
+                        );
+                        i += 1;
+                    }
+                    "--source" => {
+                        i += 1;
+                        source = Some(args.get(i).ok_or_else(|| anyhow!("--source needs a URL, handle or DID"))?.clone());
+                        i += 1;
+                    }
+                    "--mention" => {
+                        i += 1;
+                        mention = Some(Some(
+                            args.get(i).ok_or_else(|| anyhow!("--mention needs a value"))?.clone(),
+                        ));
+                        i += 1;
+                    }
+                    "--clear-mention" => {
+                        mention = Some(None);
+                        i += 1;
+                    }
+                    "--role" => {
+                        i += 1;
+                        role = Some(Some(
+                            args.get(i).ok_or_else(|| anyhow!("--role needs a role name"))?.clone(),
+                        ));
+                        i += 1;
+                    }
+                    "--clear-role" => {
+                        role = Some(None);
+                        i += 1;
+                    }
+                    "--enable" => {
+                        enabled = Some(true);
+                        i += 1;
+                    }
+                    "--disable" => {
+                        enabled = Some(false);
+                        i += 1;
+                    }
+                    other => bail!("unknown feed edit option \"{other}\"; {usage}"),
+                }
+            }
+            if channel.is_none()
+                && kind.is_none()
+                && source.is_none()
+                && mention.is_none()
+                && role.is_none()
+                && enabled.is_none()
+            {
+                bail!("no changes given; {usage}");
+            }
+            let Some(feed) = stored.feeds.iter_mut().find(|f| f.name == name) else {
+                bail!("no feed named {name}");
+            };
+            if let Some(channel) = channel {
+                feed.channel = channel;
+            }
+            if let Some(kind) = kind {
+                feed.kind = kind;
+            }
+            if let Some(source) = source {
+                feed.source = source;
+            }
+            if let Some(mention) = mention {
+                feed.mention = mention;
+            }
+            if let Some(role) = role {
+                feed.role = role;
+            }
+            if let Some(enabled) = enabled {
+                feed.enabled = enabled;
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("feed {name}")
+        }
+        Some(sub) if sub == "enable" || sub == "disable" => {
+            let [_, raw_name] = args else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let turn_on = sub == "enable";
+            let Some(feed) = stored.feeds.iter_mut().find(|f| f.name == name) else {
+                bail!("no feed named {name}");
+            };
+            feed.enabled = turn_on;
+            settings::put(&client, &session, &stored).await?;
+            format!("{} feed {name}", if turn_on { "enabled" } else { "disabled" })
         }
         Some("remove") => {
             let [_, raw_name] = args else { bail!("{usage}") };
@@ -2444,15 +2571,16 @@ async fn run_due_repeaters(bot: &mut Bot) {
     }
 }
 
-/// Polls RSS and Atom subscriptions for new items. A subscription's first
-/// successful fetch seeds its seen IDs without posting so existing items are
-/// not announced in a burst. Failed fetches and posts leave items unseen for
-/// the next tick; dry runs log intended posts and keep state in memory only.
+/// Polls enabled RSS and Atom subscriptions for new items. A subscription's
+/// first successful fetch seeds its seen IDs without posting so existing items
+/// are not announced in a burst. Disabled subscriptions are skipped. Failed
+/// fetches and posts leave items unseen for the next tick; dry runs log
+/// intended posts and keep state in memory only.
 async fn poll_feeds(bot: &mut Bot) {
     let subscriptions: Vec<settings::Feed> = bot
         .feeds
         .iter()
-        .filter(|feed| feed.kind == settings::FeedKind::Rss)
+        .filter(|feed| feed.enabled && feed.kind == settings::FeedKind::Rss)
         .cloned()
         .collect();
     for feed in subscriptions {

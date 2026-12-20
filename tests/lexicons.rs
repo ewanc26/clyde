@@ -109,6 +109,7 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
                 channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
                 mention: Some("@updates".into()),
                 role: Some("Supporter".into()),
+                enabled: true,
             },
             clyde::settings::Feed {
                 name: "alice".into(),
@@ -117,6 +118,7 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
                 channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
                 mention: None,
                 role: None,
+                enabled: false,
             },
         ],
         levels_enabled: true,

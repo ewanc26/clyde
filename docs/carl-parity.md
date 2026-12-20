@@ -274,11 +274,12 @@ modules onto what a Colibri space bot can do.
 - Per-space feed subscriptions live in the settings `feeds` array. Each feed
   has a unique lowercase `name`, a `kind` (`rss` for RSS or Atom, `bluesky` for
   account posts), a `source` (`http(s)` feed URL or a Bluesky handle/DID), a
-  `channel` space-ref and optional `mention` text or `role` name prefixed to
-  each announcement. `clyde feed list` shows them, `feed add NAME CHANNEL
-  SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE]` adds or replaces
-  one (kind is inferred from the source when omitted) and `feed remove NAME`
-  deletes one.
+  `channel` space-ref, optional `mention` text or `role` name prefixed to each
+  announcement and an optional `enabled` flag (default true). `clyde feed list`
+  shows them, `feed add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention
+  TEXT] [--role ROLE] [--disabled]` adds or replaces one (kind is inferred from
+  the source when omitted), and `feed edit`, `feed enable|disable` and `feed
+  remove NAME` manage existing subscriptions.
 - RSS/Atom parsing covers RSS 2.0 `<item>` entries (`title`, `link`, `guid`,
   `pubDate`, `description`) and Atom `<entry>` entries (`id`, `title`,
   alternate `link`, `published`/`updated`, `summary`/`content`), decoding XML
@@ -303,6 +304,22 @@ modules onto what a Colibri space bot can do.
   writing the state file. Unit tests cover RSS/Atom parsing, formatting,
   persisted dedupe state, Jetstream post parsing and subscription URLs, and
   settings/lexicon validation.
+
+## Feed subscription controls
+
+- Feed subscriptions support optional `enabled` (default true, omitted from the
+  stored record when true so older records stay unchanged). `clyde feed list`
+  marks paused feeds `[disabled]`, `feed add ... [--disabled]` creates a paused
+  subscription, `feed edit NAME [--channel CHANNEL] [--kind rss|bluesky]
+  [--source SOURCE] [--mention TEXT|--clear-mention] [--role ROLE|--clear-role]
+  [--enable|--disable]` edits any combination of fields, and `feed enable NAME`
+  / `feed disable NAME` toggle it directly.
+- Disabled feeds are skipped by `clyde run` RSS polling and by the `clyde
+  jetstream` Bluesky post listener. Their dedupe state is retained, so
+  re-enabling resumes without duplicating already-seen items; unseen RSS items
+  that arrived while disabled can be posted after re-enabling.
+- The settings lexicon and validation/round-trip tests cover the `enabled`
+  default and disabled serialization for feeds.
 
 ## Open issues
 

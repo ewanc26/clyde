@@ -537,6 +537,7 @@ mod tests {
             channel: CHANNEL.into(),
             mention: None,
             role: None,
+            enabled: true,
         }
     }
 

@@ -111,11 +111,11 @@ pub struct TimedRole {
     pub delay_seconds: u64,
 }
 
-fn default_repeater_enabled() -> bool {
+fn default_enabled() -> bool {
     true
 }
 
-fn repeater_enabled_default(enabled: &bool) -> bool {
+fn enabled_default(enabled: &bool) -> bool {
     *enabled
 }
 
@@ -135,7 +135,7 @@ pub struct Repeater {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rich: bool,
     /// Whether the repeater is active. Defaults to true when absent.
-    #[serde(default = "default_repeater_enabled", skip_serializing_if = "repeater_enabled_default")]
+    #[serde(default = "default_enabled", skip_serializing_if = "enabled_default")]
     pub enabled: bool,
 }
 
@@ -185,6 +185,9 @@ pub struct Feed {
     /// Optional role name mentioned with each new item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// Whether the feed subscription is active. Defaults to true when absent.
+    #[serde(default = "default_enabled", skip_serializing_if = "enabled_default")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1167,6 +1170,7 @@ mod tests {
             channel: channel.into(),
             mention: Some("@updates".into()),
             role: Some("Supporter".into()),
+            enabled: true,
         });
         s.feeds.push(Feed {
             name: "alice".into(),
@@ -1175,11 +1179,14 @@ mod tests {
             channel: channel.into(),
             mention: None,
             role: None,
+            enabled: false,
         });
         assert!(s.validate().is_ok());
         let record = s.to_record();
         assert_eq!(record["feeds"][0]["kind"], "rss");
         assert_eq!(record["feeds"][1]["kind"], "bluesky");
+        assert!(record["feeds"][0].get("enabled").is_none(), "enabled=true is omitted");
+        assert_eq!(record["feeds"][1]["enabled"], false);
         assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
 
         let legacy = json!({
@@ -1188,6 +1195,20 @@ mod tests {
             "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
         });
         assert!(SpaceSettings::from_record(&legacy).unwrap().feeds.is_empty());
+
+        let legacy_feed = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc",
+            "feeds": [{
+                "name": "blog",
+                "kind": "rss",
+                "source": "https://example.test/feed.xml",
+                "channel": channel
+            }]
+        });
+        let decoded = SpaceSettings::from_record(&legacy_feed).unwrap();
+        assert!(decoded.feeds[0].enabled);
 
         let mut bad = s.clone();
         bad.feeds[0].name = "Bad Name".into();
