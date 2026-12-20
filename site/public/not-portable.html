@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Not portable from Discord · Clyde</title>
+<meta name="description" content="The Carl-bot features that have no Colibri equivalent, and what Clyde does instead.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Not portable from Discord · Clyde">
+<meta property="og:description" content="The Carl-bot features that have no Colibri equivalent, and what Clyde does instead.">
+<meta property="og:image" content="assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Clyde logo, a speech bubble with a C, beside the words: Clyde, a general-purpose bot for Colibri Social.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="36" height="36">Clyde</a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="features.html">Features</a></li>
+        <li><a href="commands.html">Commands</a></li>
+        <li><a href="setup.html">Setup</a></li>
+        <li><a href="not-portable.html" aria-current="page">Not portable</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+<h1>Not portable from Discord</h1>
+<p class="lede">Clyde follows Carl-bot where Colibri allows it. Some Carl-bot features have no Colibri equivalent, so Clyde doesn’t offer them.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Carl-bot feature</th><th scope="col">Why it can’t be ported</th><th scope="col">What to use instead</th></tr></thead>
+  <tbody>
+    <tr><td>Join DMs</td><td>Colibri has no endpoint for direct messages from a bot.</td><td>Greetings are posted in the welcome channel.</td></tr>
+    <tr><td>Timeouts and mutes</td><td>Colibri has no timeout endpoint.</td><td><code>clyde mod tempban</code> or a temporary role.</td></tr>
+    <tr><td>Embeds</td><td>Colibri has no embeds.</td><td>Rich text (Colibri facets), with <code>--rich</code>.</td></tr>
+    <tr><td>Voice, games and fun modules</td><td>Discord-specific.</td><td>Not planned.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>The full comparison with Carl-bot, module by module, is in <a href="https://github.com/ewanc26/clyde/blob/main/docs/carl-parity.md"><code>docs/carl-parity.md</code></a>.</p>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Clyde is open source under the <a href="https://github.com/ewanc26/clyde/blob/main/LICENSE">MIT licence</a>.</span>
+    <a href="https://github.com/ewanc26/clyde">Source on GitHub</a>
+    <a href="https://github.com/ewanc26/clyde/issues">Issues</a>
+    <span>No cookies, no tracking.</span>
+  </div>
+</footer>
+</body>
+</html>
