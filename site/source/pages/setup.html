@@ -55,7 +55,11 @@ cargo build --release</code></pre>
 ./target/release/clyde settings show</code></pre>
 <p>Every flag is in the <a href="commands.html#settings">settings reference</a>.</p>
 
-<h2>6. Run it</h2>
+<h2>6. Check the setup</h2>
+<pre><code>./target/release/clyde doctor</code></pre>
+<p><code>doctor</code> changes nothing. It checks that the bot can sign in, is a member of the space and holds <code>role.manage</code>; that the stored settings are valid, every role they name exists below the bot’s highest role, and every channel they name is a text channel of the space; and that the events socket and Jetstream connect. It exits with an error if anything fails, so run it again after fixing what it reports.</p>
+
+<h2>7. Run it</h2>
 <pre><code>./target/release/clyde              # the bot itself
 ./target/release/clyde automod      # automod, if you use it
 ./target/release/clyde jetstream    # livestream and Bluesky feed announcements, if you use them</code></pre>

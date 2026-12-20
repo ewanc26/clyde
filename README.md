@@ -54,6 +54,15 @@ cp .env.example .env   # then fill it in; keep .env out of git
 
 Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger`, `repeater` and `feed` commands (see Running). The bot signs in fresh on each start and writes no session file.
 
+Check the setup before the first run, and again whenever something stops working:
+
+```sh
+set -a; . ./.env; set +a
+cargo run --release -- doctor
+```
+
+`doctor` changes nothing. It reports whether the bot can sign in, is a member of the space, holds `role.manage`, has valid stored settings whose roles exist below the bot's highest role and whose channels are text channels of the space, and can reach the events socket and Jetstream. It exits non-zero when a check fails.
+
 ## Running
 
 ```sh
@@ -126,6 +135,9 @@ cargo run --release -- mod removenote RKEY
 cargo run --release -- mod purge CHANNEL [--author DID] [--links] [--limit N]
 cargo run --release -- mod lockdown CHANNEL
 cargo run --release -- mod unlockdown CHANNEL
+
+# Setup check
+cargo run --release -- doctor            # reads only; exits non-zero when a check fails
 
 # Avatar
 cargo run --release -- avatar [FILE]   # writes FILE (default avatar.png); changes nothing

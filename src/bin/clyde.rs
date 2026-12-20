@@ -3,6 +3,7 @@
 //!   clyde              run the role bot until stopped
 //!   clyde avatar FILE  write the account's generated avatar to FILE (changes nothing)
 //!   clyde set-avatar   set the bot's profile picture to the Clyde logo
+//!   clyde doctor       check the setup: sign-in, membership, permissions, settings, sockets (changes nothing)
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 //!   clyde mod ACTION DID [REASON] warn, kick, ban, unban or softban a member and log a case
 //!   clyde mod warns [DID] | removewarn RKEY | clearwarns DID
@@ -66,6 +67,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("doctor") => doctor_command().await,
         Some("jetstream") => jetstream_listen().await,
         Some("settings") => settings_command(&args[1..]).await,
         Some("command") => command_command(&args[1..]).await,
@@ -1818,6 +1820,82 @@ async fn suggestion_votes(client: &reqwest::Client, session: &Session, suggestio
 }
 
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.
+/// Checks the setup and prints a report. Reads only; exits non-zero when a check fails.
+async fn doctor_command() -> Result<()> {
+    use clyde::doctor::{self, Check};
+    let mut checks: Vec<Check> = Vec::new();
+    let cfg: Config = match config::from_env() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            println!("{}", doctor::format_report(&[Check::fail("configuration", format!("{e:#}"))]));
+            std::process::exit(1);
+        }
+    };
+    checks.push(Check::pass("configuration", format!("space {}", cfg.space_did)));
+    let client = http(cfg.ca_file.as_deref())?;
+    let session = match colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await {
+        Ok(mut session) => {
+            session.appview_did = cfg.appview_did.clone();
+            session.dry_run = cfg.dry_run;
+            checks.push(Check::pass("sign-in", format!("{} on {}", session.did, session.pds)));
+            Some(session)
+        }
+        Err(e) => {
+            checks.push(Check::fail("sign-in", format!("{e:#}")));
+            None
+        }
+    };
+
+    if let Some(session) = &session {
+        match (
+            colibri::list_members(&client, session, &cfg.space_did).await,
+            colibri::list_roles(&client, session, &cfg.space_did).await,
+        ) {
+            (Ok(members), Ok(roles)) => {
+                let (membership, bot_roles) = doctor::check_membership(&members, &session.did);
+                checks.push(membership);
+                if let Some(bot_roles) = &bot_roles {
+                    checks.push(doctor::check_role_manage(bot_roles, &roles));
+                }
+                match settings::get(&client, session, &cfg.space_did).await {
+                    Ok(stored) => {
+                        checks.push(doctor::check_settings(stored.as_ref()));
+                        if let Some(stored) = &stored {
+                            if let Some(bot_roles) = &bot_roles {
+                                checks.extend(doctor::check_roles(stored, &roles, bot_roles));
+                            }
+                            match colibri::text_channels(&client, session, &cfg.space_did).await {
+                                Ok(channels) => checks.extend(doctor::check_channels(stored, &channels)),
+                                Err(e) => checks.push(Check::fail("channels", format!("could not list the space's channels: {e:#}"))),
+                            }
+                        }
+                    }
+                    Err(e) => checks.push(Check::fail("settings", format!("could not read the stored settings: {e:#}"))),
+                }
+            }
+            (members, roles) => {
+                let e = members.err().or(roles.err()).map(|e| format!("{e:#}")).unwrap_or_default();
+                checks.push(Check::fail("space", format!("could not read the space's members and roles: {e}")));
+            }
+        }
+        match colibri::events_token(&client, session).await {
+            Ok(token) => {
+                let url = format!("wss://{}/xrpc/{}", cfg.events_host, events::EVENTS_NSID);
+                checks.push(doctor::probe_socket("events socket", &url, Some(&token), cfg.ca_file.as_deref()).await);
+            }
+            Err(e) => checks.push(Check::fail("events socket", format!("could not get an events token: {e:#}"))),
+        }
+    }
+    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
+    checks.push(doctor::probe_socket("jetstream", &jetstream::subscribe_url(&host, None), None, cfg.ca_file.as_deref()).await);
+
+    println!("{}", doctor::format_report(&checks));
+    if doctor::any_failed(&checks) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
