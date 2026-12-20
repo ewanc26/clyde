@@ -101,6 +101,13 @@ cargo build --release</code></pre>
 ./target/release/clyde jetstream    # livestream and Bluesky feed announcements, if you use them</code></pre>
 <p>Each runs until you stop it with Ctrl-C. Keep them running with your usual service manager, such as systemd. Restart Clyde after changing settings.</p>
 
+<h2>Docker and prebuilt binaries</h2>
+<p>If you would rather not install a Rust toolchain, the repository has a <code>Dockerfile</code>. The image runs as a non-root user and keeps its state files in the <code>/data</code> volume; it never contains your <code>.env</code>, so pass that when you run it:</p>
+<pre><code>docker build -t clyde .
+docker run -d --name clyde --restart unless-stopped --env-file .env -v clyde-data:/data clyde
+docker run --rm --env-file .env clyde doctor</code></pre>
+<p>The arguments after the image name are the same subcommands as above, for example <code>automod</code> or <code>settings show</code>. Tagged releases on <a href="https://github.com/ewanc26/clyde/releases">GitHub Releases</a> also carry Linux and macOS binaries with SHA-256 checksums.</p>
+
 <p class="note">Try it safely first: set <code>COLIBRI_BOT_DRY_RUN=true</code> and Clyde logs every change it would make without sending any of them.</p>
   </div>
 </main>
