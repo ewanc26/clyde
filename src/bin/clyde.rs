@@ -757,6 +757,13 @@ async fn automod_listen() -> Result<()> {
         caps: stored.as_ref().is_some_and(|s| s.automod_caps),
         links: stored.as_ref().is_some_and(|s| s.automod_links),
     };
+    let exemptions = automod::Exemptions {
+        channels: stored.as_ref().map(|s| s.automod_ignore_channels.clone()).unwrap_or_default(),
+        members: stored.as_ref().map(|s| s.automod_ignore_members.clone()).unwrap_or_default(),
+        roles: stored.as_ref().map(|s| s.automod_ignore_roles.clone()).unwrap_or_default(),
+        moderators: stored.as_ref().is_some_and(|s| s.automod_ignore_moderators),
+    };
+    let mut role_cache = RoleCache::default();
     let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
     log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
 
@@ -775,7 +782,12 @@ async fn automod_listen() -> Result<()> {
                 Some(Err(e)) => return Err(e),
                 Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) if did != session.did => {
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
-                    let hits = automod::check(&rules, &mut history, &did, &text, now_ms);
+                    let exempt = exemptions.exempt_without_roles(&channel, &did)
+                        || (exemptions.needs_roles() && {
+                            let (author_roles, all_roles) = role_cache.roles_of(&client, &session, &cfg.space_did, &did).await;
+                            exemptions.exempt_by_roles(&author_roles, &all_roles)
+                        });
+                    let hits = if exempt { Vec::new() } else { automod::check(&rules, &mut history, &did, &text, now_ms) };
                     if hits.is_empty() {
                         let state = CommandState {
                             client: &client,
@@ -804,6 +816,41 @@ async fn automod_listen() -> Result<()> {
                 return Ok(());
             }
         }
+    }
+}
+
+/// Members' roles and the space's roles, refreshed at most once a minute, so a role-based
+/// exemption does not cost a member listing for every message.
+#[derive(Default)]
+struct RoleCache {
+    fetched: Option<std::time::Instant>,
+    members: HashMap<String, Vec<String>>,
+    roles: Vec<colibri::Role>,
+}
+
+impl RoleCache {
+    const MAX_AGE: Duration = Duration::from_secs(60);
+    /// How soon an author missing from the cache (a new member) may trigger another refresh.
+    const MIN_RETRY: Duration = Duration::from_secs(5);
+
+    async fn roles_of(&mut self, client: &reqwest::Client, session: &Session, space: &str, did: &str) -> (Vec<String>, Vec<colibri::Role>) {
+        let age = self.fetched.map(|at| at.elapsed());
+        let stale = age.is_none_or(|age| age > Self::MAX_AGE);
+        let unknown_and_due = !self.members.contains_key(did) && age.is_none_or(|age| age > Self::MIN_RETRY);
+        if stale || unknown_and_due {
+            match (colibri::list_members(client, session, space).await, colibri::list_roles(client, session, space).await) {
+                (Ok(members), Ok(roles)) => {
+                    self.members = members.into_iter().map(|m| (m.did, m.roles)).collect();
+                    self.roles = roles;
+                }
+                (members, roles) => {
+                    let e = members.err().or(roles.err()).map(|e| format!("{e:#}")).unwrap_or_default();
+                    log(&format!("[automod] could not refresh member roles, using the last known: {e}"));
+                }
+            }
+            self.fetched = Some(std::time::Instant::now());
+        }
+        (self.members.get(did).cloned().unwrap_or_default(), self.roles.clone())
     }
 }
 
@@ -1908,7 +1955,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1929,6 +1976,10 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 log_ignore_prefixes: vec![],
                 join_roles: vec![],
                 log_messages: false,
+                automod_ignore_channels: vec![],
+                automod_ignore_members: vec![],
+                automod_ignore_roles: vec![],
+                automod_ignore_moderators: false,
                 automod_caps: false,
                 automod_links: false,
                 automod_spam_max: None,
@@ -1974,6 +2025,22 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--log-member-channel", Some(channel)) => stored.log_member_channel = Some(channel),
                     ("--log-join-channel", Some(channel)) => stored.log_join_channel = Some(channel),
                     ("--log-server-channel", Some(channel)) => stored.log_server_channel = Some(channel),
+                    ("--automod-ignore-channel", Some(channel)) => {
+                        if !stored.automod_ignore_channels.contains(&channel) {
+                            stored.automod_ignore_channels.push(channel);
+                        }
+                    }
+                    ("--automod-ignore-member", Some(did)) => {
+                        if !stored.automod_ignore_members.contains(&did) {
+                            stored.automod_ignore_members.push(did);
+                        }
+                    }
+                    ("--automod-ignore-role", Some(role)) => {
+                        if !stored.automod_ignore_roles.contains(&role) {
+                            stored.automod_ignore_roles.push(role);
+                        }
+                    }
+                    ("--automod-ignore-moderators", Some(value)) => stored.automod_ignore_moderators = value.parse::<bool>().map_err(|_| anyhow!("--automod-ignore-moderators takes true or false"))?,
                     ("--log-ignore-channel", Some(channel)) => {
                         if !stored.log_ignore_channels.contains(&channel) {
                             stored.log_ignore_channels.push(channel);

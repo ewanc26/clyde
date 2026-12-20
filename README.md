@@ -152,6 +152,7 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --welcome-message TEXT                   welcome template
 --farewell CHANNEL                       channel for farewell messages
 --farewell-message TEXT                  farewell template
+--ban-message TEXT                       message posted to the farewell channel when a member is banned
 --log CHANNEL                            default channel for all logs
 --log-message-channel CHANNEL            channel for message logs (falls back to --log)
 --log-member-channel CHANNEL             channel for role/member/moderation logs (falls back to --log)
@@ -166,6 +167,14 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --sticky-blacklist NAME                  role never restored by sticky roles (repeatable)
 --automod-action log|hide|warn|kick|ban  action on an automod hit (default log)
 --automod-word WORD                      extra automod word (repeatable)
+--automod-caps true|false                turn the capitals rule on or off
+--automod-links true|false               turn the links rule on or off
+--spam-max N                             messages allowed in the spam window (1 to 100, default 5)
+--spam-window-secs N                     length of the spam window in seconds (1 to 3600, default 10)
+--automod-ignore-channel CHANNEL         channel automod skips (repeatable)
+--automod-ignore-member DID              member automod skips (repeatable)
+--automod-ignore-role NAME               role whose holders automod skips (repeatable)
+--automod-ignore-moderators true|false   skip members whose roles grant role.manage
 --suggestions CHANNEL                    channel where !suggest posts suggestions
 --suggestions-log CHANNEL                channel where suggestion decisions are logged
 --suggestions-anonymous true|false       hide suggestion authors
@@ -179,7 +188,7 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --levels-cooldown SECONDS                seconds between XP awards per member (default 60)
 ```
 
-Each flag updates one setting; omitted flags keep their stored values. Repeatable flags (`--join-role`, `--sticky-blacklist`, `--automod-word`, `--log-ignore-channel`, `--log-ignore-member` and `--log-ignore-prefix`) add entries and ignore duplicates, rather than replacing the list.
+Each flag updates one setting; omitted flags keep their stored values. Repeatable flags (`--join-role`, `--sticky-blacklist`, `--automod-word`, `--automod-ignore-channel`, `--automod-ignore-member`, `--automod-ignore-role`, `--log-ignore-channel`, `--log-ignore-member` and `--log-ignore-prefix`) add entries and ignore duplicates, rather than replacing the list.
 
 `command`, `trigger`, `rr` and `timedrole` need stored settings for the space first. Command names are lowercased and a leading `!` is optional. The bot reads stored settings and bindings when it starts, so restart it after changing commands, triggers, reaction roles, timed roles or any per-space setting.
 
