@@ -30,6 +30,10 @@ modules onto what a Colibri space bot can do.
 - Automod action setting (`log`, `hide`, `warn`, `kick`, `ban`) and per-space
   automod words; enforcement writes cases and logs where applicable, and honours
   dry run.
+- Warning thresholds: `warnThreshold`, `warnAction` (`kick`, `ban` or `tempban`),
+  `warnTempbanSecs` and `warnWindowSecs`. After a warning is recorded (manual or
+  automod), every Nth warning in the window triggers the action and its own
+  case; a tempban also schedules the unban. Counting is pure (`src/warns.rs`).
 - Automod exemptions: `automodIgnoreChannels`, `automodIgnoreMembers`,
   `automodIgnoreRoles` (role names) and `automodIgnoreModerators` (holders of a
   role with `role.manage`). An exempt message trips no rule and is not counted

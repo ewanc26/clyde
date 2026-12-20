@@ -29,7 +29,7 @@ use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
+use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, warns, welcome};
 use clyde::settings;
 use clyde::{bluesky, colibri, config, duration, feeds, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
@@ -612,7 +612,89 @@ async fn mod_command(args: &[String]) -> Result<()> {
         }
         Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
     }
+    if action == cases::CaseAction::Warn {
+        enforce_warn_threshold(&client, &session, &cfg.space_did, &subject).await;
+    }
     Ok(())
+}
+
+/// After a warning is recorded, kick, ban or tempban the member if it was every Nth warning
+/// inside the window. Does nothing when no threshold is set. Failures are logged, never raised:
+/// the warning itself has already been recorded.
+async fn enforce_warn_threshold(client: &reqwest::Client, session: &Session, space: &str, subject: &str) {
+    let stored = match settings::get(client, session, space).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return,
+        Err(e) => return log(&format!("could not read the settings to check the warning threshold: {e:#}")),
+    };
+    let Some(threshold) = warns::from_settings(&stored) else { return };
+    let all = match cases::list(client, session).await {
+        Ok(all) => all,
+        Err(e) => return log(&format!("could not read the cases to check the warning threshold: {e:#}")),
+    };
+    let mut count = warns::count_warnings(&all, space, subject, schedule::now_secs() as i64, threshold.window_secs);
+    if session.dry_run {
+        // A dry run did not store the warning it is checking, so count it here.
+        count += 1;
+    }
+    if !warns::reached(&threshold, count) {
+        return;
+    }
+    let reason = format!("warning threshold reached ({count} warnings)");
+    let (case_action, performed) = match threshold.punishment {
+        warns::Punishment::Kick => (cases::CaseAction::Kick, colibri::kick(client, session, space, subject, Some(&reason)).await),
+        warns::Punishment::Ban => (cases::CaseAction::Ban, colibri::ban(client, session, space, subject, Some(&reason), false).await),
+        warns::Punishment::Tempban { .. } => (cases::CaseAction::Tempban, colibri::ban(client, session, space, subject, Some(&reason), false).await),
+    };
+    let verb = threshold.punishment.describe();
+    match performed {
+        Ok(Write::Applied) => log(&format!("{verb} applied to {subject}: {reason}")),
+        Ok(Write::DryRun) => log(&format!("[dry run] would {verb} {subject}: {reason}")),
+        Err(e) => return log(&format!("warning threshold {verb} failed for {subject}: {e:#}")),
+    }
+    let case = cases::Case {
+        space: space.to_string(),
+        action: case_action,
+        subject: subject.to_string(),
+        moderator: session.did.clone(),
+        reason: Some(reason.clone()),
+        created_at: clyde::time::now_iso(),
+    };
+    match cases::record(client, session, &case, &cases::rkey_now()).await {
+        Ok(Write::Applied) => {
+            log(&format!("case logged for {verb} on {subject}"));
+            let line = format!("{verb} {subject} by {}: {reason}", session.did);
+            log_to_channel(client, session, space, logging::LogEntry {
+                category: logging::Category::Member,
+                channel: None,
+                member: Some(subject),
+                text: None,
+                line: &line,
+            }).await;
+        }
+        Ok(Write::DryRun) => log(&format!("[dry run] would log a case for {verb} on {subject}")),
+        Err(e) => log(&format!("could not log the {verb} case for {subject}: {e:#}")),
+    }
+    if let warns::Punishment::Tempban { seconds } = threshold.punishment {
+        if session.dry_run {
+            log(&format!("[dry run] would schedule an unban for {subject} in {seconds} seconds"));
+            return;
+        }
+        let now = schedule::now_secs();
+        let task = schedule::Task {
+            id: schedule::new_task_id(),
+            due_at: now.saturating_add(seconds),
+            space: space.to_string(),
+            subject: subject.to_string(),
+            action: schedule::TaskAction::Unban,
+            created_at: now,
+        };
+        let path = schedule_path();
+        match schedule::Schedule::load(&path).and_then(|mut sched| sched.upsert(task)) {
+            Ok(()) => log(&format!("scheduled an unban for {subject} in {seconds} seconds")),
+            Err(e) => log(&format!("could not schedule the unban for {subject}: {e:#}")),
+        }
+    }
 }
 
 /// `clyde mod purge CHANNEL [--author DID] [--links] [--limit N]`.
@@ -909,6 +991,9 @@ async fn automod_act(
                     Ok(Write::Applied) => log(&format!("automod case logged for {did}")),
                     Ok(Write::DryRun) => log(&format!("[dry run] would log an automod case for {did}")),
                     Err(e) => log(&format!("could not log automod case for {did}: {e}")),
+                }
+                if case_action == cases::CaseAction::Warn {
+                    enforce_warn_threshold(client, session, &cfg.space_did, did).await;
                 }
             }
             let where_ = channel.rsplit('/').next().unwrap_or(channel);
@@ -1955,7 +2040,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1976,6 +2061,10 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 log_ignore_prefixes: vec![],
                 join_roles: vec![],
                 log_messages: false,
+                warn_threshold: None,
+                warn_action: None,
+                warn_tempban_secs: None,
+                warn_window_secs: None,
                 automod_ignore_channels: vec![],
                 automod_ignore_members: vec![],
                 automod_ignore_roles: vec![],
@@ -2074,6 +2163,23 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     }
                     ("--automod-action", Some(value)) => {
                         stored.automod_action = Some(settings::AutomodAction::parse(&value).ok_or_else(|| anyhow!("--automod-action takes log, hide, warn, kick or ban"))?);
+                    }
+                    ("--warn-threshold", Some(value)) => {
+                        let count = value.parse::<u32>().map_err(|_| anyhow!("--warn-threshold takes a number, or 0 to turn it off"))?;
+                        if count == 0 {
+                            stored.warn_threshold = None;
+                            stored.warn_action = None;
+                            stored.warn_tempban_secs = None;
+                        } else {
+                            stored.warn_threshold = Some(count);
+                        }
+                    }
+                    ("--warn-action", Some(value)) => {
+                        stored.warn_action = Some(settings::WarnAction::parse(&value).ok_or_else(|| anyhow!("--warn-action takes kick, ban or tempban"))?);
+                    }
+                    ("--warn-tempban", Some(value)) => stored.warn_tempban_secs = Some(duration::parse_duration(&value)?),
+                    ("--warn-window", Some(value)) => {
+                        stored.warn_window_secs = if value == "0" { None } else { Some(duration::parse_duration(&value)?) };
                     }
                     ("--automod-word", Some(word)) => {
                         let word = word.trim().to_lowercase();

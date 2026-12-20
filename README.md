@@ -167,6 +167,10 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --sticky-blacklist NAME                  role never restored by sticky roles (repeatable)
 --automod-action log|hide|warn|kick|ban  action on an automod hit (default log)
 --automod-word WORD                      extra automod word (repeatable)
+--warn-threshold N                       act on every Nth warning (0 turns it off)
+--warn-action kick|ban|tempban           what to do at the threshold
+--warn-tempban DURATION                  how long a threshold tempban lasts (with --warn-action tempban)
+--warn-window DURATION                   count only warnings newer than this (0 counts them all)
 --automod-caps true|false                turn the capitals rule on or off
 --automod-links true|false               turn the links rule on or off
 --spam-max N                             messages allowed in the spam window (1 to 100, default 5)
@@ -201,6 +205,8 @@ With `--rich`, the rendered reply is parsed as simple Markdown-like markup and p
 `mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
 
 Logging channels are split by category: messages (creates when `--log-messages true`, plus edits and deletes), members (role changes, member updates and kick/ban/unban events), joins/leaves, and server changes (channel and role create/update/delete events). Any category without its own channel falls back to `--log`. Ignore lists suppress matching events: `--log-ignore-channel` drops events from that channel, `--log-ignore-member` drops events about that DID, and `--log-ignore-prefix` drops message logs whose text starts with the prefix. Message logs are never echoed into their own source channel. Log lines are posted as `📝 ...` and honour `COLIBRI_BOT_DRY_RUN`.
+
+Warning thresholds: with `--warn-threshold N` and `--warn-action kick|ban|tempban` (plus `--warn-tempban DURATION` for `tempban`), every Nth warning a member has inside the optional `--warn-window` (manual `mod warn` or the automod `warn` action) is followed by that action and its own case. It acts on the 3rd, 6th, 9th warning and so on, not on every warning after the 3rd, so a member who is kicked, rejoins and is warned once more is not punished again for the same warnings. Removing or clearing warnings lowers the count. Dry runs log what would happen.
 
 `mod notes [DID]` lists member notes for the space (optionally filtered to one member); `mod addnote DID NOTE...` saves a note and `mod removenote RKEY` deletes one by record key. `!report [MESSAGE_URI] REASON...` posts a report to the channel set with `--reports`. `mod purge CHANNEL` hides the channel's newest matching messages (`--author DID`, `--links`, `--limit 1..100`, default 50) using Colibri's `hidden` label. `mod lockdown CHANNEL` and `mod unlockdown CHANNEL` deny or restore `message.send` for the default role on that channel. Requires a bot role with moderation/label and channel management permissions.
 

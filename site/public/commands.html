@@ -93,6 +93,10 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--sticky-blacklist NAME</code></td><td>A role sticky roles never restores (repeatable)</td></tr>
     <tr><td><code>--automod-action log|hide|warn|kick|ban</code></td><td>What automod does on a hit (default <code>log</code>)</td></tr>
     <tr><td><code>--automod-word WORD</code></td><td>An extra automod word (repeatable)</td></tr>
+    <tr><td><code>--warn-threshold N</code></td><td>Act on every Nth warning a member has (0 turns it off)</td></tr>
+    <tr><td><code>--warn-action kick|ban|tempban</code></td><td>What to do at the threshold</td></tr>
+    <tr><td><code>--warn-tempban DURATION</code></td><td>How long a threshold tempban lasts (with <code>--warn-action tempban</code>)</td></tr>
+    <tr><td><code>--warn-window DURATION</code></td><td>Count only warnings newer than this (<code>0</code> counts them all)</td></tr>
     <tr><td><code>--automod-caps true|false</code></td><td>Turn the capitals rule on or off</td></tr>
     <tr><td><code>--automod-links true|false</code></td><td>Turn the links rule on or off</td></tr>
     <tr><td><code>--spam-max N</code></td><td>Messages allowed in the spam window (1 to 100, default 5)</td></tr>

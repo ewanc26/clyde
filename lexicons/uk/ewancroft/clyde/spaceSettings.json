@@ -269,6 +269,29 @@
             "minimum": 1,
             "description": "Stars needed before a message is echoed. Defaults to 3 when absent."
           },
+          "warnThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Warnings inside the window that trigger warnAction. Every Nth warning acts. Needs warnAction."
+          },
+          "warnAction": {
+            "type": "string",
+            "knownValues": ["kick", "ban", "tempban"],
+            "description": "What happens when a member reaches warnThreshold."
+          },
+          "warnTempbanSecs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31536000,
+            "description": "How long a threshold tempban lasts, in seconds. Needed when warnAction is tempban."
+          },
+          "warnWindowSecs": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 31536000,
+            "description": "Only warnings newer than this many seconds count towards warnThreshold."
+          },
           "automodIgnoreChannels": {
             "type": "array",
             "description": "Channels automod skips.",
