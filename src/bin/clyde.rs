@@ -2008,8 +2008,8 @@ struct Bot {
     member_roles: std::collections::HashMap<String, Vec<String>>,
     /// Recent message text by at-uri, for edit and delete logging.
     messages: message_cache::MessageCache,
-    /// Members banned since their last leave event. Their goodbye is replaced by the ban message.
-    banned_recently: HashSet<String>,
+    /// Members banned recently, and when. Their goodbye is replaced by the ban message, for a short window only.
+    banned_recently: std::collections::HashMap<String, std::time::Instant>,
     /// Reaction-role bindings resolved to role record keys.
     reaction_bindings: Vec<reaction_roles::Binding>,
     /// Delayed join roles resolved to role record keys.
@@ -2092,6 +2092,9 @@ fn levels_path() -> std::path::PathBuf {
         std::env::var("COLIBRI_BOT_LEVELS_FILE").unwrap_or_else(|_| ".clyde-levels.json".into()),
     )
 }
+
+/// How long after a ban event the member's leave event is treated as part of the ban.
+const BAN_GOODBYE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn messages_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
@@ -3147,7 +3150,7 @@ async fn run() -> Result<()> {
         sticky_blacklist,
         sticky,
         member_roles: std::collections::HashMap::new(),
-        banned_recently: HashSet::new(),
+        banned_recently: std::collections::HashMap::new(),
         messages: message_cache::MessageCache::load(&messages_path())
             .with_context(|| format!("could not load recent messages from {}", messages_path().display()))?,
         reaction_bindings,
@@ -3260,7 +3263,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             log(&format!("could not remember roles for {did}: {e}"));
                         }
                     }
-                    if bot.banned_recently.remove(&did) {
+                    let banned_at = bot.banned_recently.remove(&did);
+                    if banned_at.is_some_and(|t| t.elapsed() < BAN_GOODBYE_WINDOW) {
                         log(&format!("{did} was banned, so no goodbye"));
                     } else {
                         farewell_member(bot, &did).await;
@@ -3451,7 +3455,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                 Some(Ok(Frame::ModerationAction { community, action, subject, moderator, reason })) if community == bot.space => {
                     log(&format!("moderation event: {action} {subject}"));
                     if action == "ban" {
-                        bot.banned_recently.insert(subject.clone());
+                        bot.banned_recently.insert(subject.clone(), std::time::Instant::now());
                         match settings::get(&bot.client, &bot.session, &bot.space).await {
                             Ok(Some(stored)) => match welcome::announce_ban(&bot.client, &bot.session, &stored, &subject).await {
                                 Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {subject}")),
