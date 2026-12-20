@@ -79,6 +79,8 @@ mod tests {
             join_roles: vec![],
             automod_caps: false,
             automod_links: false,
+            automod_spam_max: None,
+            automod_spam_window_secs: None,
             log_messages: false,
             commands: vec![],
             welcome_message: None,
