@@ -286,6 +286,21 @@ async fn welcome_member(bot: &Bot, did: &str) {
     }
 }
 
+/// Posts the ban message, once per ban. The ban map makes a second signal for the same ban a no-op.
+async fn announce_ban(bot: &mut Bot, did: &str) {
+    bot.banned_recently.insert(did.to_string(), std::time::Instant::now());
+    match settings::get(&bot.client, &bot.session, &bot.space).await {
+        Ok(Some(stored)) => match welcome::announce_ban(&bot.client, &bot.session, &stored, did).await {
+            Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
+            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would post the ban message for {did}")),
+            Ok(None) => {}
+            Err(e) => log(&format!("could not post the ban message for {did}: {e}")),
+        },
+        Ok(None) => {}
+        Err(e) => log(&format!("could not read settings for the ban message: {e}")),
+    }
+}
+
 /// Posts a farewell message if the space has a farewell channel set.
 async fn farewell_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
@@ -3263,9 +3278,21 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             log(&format!("could not remember roles for {did}: {e}"));
                         }
                     }
-                    let banned_at = bot.banned_recently.remove(&did);
-                    if banned_at.is_some_and(|t| t.elapsed() < BAN_GOODBYE_WINDOW) {
+                    // A ban writes its log entry before the leave event, so the log tells us whether this leave was a ban.
+                    let since = sticky::now_secs() as i64 - BAN_GOODBYE_WINDOW.as_secs() as i64;
+                    let banned = match colibri::recent_ban(&bot.client, &bot.session, &bot.space, &did, since).await {
+                        Ok(banned) => banned,
+                        Err(e) => {
+                            log(&format!("could not check the moderation log for {did}: {e}"));
+                            false
+                        }
+                    };
+                    let already = bot.banned_recently.get(&did).is_some_and(|t| t.elapsed() < BAN_GOODBYE_WINDOW);
+                    if banned || already {
                         log(&format!("{did} was banned, so no goodbye"));
+                        if banned && !already {
+                            announce_ban(bot, &did).await;
+                        }
                     } else {
                         farewell_member(bot, &did).await;
                     }
@@ -3454,18 +3481,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                 }
                 Some(Ok(Frame::ModerationAction { community, action, subject, moderator, reason })) if community == bot.space => {
                     log(&format!("moderation event: {action} {subject}"));
-                    if action == "ban" {
-                        bot.banned_recently.insert(subject.clone(), std::time::Instant::now());
-                        match settings::get(&bot.client, &bot.session, &bot.space).await {
-                            Ok(Some(stored)) => match welcome::announce_ban(&bot.client, &bot.session, &stored, &subject).await {
-                                Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {subject}")),
-                                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would post the ban message for {subject}")),
-                                Ok(None) => {}
-                                Err(e) => log(&format!("could not post the ban message for {subject}: {e}")),
-                            },
-                            Ok(None) => {}
-                            Err(e) => log(&format!("could not read settings for the ban message: {e}")),
-                        }
+                    if action == "ban" && !bot.banned_recently.get(&subject).is_some_and(|t| t.elapsed() < BAN_GOODBYE_WINDOW) {
+                        announce_ban(bot, &subject).await;
                     }
                     let line = logging::moderation_line(&action, &subject, &moderator, reason.as_deref());
                     bot.log_event(logging::LogEntry {

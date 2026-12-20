@@ -434,6 +434,26 @@ pub async fn reaction_count(http: &reqwest::Client, s: &Session, target: &Messag
     Ok(reaction_count_from_value(&page, emoji))
 }
 
+/// True when the community's moderation log has a `ban` of this DID at or after `since_secs` (Unix seconds).
+pub async fn recent_ban(http: &reqwest::Client, s: &Session, community: &str, did: &str, since_secs: i64) -> Result<bool> {
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.community.listModerationLog",
+        &[("community", community.to_string()), ("limit", "50".to_string())],
+    )
+    .await?;
+    Ok(page["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            e["action"].as_str() == Some("ban")
+                && e["subject"]["did"].as_str() == Some(did)
+                && e["createdAt"].as_str().and_then(crate::time::parse_iso_secs).is_some_and(|t| t >= since_secs)
+        }))
+}
+
 /// Votes for `emoji` on a message: the reaction count, not counting the bot's own starting reaction.
 pub async fn reaction_votes(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str, bot_did: &str) -> Result<u64> {
     let page = appview_get(
