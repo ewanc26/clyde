@@ -23,6 +23,7 @@ pub mod png;
 pub mod profile;
 pub mod purge;
 pub mod logging;
+pub mod message_cache;
 pub mod reaction_roles;
 pub mod repeaters;
 pub mod reports;

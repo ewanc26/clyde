@@ -14,3 +14,4 @@ target
 .clyde-schedule.tmp
 .clyde-starboard.json
 .clyde-starboard.tmp
+.clyde-messages.json
