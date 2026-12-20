@@ -222,6 +222,21 @@ Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each no
 
 The bot logs what it does and runs until stopped. The long-running commands (`run`, `automod` and `jetstream`) stop on `SIGINT` (Ctrl-C).
 
+### Docker and release binaries
+
+The `Dockerfile` builds a slim image that runs as a non-root user, with the working directory `/data` as a volume, so the state files (`.clyde-*.json` and the Jetstream cursors) survive a restart. The image holds no `.env` or credentials; pass them at run time:
+
+```sh
+docker build --build-arg CLYDE_COMMIT=$(git rev-parse --short=12 HEAD) -t clyde .
+docker run -d --name clyde --restart unless-stopped --env-file .env -v clyde-data:/data clyde
+docker run --rm --env-file .env -v clyde-data:/data clyde settings show
+docker run --rm --env-file .env clyde doctor
+```
+
+The entry point is `clyde`, so the arguments are the same subcommands as above (`automod`, `jetstream`, `settings`, and so on). `CLYDE_COMMIT` is what `!source` reports; leave it out and `!source` shows only the version.
+
+Pushing a tag such as `v0.2.0` runs the release workflow, which builds Linux (x86_64 and aarch64) and macOS (Apple silicon and Intel) binaries and attaches them, with SHA-256 checksums, to a GitHub Release. Each archive holds the binary, the licence, this README and `.env.example`.
+
 ## Not portable from Discord
 
 Some Carl-bot features have no Colibri equivalent, so clyde does not offer them:
