@@ -10,4 +10,4 @@ Start with the [root contributing guide](https://github.com/ewanc26/pkgs/blob/ma
 - Never test moderation or announcement actions against a real space. Use a throwaway space on a test account.
 - Keep `COLIBRI_BOT_*` environment variable names stable: existing `.env` files depend on them.
 - Avatar seed prefix in `src/avatar.rs` must not change, or every avatar already set on the profile changes. A test pins it.
-- This project is MIT-licensed.
+- This project is licensed under the AGPL-3.0-only. Contributions are accepted under the same licence.

@@ -69,7 +69,7 @@ SHELL = """<!doctype html>
 </main>
 <footer class="site-footer">
   <div class="wrap">
-    <span>Clyde is open source under the <a href="{repo}/blob/main/LICENSE">MIT licence</a>.</span>
+    <span>Clyde is open source under the <a href="{repo}/blob/main/LICENSE">AGPL-3.0 licence</a>.</span>
     <a href="{repo}">Source on GitHub</a>
     <a href="{repo}/issues">Issues</a>
     <span>No cookies, no tracking.</span>
