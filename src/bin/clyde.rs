@@ -1,8 +1,8 @@
 //! clyde command line.
 //!
 //!   clyde              run the role bot until stopped
-//!   clyde avatar FILE  write the bot's avatar to FILE (changes nothing)
-//!   clyde set-avatar   set the bot's profile picture to its avatar
+//!   clyde avatar FILE  write the account's generated avatar to FILE (changes nothing)
+//!   clyde set-avatar   set the bot's profile picture to the Clyde logo
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 //!   clyde mod ACTION DID [REASON] warn, kick, ban, unban or softban a member and log a case
 //!   clyde mod warns [DID] | removewarn RKEY | clearwarns DID
