@@ -1732,8 +1732,9 @@ async fn suggest_command(args: &[String]) -> Result<()> {
             let mut found = false;
             for stored in all.into_iter().filter(|s| s.suggestion.space == cfg.space_did) {
                 found = true;
+                let (up, down) = suggestion_votes(&client, &session, &stored.suggestion).await;
                 println!(
-                    "{}  {}  {}  {}",
+                    "{}  {}  👍 {up}  👎 {down}  {}  {}",
                     stored.rkey,
                     stored.suggestion.status.as_str(),
                     stored.suggestion.author,
@@ -1750,6 +1751,8 @@ async fn suggest_command(args: &[String]) -> Result<()> {
                 bail!("no suggestion with record key {id}");
             };
             println!("{}", serde_json::to_string_pretty(&suggestion.to_record())?);
+            let (up, down) = suggestion_votes(&client, &session, &suggestion).await;
+            println!("votes: 👍 {up}  👎 {down}");
             Ok(())
         }
         [sub, id, status, reason @ ..] if sub == "decide" => {
@@ -1779,6 +1782,24 @@ async fn suggest_command(args: &[String]) -> Result<()> {
         }
         _ => bail!("{usage}"),
     }
+}
+
+/// Current 👍 and 👎 votes on a suggestion's message. Reads fail to 0 with a log line, so listing still works.
+async fn suggestion_votes(client: &reqwest::Client, session: &Session, suggestion: &suggestions::Suggestion) -> (u64, u64) {
+    let target = colibri::MessageTarget {
+        channel: suggestion.channel.clone(),
+        uri: String::new(),
+        author: session.did.clone(),
+        rkey: suggestion.message.clone(),
+    };
+    let mut counts = [0u64; 2];
+    for (i, emoji) in ["👍", "👎"].iter().enumerate() {
+        match colibri::reaction_votes(client, session, &target, emoji, &session.did).await {
+            Ok(n) => counts[i] = n,
+            Err(e) => log(&format!("could not read votes on suggestion {}: {e}", suggestion.message)),
+        }
+    }
+    (counts[0], counts[1])
 }
 
 /// `clyde settings show` and `clyde settings set ROLE LIST`, for the bot's own repo.

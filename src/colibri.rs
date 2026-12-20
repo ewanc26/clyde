@@ -434,6 +434,38 @@ pub async fn reaction_count(http: &reqwest::Client, s: &Session, target: &Messag
     Ok(reaction_count_from_value(&page, emoji))
 }
 
+/// Votes for `emoji` on a message: the reaction count, not counting the bot's own starting reaction.
+pub async fn reaction_votes(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str, bot_did: &str) -> Result<u64> {
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.channel.listReactions",
+        &[
+            ("channel", target.channel.clone()),
+            ("messageAuthor", target.author.clone()),
+            ("messageRkey", target.rkey.clone()),
+            ("emoji", emoji.to_string()),
+        ],
+    )
+    .await?;
+    Ok(reaction_votes_from_value(&page, emoji, bot_did))
+}
+
+/// Reads the votes out of a `listReactions` response, leaving out the bot's own reaction.
+pub fn reaction_votes_from_value(value: &Value, emoji: &str, bot_did: &str) -> u64 {
+    value["reactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["emoji"].as_str() == Some(emoji))
+        .map(|r| {
+            let count = r["count"].as_u64().unwrap_or(0);
+            let bot_reacted = r["reactors"].as_array().is_some_and(|dids| dids.iter().any(|d| d.as_str() == Some(bot_did)));
+            count.saturating_sub(u64::from(bot_reacted))
+        })
+        .sum()
+}
+
 /// Reads the matching count out of a `listReactions` response.
 pub fn reaction_count_from_value(value: &Value, emoji: &str) -> u64 {
     value["reactions"]
@@ -928,5 +960,22 @@ mod tests {
         let result = set_member_roles(&http, &session(url, false), "did:plc:space", "did:plc:m", &["r".into()]).await;
         assert!(result.is_err(), "the stub answers 500, so the write fails");
         assert_eq!(server.await.unwrap(), 1, "a live session must reach the server");
+    }
+}
+
+#[cfg(test)]
+mod vote_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn votes_leave_out_the_bots_own_reaction() {
+        let page = json!({"reactions": [
+            {"emoji": "👍", "count": 3, "reactors": ["did:plc:bot", "did:plc:a", "did:plc:b"]},
+            {"emoji": "👎", "count": 1, "reactors": ["did:plc:bot"]},
+        ]});
+        assert_eq!(reaction_votes_from_value(&page, "👍", "did:plc:bot"), 2);
+        assert_eq!(reaction_votes_from_value(&page, "👎", "did:plc:bot"), 0);
+        assert_eq!(reaction_votes_from_value(&page, "⭐", "did:plc:bot"), 0);
     }
 }

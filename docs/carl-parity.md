@@ -79,7 +79,7 @@ modules onto what a Colibri space bot can do.
   (1 to 1000 characters) posts the idea with 👍/👎 reactions and stores a
   `uk.ewancroft.clyde.suggestion` record in the bot's repo with status `open`.
   Anonymous posting hides the author in the posted message, but the record
-  keeps the author DID. Reactions are not tallied or applied automatically;
+  keeps the author DID. Votes are tallied on demand by `suggest list` and `suggest show`, leaving out the bot's own starting reaction. Votes do not change the status automatically;
   `clyde suggest list` shows suggestions for the configured space, `suggest
   show ID` prints one record and `suggest decide ID STATUS [REASON...]` sets
   the status (`open`, `approved`, `denied`, `considered` or `implemented`).
