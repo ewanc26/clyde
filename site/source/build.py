@@ -47,7 +47,7 @@ SHELL = """<!doctype html>
 <meta property="og:image" content="{og_image}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The Clyde logo, a speech bubble with a C, beside the words: Clyde, a general-purpose bot for Colibri Social.">
+<meta property="og:image:alt" content="The Clyde logo, a river winding to the sea, beside the words: Clyde, a general-purpose bot for Colibri Social.">
 <meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
