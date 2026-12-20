@@ -260,6 +260,7 @@ mod tests {
             commands: vec![],
             welcome_message: None,
             farewell_message: None,
+            ban_message: None,
             sticky_roles: false,
             sticky_role_blacklist: vec![],
             automod_words: vec![],

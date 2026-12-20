@@ -250,6 +250,9 @@ pub struct SpaceSettings {
     /// Custom farewell template. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub farewell_message: Option<String>,
+    /// Message posted to the farewell channel when a member is banned, instead of the goodbye. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ban_message: Option<String>,
     /// Re-grant roles a member held before leaving, if they rejoin within 30 days. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sticky_roles: bool,
@@ -524,7 +527,7 @@ impl SpaceSettings {
                 bail!("the reply for command \"{}\" must be 1 to 500 characters", c.name);
             }
         }
-        for (field, message) in [("welcomeMessage", &self.welcome_message), ("farewellMessage", &self.farewell_message)] {
+        for (field, message) in [("welcomeMessage", &self.welcome_message), ("farewellMessage", &self.farewell_message), ("banMessage", &self.ban_message)] {
             if let Some(m) = message {
                 if m.trim().is_empty() || m.chars().count() > 2000 {
                     bail!("{field} must be 1 to 2000 characters");
@@ -820,6 +823,7 @@ mod tests {
             welcome_message: None,
             farewell_channel: None,
             farewell_message: None,
+            ban_message: None,
             sticky_roles: false,
             sticky_role_blacklist: vec![],
             automod_words: vec![],

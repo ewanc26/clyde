@@ -1815,7 +1815,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1843,6 +1843,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 commands: vec![],
                 welcome_message: None,
                 farewell_message: None,
+                ban_message: None,
                 sticky_roles: false,
                 sticky_role_blacklist: vec![],
                 automod_words: vec![],
@@ -1874,6 +1875,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--welcome-message", Some(message)) => stored.welcome_message = Some(message),
                     ("--farewell", Some(channel)) => stored.farewell_channel = Some(channel),
                     ("--farewell-message", Some(message)) => stored.farewell_message = Some(message),
+                    ("--ban-message", Some(message)) => stored.ban_message = Some(message),
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
                     ("--log-message-channel", Some(channel)) => stored.log_message_channel = Some(channel),
                     ("--log-member-channel", Some(channel)) => stored.log_member_channel = Some(channel),
@@ -2006,6 +2008,8 @@ struct Bot {
     member_roles: std::collections::HashMap<String, Vec<String>>,
     /// Recent message text by at-uri, for edit and delete logging.
     messages: message_cache::MessageCache,
+    /// Members banned since their last leave event. Their goodbye is replaced by the ban message.
+    banned_recently: HashSet<String>,
     /// Reaction-role bindings resolved to role record keys.
     reaction_bindings: Vec<reaction_roles::Binding>,
     /// Delayed join roles resolved to role record keys.
@@ -3143,6 +3147,7 @@ async fn run() -> Result<()> {
         sticky_blacklist,
         sticky,
         member_roles: std::collections::HashMap::new(),
+        banned_recently: HashSet::new(),
         messages: message_cache::MessageCache::load(&messages_path())
             .with_context(|| format!("could not load recent messages from {}", messages_path().display()))?,
         reaction_bindings,
@@ -3255,7 +3260,11 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             log(&format!("could not remember roles for {did}: {e}"));
                         }
                     }
-                    farewell_member(bot, &did).await;
+                    if bot.banned_recently.remove(&did) {
+                        log(&format!("{did} was banned, so no goodbye"));
+                    } else {
+                        farewell_member(bot, &did).await;
+                    }
                     let line = logging::leave_line(&did);
                     bot.log_event(logging::LogEntry {
                         category: logging::Category::Join,
@@ -3441,6 +3450,19 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                 }
                 Some(Ok(Frame::ModerationAction { community, action, subject, moderator, reason })) if community == bot.space => {
                     log(&format!("moderation event: {action} {subject}"));
+                    if action == "ban" {
+                        bot.banned_recently.insert(subject.clone());
+                        match settings::get(&bot.client, &bot.session, &bot.space).await {
+                            Ok(Some(stored)) => match welcome::announce_ban(&bot.client, &bot.session, &stored, &subject).await {
+                                Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {subject}")),
+                                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would post the ban message for {subject}")),
+                                Ok(None) => {}
+                                Err(e) => log(&format!("could not post the ban message for {subject}: {e}")),
+                            },
+                            Ok(None) => {}
+                            Err(e) => log(&format!("could not read settings for the ban message: {e}")),
+                        }
+                    }
                     let line = logging::moderation_line(&action, &subject, &moderator, reason.as_deref());
                     bot.log_event(logging::LogEntry {
                         category: logging::Category::Member,
