@@ -276,6 +276,18 @@
           "automodLinks": {
             "type": "boolean",
             "description": "Whether the automod link rule (more than a few links in one message) is on."
+          },
+          "automodSpamMax": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Messages from one author allowed in the spam window before the spam rule fires. Default 5."
+          },
+          "automodSpamWindowSecs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "Length of the spam window in seconds. Default 10."
           }
         }
       }

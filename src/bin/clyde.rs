@@ -734,8 +734,8 @@ async fn automod_listen() -> Result<()> {
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let rules = automod::Rules {
         words,
-        max_messages: 5,
-        window_ms: 10_000,
+        max_messages: stored.as_ref().and_then(|s| s.automod_spam_max).unwrap_or(5),
+        window_ms: stored.as_ref().and_then(|s| s.automod_spam_window_secs).unwrap_or(10) as i64 * 1000,
         caps: stored.as_ref().is_some_and(|s| s.automod_caps),
         links: stored.as_ref().is_some_and(|s| s.automod_links),
     };
@@ -1793,7 +1793,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1816,6 +1816,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 log_messages: false,
                 automod_caps: false,
                 automod_links: false,
+                automod_spam_max: None,
+                automod_spam_window_secs: None,
                 commands: vec![],
                 welcome_message: None,
                 farewell_message: None,
@@ -1870,6 +1872,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.log_ignore_prefixes.push(prefix);
                         }
                     }
+                    ("--spam-max", Some(value)) => stored.automod_spam_max = Some(value.parse::<usize>().map_err(|_| anyhow!("--spam-max takes a number"))?),
+                    ("--spam-window-secs", Some(value)) => stored.automod_spam_window_secs = Some(value.parse::<u64>().map_err(|_| anyhow!("--spam-window-secs takes a number"))?),
                     ("--automod-caps", Some(value)) => stored.automod_caps = value.parse::<bool>().map_err(|_| anyhow!("--automod-caps takes true or false"))?,
                     ("--automod-links", Some(value)) => stored.automod_links = value.parse::<bool>().map_err(|_| anyhow!("--automod-links takes true or false"))?,
                     ("--log-messages", Some(value)) => stored.log_messages = value.parse::<bool>().map_err(|_| anyhow!("--log-messages takes true or false"))?,

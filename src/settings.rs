@@ -262,6 +262,12 @@ pub struct SpaceSettings {
     /// Whether the automod link rule (more than a few links in one message) is on. Optional.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automod_links: bool,
+    /// Messages from one author allowed in the spam window before the spam rule fires. Default 5. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automod_spam_max: Option<usize>,
+    /// Length of the spam window in seconds. Default 10. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automod_spam_window_secs: Option<u64>,
     /// Extra automod word-list entries for this space. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automod_words: Vec<String>,
@@ -452,6 +458,16 @@ impl SpaceSettings {
                 if !channel.starts_with("at:space/") {
                     bail!("{field} must be a channel space-ref, got \"{channel}\"");
                 }
+            }
+        }
+        if let Some(max) = self.automod_spam_max {
+            if !(1..=100).contains(&max) {
+                bail!("automodSpamMax must be 1 to 100, got {max}");
+            }
+        }
+        if let Some(secs) = self.automod_spam_window_secs {
+            if !(1..=3600).contains(&secs) {
+                bail!("automodSpamWindowSecs must be 1 to 3600, got {secs}");
             }
         }
         if let Some(bad) = self.dids.iter().find(|d| !d.starts_with("did:")) {
@@ -764,6 +780,18 @@ pub async fn put(http: &reqwest::Client, s: &Session, settings: &SpaceSettings) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spam_limits_are_bounded() {
+        let mut s = sample();
+        s.automod_spam_max = Some(0);
+        assert!(s.validate().is_err());
+        s.automod_spam_max = Some(5);
+        s.automod_spam_window_secs = Some(3601);
+        assert!(s.validate().is_err());
+        s.automod_spam_window_secs = Some(30);
+        assert!(s.validate().is_ok());
+    }
+
     use super::*;
 
     fn sample() -> SpaceSettings {
@@ -786,6 +814,8 @@ mod tests {
             log_messages: false,
             automod_caps: false,
             automod_links: false,
+            automod_spam_max: None,
+            automod_spam_window_secs: None,
             commands: vec![],
             welcome_message: None,
             farewell_channel: None,
