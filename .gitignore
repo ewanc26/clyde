@@ -15,3 +15,6 @@ target
 .clyde-starboard.json
 .clyde-starboard.tmp
 .clyde-messages.json
+
+# Cloudflare deploy output
+.cloudflare/
