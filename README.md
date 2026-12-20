@@ -191,6 +191,17 @@ Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each no
 
 The bot logs what it does and runs until stopped. The long-running commands (`run`, `automod` and `jetstream`) stop on `SIGINT` (Ctrl-C).
 
+## Not portable from Discord
+
+Some Carl-bot features have no Colibri equivalent, so clyde does not offer them:
+
+- **Join DMs:** Colibri has no endpoint for direct messages from the bot. Greetings are posted in the welcome channel instead.
+- **Timeouts and mutes:** Colibri has no timeout endpoint. Use `clyde mod tempban` or a temporary role instead.
+- **Embeds:** Colibri has no embeds. Rich text (facets) is the closest analogue.
+- **Voice, games and fun modules:** Discord-specific, not planned.
+
+See `docs/carl-parity.md` for the full comparison.
+
 ## Chat commands
 
 Both `clyde run` and `clyde automod` answer chat commands through the same dispatcher, so built-ins and custom commands work whichever listener is running:
