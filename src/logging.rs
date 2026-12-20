@@ -253,6 +253,8 @@ mod tests {
             log_ignore_prefixes: vec![],
             join_roles: vec![],
             log_messages: false,
+            automod_caps: false,
+            automod_links: false,
             commands: vec![],
             welcome_message: None,
             farewell_message: None,

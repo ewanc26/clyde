@@ -732,7 +732,13 @@ async fn automod_listen() -> Result<()> {
     let levels_file = levels_path();
     let levels_store = levels::Store::load(&levels_file)
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
-    let rules = automod::Rules { words, max_messages: 5, window_ms: 10_000 };
+    let rules = automod::Rules {
+        words,
+        max_messages: 5,
+        window_ms: 10_000,
+        caps: stored.as_ref().is_some_and(|s| s.automod_caps),
+        links: stored.as_ref().is_some_and(|s| s.automod_links),
+    };
     let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
     log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
 
@@ -1787,7 +1793,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-caps true|false] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -1808,6 +1814,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 log_ignore_prefixes: vec![],
                 join_roles: vec![],
                 log_messages: false,
+                automod_caps: false,
+                automod_links: false,
                 commands: vec![],
                 welcome_message: None,
                 farewell_message: None,
@@ -1862,6 +1870,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.log_ignore_prefixes.push(prefix);
                         }
                     }
+                    ("--automod-caps", Some(value)) => stored.automod_caps = value.parse::<bool>().map_err(|_| anyhow!("--automod-caps takes true or false"))?,
+                    ("--automod-links", Some(value)) => stored.automod_links = value.parse::<bool>().map_err(|_| anyhow!("--automod-links takes true or false"))?,
                     ("--log-messages", Some(value)) => stored.log_messages = value.parse::<bool>().map_err(|_| anyhow!("--log-messages takes true or false"))?,
                     ("--join-role", Some(name)) => {
                         if !stored.join_roles.contains(&name) {

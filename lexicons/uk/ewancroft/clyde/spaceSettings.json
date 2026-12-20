@@ -138,48 +138,77 @@
             "type": "array",
             "description": "Role names sticky roles never restores.",
             "maxLength": 50,
-            "items": { "type": "string", "maxLength": 100, "minLength": 1 }
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
           },
           "automodWords": {
             "type": "array",
             "description": "Extra automod word-list entries for this space.",
             "maxLength": 100,
-            "items": { "type": "string", "maxLength": 100, "minLength": 1 }
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
           },
           "automodAction": {
             "type": "string",
-            "knownValues": ["log", "hide", "warn", "kick", "ban"],
+            "knownValues": [
+              "log",
+              "hide",
+              "warn",
+              "kick",
+              "ban"
+            ],
             "description": "What automod does on a hit. Absent means log only."
           },
           "triggers": {
             "type": "array",
             "description": "Keyword triggers that get a reply when a message contains the phrase.",
             "maxLength": 100,
-            "items": { "type": "ref", "ref": "#trigger" }
+            "items": {
+              "type": "ref",
+              "ref": "#trigger"
+            }
           },
           "reactionRoles": {
             "type": "array",
             "description": "Reaction-role bindings on panel messages.",
             "maxLength": 100,
-            "items": { "type": "ref", "ref": "#reactionRole" }
+            "items": {
+              "type": "ref",
+              "ref": "#reactionRole"
+            }
           },
           "timedRoles": {
             "type": "array",
             "description": "Roles granted to new members after a delay.",
             "maxLength": 20,
-            "items": { "type": "ref", "ref": "#timedRole" }
+            "items": {
+              "type": "ref",
+              "ref": "#timedRole"
+            }
           },
           "repeaters": {
             "type": "array",
             "description": "Repeating messages posted to a channel on a schedule.",
             "maxLength": 100,
-            "items": { "type": "ref", "ref": "#repeater" }
+            "items": {
+              "type": "ref",
+              "ref": "#repeater"
+            }
           },
           "feeds": {
             "type": "array",
             "description": "External feed subscriptions posted to channels.",
             "maxLength": 100,
-            "items": { "type": "ref", "ref": "#feed" }
+            "items": {
+              "type": "ref",
+              "ref": "#feed"
+            }
           },
           "levelsEnabled": {
             "type": "boolean",
@@ -204,7 +233,10 @@
             "type": "array",
             "description": "Roles granted when a member reaches a level.",
             "maxLength": 100,
-            "items": { "type": "ref", "ref": "#levelReward" }
+            "items": {
+              "type": "ref",
+              "ref": "#levelReward"
+            }
           },
           "suggestionsChannel": {
             "type": "string",
@@ -236,6 +268,14 @@
             "type": "integer",
             "minimum": 1,
             "description": "Stars needed before a message is echoed. Defaults to 3 when absent."
+          },
+          "automodCaps": {
+            "type": "boolean",
+            "description": "Whether the automod caps rule (mostly capitals in a long message) is on."
+          },
+          "automodLinks": {
+            "type": "boolean",
+            "description": "Whether the automod link rule (more than a few links in one message) is on."
           }
         }
       }
@@ -266,7 +306,10 @@
     },
     "trigger": {
       "type": "object",
-      "required": ["contains", "reply"],
+      "required": [
+        "contains",
+        "reply"
+      ],
       "properties": {
         "contains": {
           "type": "string",
@@ -282,7 +325,11 @@
         },
         "mode": {
           "type": "string",
-          "knownValues": ["contains", "exact", "prefix"],
+          "knownValues": [
+            "contains",
+            "exact",
+            "prefix"
+          ],
           "description": "How the phrase is matched. Defaults to contains."
         },
         "channels": {
@@ -313,7 +360,12 @@
     },
     "reactionRole": {
       "type": "object",
-      "required": ["channel", "message", "emoji", "role"],
+      "required": [
+        "channel",
+        "message",
+        "emoji",
+        "role"
+      ],
       "properties": {
         "channel": {
           "type": "string",
@@ -337,14 +389,23 @@
         },
         "mode": {
           "type": "string",
-          "knownValues": ["normal", "reversed", "verify", "unique", "binding"],
+          "knownValues": [
+            "normal",
+            "reversed",
+            "verify",
+            "unique",
+            "binding"
+          ],
           "description": "How reactions on the panel message affect the role. Defaults to normal."
         }
       }
     },
     "timedRole": {
       "type": "object",
-      "required": ["role", "delaySeconds"],
+      "required": [
+        "role",
+        "delaySeconds"
+      ],
       "properties": {
         "role": {
           "type": "string",
@@ -360,7 +421,10 @@
     },
     "levelReward": {
       "type": "object",
-      "required": ["level", "role"],
+      "required": [
+        "level",
+        "role"
+      ],
       "properties": {
         "level": {
           "type": "integer",
@@ -377,7 +441,12 @@
     },
     "repeater": {
       "type": "object",
-      "required": ["name", "channel", "text", "intervalSeconds"],
+      "required": [
+        "name",
+        "channel",
+        "text",
+        "intervalSeconds"
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -414,7 +483,12 @@
     },
     "feed": {
       "type": "object",
-      "required": ["name", "kind", "source", "channel"],
+      "required": [
+        "name",
+        "kind",
+        "source",
+        "channel"
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -424,7 +498,10 @@
         },
         "kind": {
           "type": "string",
-          "knownValues": ["rss", "bluesky"],
+          "knownValues": [
+            "rss",
+            "bluesky"
+          ],
           "description": "Feed type: rss (RSS or Atom) or bluesky (account posts)."
         },
         "source": {

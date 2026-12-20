@@ -256,6 +256,12 @@ pub struct SpaceSettings {
     /// Roles (by name) that sticky roles never restores. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticky_role_blacklist: Vec<String>,
+    /// Whether the automod caps rule (mostly capitals) is on. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automod_caps: bool,
+    /// Whether the automod link rule (more than a few links in one message) is on. Optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automod_links: bool,
     /// Extra automod word-list entries for this space. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automod_words: Vec<String>,
@@ -778,6 +784,8 @@ mod tests {
             log_ignore_prefixes: vec![],
             join_roles: vec![],
             log_messages: false,
+            automod_caps: false,
+            automod_links: false,
             commands: vec![],
             welcome_message: None,
             farewell_channel: None,
