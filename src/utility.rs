@@ -27,6 +27,7 @@ pub enum UtilityCommand {
     RoleUsage,
     Rank { target: Option<String> },
     Leaderboard,
+    Source,
 }
 
 fn split_first_word(text: &str) -> Option<(&str, &str)> {
@@ -113,14 +114,28 @@ pub fn parse(text: &str) -> Option<UtilityCommand> {
         "role" => parse_role(after),
         "rank" | "level" => UtilityCommand::Rank { target: first_arg(after) },
         "leaderboard" | "lb" | "levels" => UtilityCommand::Leaderboard,
+        "source" | "license" | "licence" => UtilityCommand::Source,
         _ => return None,
     })
+}
+
+pub const REPOSITORY: &str = "https://github.com/ewanc26/clyde";
+
+/// The reply to `!source`: the licence and where to read the source of this exact build.
+/// The AGPL asks a network service to offer its users the source of the version they use.
+pub fn source_text(version: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(commit) => format!(
+            "Clyde {version} ({commit}) is free software under the GNU AGPL-3.0. Source for this version: {REPOSITORY}/tree/{commit}"
+        ),
+        None => format!("Clyde {version} is free software under the GNU AGPL-3.0. Source: {REPOSITORY}"),
+    }
 }
 
 /// Built-in commands plus the space's custom commands, for `!help`.
 pub fn help_text(commands: &[Command]) -> String {
     let mut lines = vec![
-        "Built-ins: !ping, !help, !userinfo [DID], !roles, !spaceinfo, !testgreet [DID], !role add|remove DID ROLE..., !role list [DID], !rank [DID], !leaderboard".to_string(),
+        "Built-ins: !ping, !help, !userinfo [DID], !roles, !spaceinfo, !testgreet [DID], !role add|remove DID ROLE..., !role list [DID], !rank [DID], !leaderboard, !source".to_string(),
     ];
     if commands.is_empty() {
         lines.push("No custom commands are set for this space.".into());
@@ -335,6 +350,8 @@ mod tests {
     #[test]
     fn parses_builtins_and_aliases() {
         assert_eq!(parse("!ping"), Some(UtilityCommand::Ping));
+        assert_eq!(parse("!source"), Some(UtilityCommand::Source));
+        assert_eq!(parse("!Licence"), Some(UtilityCommand::Source));
         assert_eq!(parse("  !HELP please"), Some(UtilityCommand::Help));
         assert_eq!(parse("!userinfo"), Some(UtilityCommand::MemberInfo { target: None }));
         assert_eq!(parse("!memberinfo did:plc:a"), Some(UtilityCommand::MemberInfo { target: Some("did:plc:a".into()) }));
@@ -506,5 +523,14 @@ mod tests {
         assert!(plan.added.is_empty());
         assert!(plan.removed.is_empty());
         assert_eq!(format_role_change(&plan), "");
+    }
+
+    #[test]
+    fn source_reply_names_the_licence_and_links_the_exact_commit_when_known() {
+        let with = source_text("0.1.0", Some("abc123def456"));
+        assert!(with.contains("AGPL-3.0") && with.contains("0.1.0"));
+        assert!(with.contains("https://github.com/ewanc26/clyde/tree/abc123def456"));
+        let without = source_text("0.1.0", None);
+        assert!(without.ends_with("Source: https://github.com/ewanc26/clyde"));
     }
 }

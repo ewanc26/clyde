@@ -2891,6 +2891,7 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
     match command {
         Cmd::Ping => Ok("Pong!".into()),
         Cmd::Help => Ok(utility::help_text(state.commands)),
+        Cmd::Source => Ok(utility::source_text(env!("CARGO_PKG_VERSION"), option_env!("CLYDE_COMMIT"))),
         Cmd::TestGreet { target } => {
             let did = target.as_deref().unwrap_or(author);
             Ok(format!("Test welcome: {}", welcome::preview(state.space, state.welcome_message, did)))
