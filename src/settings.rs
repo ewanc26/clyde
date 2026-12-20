@@ -351,6 +351,15 @@ pub struct SpaceSettings {
     /// Role rewards granted when a member reaches a level. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels_rewards: Vec<LevelReward>,
+    /// Channel space-refs where no XP is earned. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels_ignore_channels: Vec<String>,
+    /// Role names whose holders earn no XP. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels_ignore_roles: Vec<String>,
+    /// XP scaling for a channel or a role. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels_multipliers: Vec<LevelMultiplier>,
     /// Channel (space-ref) where `!suggest` posts suggestions. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestions_channel: Option<String>,
@@ -372,6 +381,18 @@ pub struct SpaceSettings {
     /// Stars needed before a message is echoed. Absent means 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starboard_threshold: Option<u64>,
+}
+
+/// Scales XP earned in a channel or by holders of a role: exactly one of `channel` and `role` is set.
+/// `percent` is a whole number because records have no floats: 100 is unchanged, 150 is 1.5x.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelMultiplier {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub percent: u64,
 }
 
 /// A role granted when a member reaches `level`.
@@ -453,6 +474,26 @@ pub struct Command {
 
 impl SpaceSettings {
     /// XP range and cooldown for message XP, with defaults applied.
+    /// Where XP is ignored or scaled.
+    pub fn levels_controls(&self) -> crate::levels::Controls {
+        crate::levels::Controls {
+            ignore_channels: self.levels_ignore_channels.clone(),
+            ignore_roles: self.levels_ignore_roles.clone(),
+            multipliers: self
+                .levels_multipliers
+                .iter()
+                .filter_map(|m| {
+                    let target = match (&m.channel, &m.role) {
+                        (Some(c), None) => crate::levels::Target::Channel(c.clone()),
+                        (None, Some(r)) => crate::levels::Target::Role(r.clone()),
+                        _ => return None,
+                    };
+                    Some(crate::levels::Multiplier { target, percent: m.percent })
+                })
+                .collect(),
+        }
+    }
+
     pub fn levels_rules(&self) -> crate::levels::Rules {
         crate::levels::Rules {
             xp_min: self.levels_xp_min.unwrap_or(crate::levels::DEFAULT_XP_MIN),
@@ -773,6 +814,41 @@ impl SpaceSettings {
         if self.levels_cooldown_seconds == Some(0) {
             bail!("levelsCooldownSeconds must be at least 1");
         }
+        let mut ignored = std::collections::BTreeSet::new();
+        for channel in &self.levels_ignore_channels {
+            if channel.trim().is_empty() || channel.chars().count() > 300 {
+                bail!("levelsIgnoreChannels entries must be 1 to 300 characters");
+            }
+            if !ignored.insert(channel) {
+                bail!("XP-ignored channel \"{channel}\" is listed twice");
+            }
+        }
+        let mut ignored_roles = std::collections::BTreeSet::new();
+        for role in &self.levels_ignore_roles {
+            if role.trim().is_empty() || role.chars().count() > 100 {
+                bail!("levelsIgnoreRoles entries must be 1 to 100 characters, got \"{role}\"");
+            }
+            if !ignored_roles.insert(role.to_lowercase()) {
+                bail!("XP-ignored role \"{role}\" is listed twice");
+            }
+        }
+        if self.levels_multipliers.len() > 50 {
+            bail!("levelsMultipliers has at most 50 entries");
+        }
+        let mut scaled = std::collections::BTreeSet::new();
+        for m in &self.levels_multipliers {
+            let key = match (&m.channel, &m.role) {
+                (Some(c), None) if !c.trim().is_empty() && c.chars().count() <= 300 => format!("c:{c}"),
+                (None, Some(r)) if !r.trim().is_empty() && r.chars().count() <= 100 => format!("r:{}", r.to_lowercase()),
+                _ => bail!("each levelsMultipliers entry needs exactly one non-empty channel or role"),
+            };
+            if !(crate::levels::MIN_PERCENT..=crate::levels::MAX_PERCENT).contains(&m.percent) {
+                bail!("levelsMultipliers percent must be {} to {}, got {}", crate::levels::MIN_PERCENT, crate::levels::MAX_PERCENT, m.percent);
+            }
+            if !scaled.insert(key) {
+                bail!("a levelsMultipliers target is listed twice");
+            }
+        }
         let mut reward_levels = std::collections::BTreeSet::new();
         for reward in &self.levels_rewards {
             if reward.level == 0 {
@@ -941,6 +1017,9 @@ mod tests {
             levels_xp_max: None,
             levels_cooldown_seconds: None,
             levels_rewards: vec![],
+            levels_ignore_channels: vec![],
+            levels_ignore_roles: vec![],
+            levels_multipliers: vec![],
             suggestions_channel: None,
             suggestions_log_channel: None,
             suggestions_anonymous: false,
@@ -1443,5 +1522,45 @@ mod tests {
         let mut bad = s.clone();
         bad.feeds[0].role = Some("  ".into());
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn xp_controls_validate_round_trip_and_convert() {
+        let mut s = sample();
+        assert_eq!(s.levels_controls(), crate::levels::Controls::default());
+        s.levels_ignore_channels = vec!["at:space/quiet".into()];
+        s.levels_ignore_roles = vec!["Muted".into()];
+        s.levels_multipliers = vec![
+            LevelMultiplier { channel: Some("at:space/boost".into()), role: None, percent: 150 },
+            LevelMultiplier { channel: None, role: Some("Supporter".into()), percent: 200 },
+        ];
+        s.validate().unwrap();
+        let record = s.to_record();
+        assert_eq!(record["levelsMultipliers"][1]["percent"], 200);
+        let decoded: SpaceSettings = serde_json::from_value(record).unwrap();
+        assert_eq!(decoded, s);
+        assert_eq!(decoded.levels_controls().percent("at:space/boost", &["supporter".into()]), Some(300));
+        assert_eq!(decoded.levels_controls().percent("at:space/quiet", &[]), None);
+
+        let mut bad = s.clone();
+        bad.levels_multipliers[0].percent = 9;
+        assert!(bad.validate().is_err());
+        bad.levels_multipliers[0].percent = 501;
+        assert!(bad.validate().is_err());
+        let mut both = s.clone();
+        both.levels_multipliers[0].role = Some("X".into());
+        assert!(both.validate().is_err());
+        let mut neither = s.clone();
+        neither.levels_multipliers[0].channel = None;
+        assert!(neither.validate().is_err());
+        let mut twice = s.clone();
+        twice.levels_multipliers.push(LevelMultiplier { channel: None, role: Some("SUPPORTER".into()), percent: 120 });
+        assert!(twice.validate().is_err());
+        let mut dup = s.clone();
+        dup.levels_ignore_roles.push("muted".into());
+        assert!(dup.validate().is_err());
+        let mut empty = s.clone();
+        empty.levels_ignore_channels = vec![" ".into()];
+        assert!(empty.validate().is_err());
     }
 }

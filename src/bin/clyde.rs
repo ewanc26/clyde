@@ -1809,7 +1809,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL";
+    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [DID] --yes";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
@@ -1821,6 +1821,19 @@ async fn levels_command(args: &[String]) -> Result<()> {
                 "xp per message: {}..={} every {}s",
                 rules.xp_min, rules.xp_max, rules.cooldown_seconds
             );
+            for channel in &stored.levels_ignore_channels {
+                println!("no XP in channel: {channel}");
+            }
+            for role in &stored.levels_ignore_roles {
+                println!("no XP for role: {role}");
+            }
+            for m in &stored.levels_multipliers {
+                match (&m.channel, &m.role) {
+                    (Some(channel), _) => println!("multiplier: channel {channel} x{}%", m.percent),
+                    (_, Some(role)) => println!("multiplier: role {role} x{}%", m.percent),
+                    _ => {}
+                }
+            }
             if stored.levels_rewards.is_empty() {
                 println!("rewards: none");
             } else {
@@ -1856,6 +1869,29 @@ async fn levels_command(args: &[String]) -> Result<()> {
             }
             settings::put(&client, &session, &stored).await?;
             format!("removed level {level} reward")
+        }
+        [sub, rest @ ..] if sub == "reset" => {
+            let confirmed = rest.iter().any(|a| a == "--yes");
+            let targets: Vec<&String> = rest.iter().filter(|a| *a != "--yes").collect();
+            if targets.len() > 1 {
+                bail!("{usage}");
+            }
+            let did = targets.first().map(|d| d.as_str());
+            if did.is_some_and(|d| !d.starts_with("did:")) {
+                bail!("levels reset takes a member DID, got \"{}\"", did.unwrap_or_default());
+            }
+            let who = did.map(|d| d.to_string()).unwrap_or_else(|| "every member".to_string());
+            if !confirmed {
+                bail!("this removes the saved XP of {who}; run it again with --yes to confirm");
+            }
+            let mut store = levels::Store::load(&levels_path())?;
+            let removed = store.reset(&cfg.space_did, did, !session.dry_run)?;
+            if session.dry_run {
+                log(&format!("[dry run] would reset XP for {who} ({removed} entr{})", if removed == 1 { "y" } else { "ies" }));
+            } else {
+                log(&format!("reset XP for {who} ({removed} entr{})", if removed == 1 { "y" } else { "ies" }));
+            }
+            return Ok(());
         }
         _ => bail!("{usage}"),
     };
@@ -2040,7 +2076,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS]";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -2091,6 +2127,9 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 levels_xp_max: None,
                 levels_cooldown_seconds: None,
                 levels_rewards: vec![],
+                levels_ignore_channels: vec![],
+                levels_ignore_roles: vec![],
+                levels_multipliers: vec![],
                 suggestions_channel: None,
                 suggestions_log_channel: None,
                 suggestions_anonymous: false,
@@ -2219,6 +2258,29 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         }
                         stored.levels_xp_max = Some(xp);
                     }
+                    ("--levels-ignore-channel", Some(channel)) => {
+                        if !stored.levels_ignore_channels.contains(&channel) {
+                            stored.levels_ignore_channels.push(channel);
+                        }
+                    }
+                    ("--levels-ignore-role", Some(role)) => {
+                        if !stored.levels_ignore_roles.contains(&role) {
+                            stored.levels_ignore_roles.push(role);
+                        }
+                    }
+                    ("--levels-multiplier-channel", Some(value)) | ("--levels-multiplier-role", Some(value)) => {
+                        let (target, raw) = value
+                            .rsplit_once('=')
+                            .ok_or_else(|| anyhow!("{flag} takes TARGET=PERCENT, for example {flag} Regulars=150"))?;
+                        let percent: u64 = raw.trim().parse().map_err(|_| anyhow!("{flag} percent must be a whole number from 10 to 500"))?;
+                        let by_channel = flag == "--levels-multiplier-channel";
+                        stored.levels_multipliers.retain(|m| if by_channel { m.channel.as_deref() != Some(target) } else { m.role.as_deref().map(str::to_lowercase) != Some(target.to_lowercase()) });
+                        stored.levels_multipliers.push(settings::LevelMultiplier {
+                            channel: by_channel.then(|| target.to_string()),
+                            role: (!by_channel).then(|| target.to_string()),
+                            percent,
+                        });
+                    }
                     ("--levels-cooldown", Some(value)) => {
                         let seconds: u64 = value.parse().map_err(|_| anyhow!("--levels-cooldown takes a whole number of seconds"))?;
                         if seconds == 0 {
@@ -2292,6 +2354,10 @@ struct Bot {
     levels_enabled: bool,
     /// XP range and cooldown per eligible message.
     levels_rules: levels::Rules,
+    /// Channels and roles where XP is ignored or scaled.
+    levels_controls: levels::Controls,
+    /// Member roles for the role-based XP controls, refreshed at most once a minute.
+    role_cache: RoleCache,
     /// Level role rewards resolved to role record keys.
     level_rewards: Vec<LevelRewardBinding>,
     /// Persisted XP and leaderboard state.
@@ -2719,14 +2785,23 @@ async fn handle_report(bot: &Bot, author: &str, report: &reports::Report) {
 /// Awards message XP when levels are enabled and logs level-ups. Role rewards
 /// are granted for newly crossed reward levels; dry runs log the intended role
 /// write without sending it and keep XP state in memory only.
-async fn award_message_xp(bot: &mut Bot, did: &str, text: &str) {
+async fn award_message_xp(bot: &mut Bot, channel: &str, did: &str, text: &str) {
     if !bot.levels_enabled || text.trim().is_empty() {
         return;
     }
+    let roles = if bot.levels_controls.needs_roles() {
+        let (keys, all) = bot.role_cache.roles_of(&bot.client, &bot.session, &bot.space, did).await;
+        commands::role_names_for(&keys, &all)
+    } else {
+        Vec::new()
+    };
+    let Some(percent) = bot.levels_controls.percent(channel, &roles) else {
+        return;
+    };
     let now = schedule::now_secs();
     let seed = levels::seed(&bot.space, did, now);
     let persist = !bot.session.dry_run;
-    let award = match bot.levels_store.award(&bot.space, did, now, bot.levels_rules, seed, persist) {
+    let award = match bot.levels_store.award_scaled(&bot.space, did, now, bot.levels_rules, seed, percent, persist) {
         Ok(Some(award)) => award,
         Ok(None) => return,
         Err(e) => {
@@ -3269,6 +3344,7 @@ async fn run() -> Result<()> {
     let feed_settings = stored.as_ref().map(|s| s.feeds.clone()).unwrap_or_default();
     let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
     let levels_rules = stored.as_ref().map(|s| s.levels_rules()).unwrap_or_default();
+    let levels_controls = stored.as_ref().map(|s| s.levels_controls()).unwrap_or_default();
     let levels_reward_settings = stored.as_ref().map(|s| s.levels_rewards.clone()).unwrap_or_default();
     let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
     let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
@@ -3428,6 +3504,8 @@ async fn run() -> Result<()> {
         feed_state,
         levels_enabled,
         levels_rules,
+        levels_controls,
+        role_cache: RoleCache::default(),
         level_rewards,
         levels_store,
         suggestions_channel,
@@ -3601,7 +3679,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         }).await;
                     }
                     if bot.levels_enabled {
-                        award_message_xp(bot, &did, &text).await;
+                        award_message_xp(bot, &channel, &did, &text).await;
                     }
                     if let Some(idea) = suggestions::suggestion_text(&text) {
                         handle_suggestion(bot, &did, idea).await;

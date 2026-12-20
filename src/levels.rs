@@ -49,6 +49,61 @@ impl Rules {
     }
 }
 
+/// Where a multiplier applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Channel(String),
+    /// A role name, compared case-insensitively.
+    Role(String),
+}
+
+/// Scales the XP earned in a channel or by holders of a role. 100 is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Multiplier {
+    pub target: Target,
+    pub percent: u64,
+}
+
+/// Lowest and highest total scaling a message can end up with.
+pub const MIN_PERCENT: u64 = 10;
+pub const MAX_PERCENT: u64 = 500;
+
+/// Where XP is not earned and where it is scaled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Controls {
+    pub ignore_channels: Vec<String>,
+    /// Role names whose holders earn no XP.
+    pub ignore_roles: Vec<String>,
+    pub multipliers: Vec<Multiplier>,
+}
+
+impl Controls {
+    /// Whether deciding needs the author's role names.
+    pub fn needs_roles(&self) -> bool {
+        !self.ignore_roles.is_empty() || self.multipliers.iter().any(|m| matches!(m.target, Target::Role(_)))
+    }
+
+    /// The scaling for a message in `channel` by a member holding `roles`, or `None` when no XP is earned.
+    /// Every matching multiplier applies and they multiply; the result stays within 10..=500.
+    pub fn percent(&self, channel: &str, roles: &[String]) -> Option<u64> {
+        let holds = |name: &str| roles.iter().any(|r| r.to_lowercase() == name.to_lowercase());
+        if self.ignore_channels.iter().any(|c| c == channel) || self.ignore_roles.iter().any(|r| holds(r)) {
+            return None;
+        }
+        let mut percent = 100u64;
+        for m in &self.multipliers {
+            let applies = match &m.target {
+                Target::Channel(c) => c == channel,
+                Target::Role(r) => holds(r),
+            };
+            if applies {
+                percent = percent.saturating_mul(m.percent) / 100;
+            }
+        }
+        Some(percent.clamp(MIN_PERCENT, MAX_PERCENT))
+    }
+}
+
 /// Cumulative XP needed to reach `level`: `100 * level^2`.
 /// Level 0 starts at 0 XP, level 1 at 100, level 2 at 400, level 3 at 900.
 pub fn xp_for_level(level: u64) -> u64 {
@@ -179,6 +234,21 @@ impl Store {
         seed: u64,
         persist: bool,
     ) -> Result<Option<Award>> {
+        self.award_scaled(space, did, now, rules, seed, 100, persist)
+    }
+
+    /// Like [`Store::award`], with the rolled XP scaled by `percent` (100 is unchanged, at least 1 XP is still granted).
+    #[allow(clippy::too_many_arguments)]
+    pub fn award_scaled(
+        &mut self,
+        space: &str,
+        did: &str,
+        now: u64,
+        rules: Rules,
+        seed: u64,
+        percent: u64,
+        persist: bool,
+    ) -> Result<Option<Award>> {
         if space.trim().is_empty() || did.trim().is_empty() {
             bail!("levels entry is missing its space or member DID");
         }
@@ -189,7 +259,7 @@ impl Store {
                 return Ok(None);
             }
         }
-        let gained_xp = roll_xp(rules.xp_min, rules.xp_max, seed);
+        let gained_xp = (roll_xp(rules.xp_min, rules.xp_max, seed).saturating_mul(percent) / 100).max(1);
         let previous_xp = existing.as_ref().map(|e| e.xp).unwrap_or(0);
         let xp = previous_xp.saturating_add(gained_xp);
         if let Some(entry) = self.entries.iter_mut().find(|e| e.space == space && e.did == did) {
@@ -237,6 +307,18 @@ impl Store {
 
     fn sort(&mut self) {
         self.entries.sort_by(|a, b| (&a.space, &a.did).cmp(&(&b.space, &b.did)));
+    }
+
+    /// Removes one member's XP (`Some(did)`) or every member's (`None`) in `space`, returning how many entries went.
+    /// `persist` false changes memory only.
+    pub fn reset(&mut self, space: &str, did: Option<&str>, persist: bool) -> Result<usize> {
+        let before = self.entries.len();
+        self.entries.retain(|e| !(e.space == space && did.is_none_or(|did| e.did == did)));
+        let removed = before - self.entries.len();
+        if persist && removed > 0 {
+            self.save()?;
+        }
+        Ok(removed)
     }
 
     fn save(&self) -> Result<()> {
@@ -439,5 +521,79 @@ mod tests {
         );
         assert_eq!(leaderboard_reply(&store, "did:plc:nobody", 10), "No XP has been earned in this space yet.");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn controls_ignore_scale_and_clamp() {
+        let none = Controls::default();
+        assert_eq!(none.percent("c1", &[]), Some(100));
+        assert!(!none.needs_roles());
+
+        let controls = Controls {
+            ignore_channels: vec!["c-quiet".into()],
+            ignore_roles: vec!["Muted".into()],
+            multipliers: vec![
+                Multiplier { target: Target::Channel("c-boost".into()), percent: 200 },
+                Multiplier { target: Target::Role("Supporter".into()), percent: 150 },
+            ],
+        };
+        assert!(controls.needs_roles());
+        assert_eq!(controls.percent("c-quiet", &[]), None);
+        assert_eq!(controls.percent("c1", &["muted".into()]), None);
+        assert_eq!(controls.percent("c1", &["Regular".into()]), Some(100));
+        assert_eq!(controls.percent("c-boost", &[]), Some(200));
+        assert_eq!(controls.percent("c1", &["SUPPORTER".into()]), Some(150));
+        assert_eq!(controls.percent("c-boost", &["Supporter".into()]), Some(300));
+
+        let extreme = Controls {
+            multipliers: vec![
+                Multiplier { target: Target::Channel("c".into()), percent: 500 },
+                Multiplier { target: Target::Role("R".into()), percent: 500 },
+            ],
+            ..Controls::default()
+        };
+        assert_eq!(extreme.percent("c", &["R".into()]), Some(MAX_PERCENT));
+        let tiny = Controls {
+            multipliers: vec![
+                Multiplier { target: Target::Channel("c".into()), percent: 10 },
+                Multiplier { target: Target::Role("R".into()), percent: 10 },
+            ],
+            ..Controls::default()
+        };
+        assert_eq!(tiny.percent("c", &["R".into()]), Some(MIN_PERCENT));
+    }
+
+    #[test]
+    fn scaled_award_multiplies_the_roll_and_still_grants_at_least_one() {
+        let dir = std::env::temp_dir().join(format!("clyde-levels-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(&dir.join("levels.json")).unwrap();
+        let r = Rules { xp_min: 20, xp_max: 20, cooldown_seconds: 1 };
+        let plain = store.award_scaled("s", "did:plc:a", 1000, r, 1, 100, false).unwrap().unwrap();
+        assert_eq!(plain.gained_xp, 20);
+        let double = store.award_scaled("s", "did:plc:b", 1000, r, 1, 200, false).unwrap().unwrap();
+        assert_eq!(double.gained_xp, 40);
+        let low = Rules { xp_min: 1, xp_max: 1, cooldown_seconds: 1 };
+        let floor = store.award_scaled("s", "did:plc:c", 1000, low, 1, 10, false).unwrap().unwrap();
+        assert_eq!(floor.gained_xp, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_removes_one_member_or_the_whole_space_only() {
+        let dir = std::env::temp_dir().join(format!("clyde-levels-reset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(&dir.join("levels.json")).unwrap();
+        let r = Rules::default();
+        for (space, did) in [("s1", "did:plc:a"), ("s1", "did:plc:b"), ("s2", "did:plc:a")] {
+            store.award(space, did, 1000, r, 1, false).unwrap();
+        }
+        assert_eq!(store.reset("s1", Some("did:plc:a"), false).unwrap(), 1);
+        assert!(store.get("s1", "did:plc:a").is_none());
+        assert!(store.get("s1", "did:plc:b").is_some());
+        assert_eq!(store.reset("s1", None, false).unwrap(), 1);
+        assert!(store.get("s2", "did:plc:a").is_some());
+        assert_eq!(store.reset("s1", None, false).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

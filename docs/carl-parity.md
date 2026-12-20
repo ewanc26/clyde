@@ -255,6 +255,12 @@ modules onto what a Colibri space bot can do.
   shows the current configuration, `levels reward add LEVEL ROLE...` stores a
   role reward (validating that the role exists in the space) and `levels
   reward remove LEVEL` deletes one.
+- XP controls (issue #89): `levelsIgnoreChannels` and `levelsIgnoreRoles` earn
+  no XP; `levelsMultipliers` scales XP for a channel or a role with a whole
+  percent from 10 to 500 (records have no floats, so 150 means 1.5x). Matching
+  multipliers multiply and the total is clamped to 10..500; a scaled grant is
+  at least 1 XP. `clyde levels reset [DID] --yes` clears saved XP for a member
+  or the space.
 - `clyde run` awards XP for each non-bot text message when enabled. Messages
   in a channel are eligible, and each member has an independent cooldown so
   rapid messages do not farm XP. The XP gained per eligible message is chosen
