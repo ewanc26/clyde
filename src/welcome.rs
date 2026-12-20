@@ -89,6 +89,7 @@ mod tests {
             reaction_roles: vec![],
             timed_roles: vec![],
             repeaters: vec![],
+            feeds: vec![],
             levels_enabled: false,
             levels_xp_min: None,
             levels_xp_max: None,

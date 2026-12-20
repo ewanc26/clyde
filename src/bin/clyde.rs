@@ -13,6 +13,7 @@
 //!   clyde timedrole list|add|remove delayed join roles
 //!   clyde temprole add|list|cancel temporary roles
 //!   clyde repeater list|add|remove repeating scheduled messages
+//!   clyde feed list|add|remove external RSS/Atom and Bluesky feeds
 //!   clyde levels list|reward add|remove levels and XP settings
 //!   clyde suggest list|show|decide member suggestions
 //!   clyde settings show          print the settings stored for COLIBRI_BOT_SPACE_DID
@@ -28,7 +29,7 @@ use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
 use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, welcome};
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
+use clyde::{bluesky, colibri, config, duration, feeds, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -72,26 +73,32 @@ async fn main() -> Result<()> {
         Some("timedrole") => timed_role_command(&args[1..]).await,
         Some("temprole") => temp_role_command(&args[1..]).await,
         Some("repeater") => repeater_command(&args[1..]).await,
+        Some("feed") => feed_command(&args[1..]).await,
         Some("levels") => levels_command(&args[1..]).await,
         Some("suggest") => suggest_command(&args[1..]).await,
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, levels, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, feed, levels, suggest, settings or run"),
     }
 }
 
-/// Logs each new livestream record from Jetstream, announces it when the space
-/// has an announcement channel and follows the streamer, and keeps listening,
-/// reconnecting with backoff and resuming from the saved cursor.
+/// Logs each new livestream record and each new Bluesky post from feed
+/// accounts on Jetstream, announces them according to the space's settings,
+/// and keeps listening, reconnecting with backoff and resuming from the saved
+/// cursors.
 async fn jetstream_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let cursor_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
     );
+    let posts_cursor_path = std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_POSTS_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-posts-cursor".into()),
+    );
     let announced_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_ANNOUNCED_FILE").unwrap_or_else(|_| ".clyde-announced".into()),
     );
+    let feeds_file = feeds_path();
     let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
@@ -99,22 +106,78 @@ async fn jetstream_listen() -> Result<()> {
     session.dry_run = cfg.dry_run;
     let mut announced = clyde::announced::Announced::load(&announced_path)?;
 
+    let feed_settings = settings::get(&client, &session, &cfg.space_did)
+        .await?
+        .map(|stored| stored.feeds)
+        .unwrap_or_default();
+    let mut feed_state = feeds::Store::load(&feeds_file)
+        .with_context(|| format!("could not load feed state from {}", feeds_file.display()))?;
+    feed_state
+        .sync(&cfg.space_did, &feed_settings, !session.dry_run)
+        .with_context(|| format!("could not save feed state to {}", feeds_file.display()))?;
+    let mut post_feeds: Vec<(settings::Feed, String)> = Vec::new();
+    for feed in feed_settings.iter().filter(|feed| feed.kind == settings::FeedKind::Bluesky) {
+        let resolved = if feed.source.starts_with("did:") {
+            Ok(feed.source.clone())
+        } else {
+            bluesky::resolve_handle(&client, &cfg.bsky_api, &feed.source).await
+        };
+        match resolved {
+            Ok(did) => post_feeds.push((feed.clone(), did)),
+            Err(e) => log(&format!("Bluesky feed {} ignored: {e}", feed.name)),
+        }
+    }
+    let mut post_dids: Vec<String> = post_feeds.iter().map(|(_, did)| did.clone()).collect();
+    post_dids.sort();
+    post_dids.dedup();
+
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    log(&format!("listening for {} on Jetstream at {host}; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+    if post_dids.is_empty() {
+        log(&format!("listening for {} on Jetstream at {host}; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+    } else {
+        log(&format!(
+            "listening for {} and {} Bluesky feed account(s) on Jetstream at {host}; cursors in {} and {}",
+            jetstream::LIVESTREAM_COLLECTION,
+            post_dids.len(),
+            cursor_path.display(),
+            posts_cursor_path.display()
+        ));
+    }
     // The socket runs in its own task. Handling events in the same select would
     // cancel the socket read on every event and reconnect each time.
     let ca_file = cfg.ca_file.clone();
+    let host_for_listener = host.clone();
+    let listener_tx = tx.clone();
     let listener = tokio::spawn(async move {
         let mut seen = jetstream::Seen::new(10_000);
         let mut backoff = Duration::from_secs(5);
         loop {
-            if let Err(e) = jetstream::listen(&host, &cursor_path, &mut seen, &tx, ca_file.as_deref()).await {
+            if let Err(e) = jetstream::listen(&host_for_listener, &cursor_path, &mut seen, &listener_tx, ca_file.as_deref()).await {
                 log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(300));
             }
         }
     });
+    let post_listener = if post_dids.is_empty() {
+        None
+    } else {
+        let host_for_posts = host.clone();
+        let ca_file = cfg.ca_file.clone();
+        let post_tx = tx.clone();
+        Some(tokio::spawn(async move {
+            let mut seen = jetstream::Seen::new(10_000);
+            let mut backoff = Duration::from_secs(5);
+            loop {
+                if let Err(e) = jetstream::listen_posts(&host_for_posts, &posts_cursor_path, &post_dids, &mut seen, &post_tx, ca_file.as_deref()).await {
+                    log(&format!("jetstream post connection lost: {e}; retrying in {}s", backoff.as_secs()));
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(300));
+                }
+            }
+        }))
+    };
+    drop(tx);
 
     loop {
         tokio::select! {
@@ -130,16 +193,62 @@ async fn jetstream_listen() -> Result<()> {
                             announce_livestream(&client, &session, &cfg, &livestream, &mut announced).await;
                         }
                     }
+                    jetstream::Event::PostCreated(post) => {
+                        log(&format!("post record from {}: {}", post.did, post.uri));
+                        handle_feed_post(&client, &session, &cfg, &post_feeds, &mut feed_state, &post).await;
+                    }
                 }
             }
             _ = tokio::signal::ctrl_c() => {
                 listener.abort();
+                if let Some(handle) = &post_listener {
+                    handle.abort();
+                }
                 log("stopped");
                 return Ok(());
             }
         }
     }
     Ok(())
+}
+
+/// Posts a new Bluesky post from a subscribed account into each matching feed
+/// channel, recording the post URI so restarts and reconnects do not repeat it.
+async fn handle_feed_post(
+    client: &reqwest::Client,
+    session: &Session,
+    cfg: &Config,
+    post_feeds: &[(settings::Feed, String)],
+    feed_state: &mut feeds::Store,
+    post: &jetstream::Post,
+) {
+    if post.is_reply || post.text.trim().is_empty() {
+        return;
+    }
+    for (feed, _) in post_feeds.iter().filter(|(_, did)| did == &post.did) {
+        if feed_state.is_seen(&cfg.space_did, &feed.name, &post.uri) {
+            log(&format!("already posted feed item {} for {}", post.uri, feed.name));
+            continue;
+        }
+        let mention = feeds::mention_prefix(feed);
+        let body = feeds::format_bluesky_post(&post.did, &post.rkey, &post.text, mention.as_deref());
+        match colibri::post_message(client, session, &feed.channel, &body).await {
+            Ok(Write::Applied) => match feed_state.mark_seen(&cfg.space_did, &feed.name, &post.uri, true) {
+                Ok(_) => log(&format!("posted feed item {} from {} in {}", post.uri, feed.name, feed.channel)),
+                Err(e) => log(&format!(
+                    "posted feed item {} from {} but could not save feed state: {e}",
+                    post.uri, feed.name
+                )),
+            },
+            Ok(Write::DryRun) => {
+                if let Err(e) = feed_state.mark_seen(&cfg.space_did, &feed.name, &post.uri, false) {
+                    log(&format!("could not update feed state for {}: {e}", feed.name));
+                }
+                log(&format!("[dry run] would post feed item {} from {} in {}", post.uri, feed.name, feed.channel));
+            }
+            Err(e) => log(&format!("could not post feed item {} from {}: {e}", post.uri, feed.name)),
+        }
+    }
 }
 
 /// Posts a log entry using the space's current logging settings. Failures are logged, not fatal.
@@ -1306,6 +1415,109 @@ async fn repeater_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `clyde feed list`, `clyde feed add NAME CHANNEL SOURCE [--kind rss|bluesky]
+/// [--mention TEXT] [--role ROLE]` and `clyde feed remove NAME`. Feeds live in
+/// the space's settings record.
+async fn feed_command(args: &[String]) -> Result<()> {
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+    let usage = "usage: clyde feed list | add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] | remove NAME";
+    let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
+        bail!("no settings stored for this space; run `clyde settings set` first");
+    };
+    let saved = match args.first().map(String::as_str) {
+        Some("list") => {
+            for feed in &stored.feeds {
+                let mut extras = Vec::new();
+                if let Some(mention) = &feed.mention {
+                    extras.push(format!("mention: {mention}"));
+                }
+                if let Some(role) = &feed.role {
+                    extras.push(format!("role: {role}"));
+                }
+                let suffix = if extras.is_empty() { String::new() } else { format!("  {}", extras.join("  ")) };
+                println!("{}  {}  {}  {}{}", feed.name, feed.kind.as_str(), feed.channel, feed.source, suffix);
+            }
+            return Ok(());
+        }
+        Some("add") => {
+            let mut kind: Option<settings::FeedKind> = None;
+            let mut mention: Option<String> = None;
+            let mut role: Option<String> = None;
+            let mut rest: Vec<String> = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--kind" => {
+                        i += 1;
+                        let value = args.get(i).ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
+                        kind = Some(
+                            settings::FeedKind::parse(value)
+                                .ok_or_else(|| anyhow!("--kind takes rss or bluesky"))?,
+                        );
+                        i += 1;
+                    }
+                    "--mention" => {
+                        i += 1;
+                        mention = Some(args.get(i).ok_or_else(|| anyhow!("--mention needs a value"))?.clone());
+                        i += 1;
+                    }
+                    "--role" => {
+                        i += 1;
+                        role = Some(args.get(i).ok_or_else(|| anyhow!("--role needs a role name"))?.clone());
+                        i += 1;
+                    }
+                    _ => {
+                        rest.push(args[i].clone());
+                        i += 1;
+                    }
+                }
+            }
+            let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let [raw_name, channel, source] = rest_refs.as_slice() else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let kind = kind.unwrap_or(if source.starts_with("http://") || source.starts_with("https://") {
+                settings::FeedKind::Rss
+            } else {
+                settings::FeedKind::Bluesky
+            });
+            stored.feeds.retain(|feed| feed.name != name);
+            stored.feeds.push(settings::Feed {
+                name: name.clone(),
+                kind,
+                source: (*source).to_string(),
+                channel: (*channel).to_string(),
+                mention,
+                role,
+            });
+            stored.feeds.sort_by(|a, b| a.name.cmp(&b.name));
+            settings::put(&client, &session, &stored).await?;
+            format!("feed {name}")
+        }
+        Some("remove") => {
+            let [_, raw_name] = args else { bail!("{usage}") };
+            let name = raw_name.trim().trim_start_matches('!').to_lowercase();
+            let before = stored.feeds.len();
+            stored.feeds.retain(|feed| feed.name != name);
+            if stored.feeds.len() == before {
+                bail!("no feed named {name}");
+            }
+            settings::put(&client, &session, &stored).await?;
+            format!("removed feed {name}")
+        }
+        _ => bail!("{usage}"),
+    };
+    if session.dry_run {
+        log(&format!("[dry run] would save {saved}"));
+    } else {
+        log(&format!("saved {saved}"));
+    }
+    Ok(())
+}
+
 /// `clyde levels list`, `levels reward add LEVEL ROLE...` and
 /// `levels reward remove LEVEL`. Levels settings live in the space's settings record.
 async fn levels_command(args: &[String]) -> Result<()> {
@@ -1480,6 +1692,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 reaction_roles: vec![],
                 timed_roles: vec![],
                 repeaters: vec![],
+                feeds: vec![],
                 levels_enabled: false,
                 levels_xp_min: None,
                 levels_xp_max: None,
@@ -1638,6 +1851,10 @@ struct Bot {
     repeaters: Vec<settings::Repeater>,
     /// Persisted next-run state for repeaters.
     repeater_state: repeaters::Store,
+    /// External feed subscriptions, read when clyde starts.
+    feeds: Vec<settings::Feed>,
+    /// Persisted feed dedupe state.
+    feed_state: feeds::Store,
     /// Whether message XP and levels commands are enabled.
     levels_enabled: bool,
     /// XP range and cooldown per eligible message.
@@ -1697,6 +1914,10 @@ fn repeaters_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_REPEATERS_FILE").unwrap_or_else(|_| ".clyde-repeaters.json".into()),
     )
+}
+
+fn feeds_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("COLIBRI_BOT_FEEDS_FILE").unwrap_or_else(|_| ".clyde-feeds.json".into()))
 }
 
 fn levels_path() -> std::path::PathBuf {
@@ -2223,6 +2444,89 @@ async fn run_due_repeaters(bot: &mut Bot) {
     }
 }
 
+/// Polls RSS and Atom subscriptions for new items. A subscription's first
+/// successful fetch seeds its seen IDs without posting so existing items are
+/// not announced in a burst. Failed fetches and posts leave items unseen for
+/// the next tick; dry runs log intended posts and keep state in memory only.
+async fn poll_feeds(bot: &mut Bot) {
+    let subscriptions: Vec<settings::Feed> = bot
+        .feeds
+        .iter()
+        .filter(|feed| feed.kind == settings::FeedKind::Rss)
+        .cloned()
+        .collect();
+    for feed in subscriptions {
+        poll_rss_feed(bot, &feed).await;
+    }
+}
+
+async fn poll_rss_feed(bot: &mut Bot, feed: &settings::Feed) {
+    let response = match bot.client.get(&feed.source).send().await {
+        Ok(response) => match response.error_for_status() {
+            Ok(response) => response,
+            Err(e) => {
+                log(&format!("could not fetch feed {} from {}: {e}", feed.name, feed.source));
+                return;
+            }
+        },
+        Err(e) => {
+            log(&format!("could not fetch feed {} from {}: {e}", feed.name, feed.source));
+            return;
+        }
+    };
+    let body = match response.text().await {
+        Ok(body) => body,
+        Err(e) => {
+            log(&format!("could not read feed {} from {}: {e}", feed.name, feed.source));
+            return;
+        }
+    };
+    let parsed = match feeds::parse_feed(&body) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            log(&format!("could not parse feed {} from {}: {e}", feed.name, feed.source));
+            return;
+        }
+    };
+    let persist = !bot.session.dry_run;
+    if bot.feed_state.get(&bot.space, &feed.name).is_none() {
+        let ids: Vec<String> = parsed.entries.iter().map(|entry| entry.id.clone()).collect();
+        match bot.feed_state.seed(&bot.space, &feed.name, &ids, persist) {
+            Ok(()) => log(&format!(
+                "seeded {} existing item(s) for feed {} from {}",
+                parsed.entries.len(),
+                feed.name,
+                feed.source
+            )),
+            Err(e) => log(&format!("could not save feed state for {}: {e}", feed.name)),
+        }
+        return;
+    }
+    let mention = feeds::mention_prefix(feed);
+    for entry in parsed.entries.iter().rev() {
+        if bot.feed_state.is_seen(&bot.space, &feed.name, &entry.id) {
+            continue;
+        }
+        let text = feeds::format_entry(entry, mention.as_deref());
+        match colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await {
+            Ok(Write::Applied) => match bot.feed_state.mark_seen(&bot.space, &feed.name, &entry.id, true) {
+                Ok(_) => log(&format!("posted feed item {} from {} in {}", entry.id, feed.name, feed.channel)),
+                Err(e) => log(&format!(
+                    "posted feed item {} from {} but could not save feed state: {e}",
+                    entry.id, feed.name
+                )),
+            },
+            Ok(Write::DryRun) => {
+                if let Err(e) = bot.feed_state.mark_seen(&bot.space, &feed.name, &entry.id, false) {
+                    log(&format!("could not update feed state for {}: {e}", feed.name));
+                }
+                log(&format!("[dry run] would post feed item {} from {} in {}", entry.id, feed.name, feed.channel));
+            }
+            Err(e) => log(&format!("could not post feed item {} from {}: {e}", entry.id, feed.name)),
+        }
+    }
+}
+
 /// Applies an add-role or remove-role task while preserving the member's other roles.
 async fn apply_scheduled_role(bot: &mut Bot, task: &schedule::Task, role_key: &str, grant_role: bool) -> Result<()> {
     let members = colibri::list_members(&bot.client, &bot.session, &bot.space).await?;
@@ -2523,6 +2827,7 @@ async fn run() -> Result<()> {
     let reaction_binding_settings = stored.as_ref().map(|s| s.reaction_roles.clone()).unwrap_or_default();
     let timed_role_settings = stored.as_ref().map(|s| s.timed_roles.clone()).unwrap_or_default();
     let repeater_settings = stored.as_ref().map(|s| s.repeaters.clone()).unwrap_or_default();
+    let feed_settings = stored.as_ref().map(|s| s.feeds.clone()).unwrap_or_default();
     let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
     let levels_rules = stored.as_ref().map(|s| s.levels_rules()).unwrap_or_default();
     let levels_reward_settings = stored.as_ref().map(|s| s.levels_rewards.clone()).unwrap_or_default();
@@ -2610,6 +2915,9 @@ async fn run() -> Result<()> {
     if !repeater_settings.is_empty() {
         log(&format!("{} repeater(s) loaded; restart clyde to pick up changes", repeater_settings.len()));
     }
+    if !feed_settings.is_empty() {
+        log(&format!("{} feed subscription(s) loaded; restart clyde to pick up changes", feed_settings.len()));
+    }
     if levels_enabled {
         log(&format!(
             "levels enabled: {}..={} XP every {}s, {} reward(s); restart clyde to pick up changes",
@@ -2642,6 +2950,12 @@ async fn run() -> Result<()> {
     repeater_state
         .sync(&space, &repeater_settings, schedule::now_secs(), !session.dry_run)
         .with_context(|| format!("could not save repeater state to {}", repeater_file.display()))?;
+    let feeds_file = feeds_path();
+    let mut feed_state = feeds::Store::load(&feeds_file)
+        .with_context(|| format!("could not load feed state from {}", feeds_file.display()))?;
+    feed_state
+        .sync(&space, &feed_settings, !session.dry_run)
+        .with_context(|| format!("could not save feed state to {}", feeds_file.display()))?;
     let levels_file = levels_path();
     let levels_store = levels::Store::load(&levels_file)
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
@@ -2669,6 +2983,8 @@ async fn run() -> Result<()> {
         timed_roles,
         repeaters: repeater_settings,
         repeater_state,
+        feeds: feed_settings,
+        feed_state,
         levels_enabled,
         levels_rules,
         level_rewards,
@@ -2716,8 +3032,10 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
 
     run_due_tasks(bot).await;
     run_due_repeaters(bot).await;
+    poll_feeds(bot).await;
     let mut next_schedule_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(15), Duration::from_secs(15));
     let mut next_repeater_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(5), Duration::from_secs(5));
+    let mut next_feed_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(300), Duration::from_secs(300));
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     let mut reconcile = tokio::time::interval(Duration::from_secs(cfg.reconcile_minutes * 60));
     reconcile.tick().await; // the catch-up above already ran
@@ -2727,6 +3045,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
             _ = heartbeat.tick() => events::heartbeat(&mut writer).await.map_err(|e| anyhow!("heartbeat failed: {e}"))?,
             _ = next_schedule_tick.tick() => run_due_tasks(bot).await,
             _ = next_repeater_tick.tick() => run_due_repeaters(bot).await,
+            _ = next_feed_tick.tick() => poll_feeds(bot).await,
             _ = reconcile.tick() => {
                 if let Err(e) = bot.reconcile().await {
                     log(&format!("reconcile failed: {e}"));

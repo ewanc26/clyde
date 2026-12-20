@@ -19,6 +19,7 @@ use std::path::Path;
 
 pub const JETSTREAM_HOST: &str = "jetstream.us-east.bsky.network";
 pub const LIVESTREAM_COLLECTION: &str = "place.stream.livestream";
+pub const POST_COLLECTION: &str = "app.bsky.feed.post";
 
 /// What the listener does with one Jetstream message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub enum Action {
     LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String>, ended_at: Option<String> },
     /// A livestream record was updated to say it has ended.
     LivestreamEnded { did: String, rkey: String },
+    /// A Bluesky post was created. `is_reply` is true when the record replies to another post.
+    PostCreated { did: String, rkey: String, text: String, is_reply: bool },
     /// Anything else. Deletes carry no record and are ignored here.
     Ignored,
 }
@@ -40,17 +43,47 @@ pub struct Message {
 
 impl Message {
     pub fn at_uri(did: &str, rkey: &str) -> String {
-        format!("at://{did}/{LIVESTREAM_COLLECTION}/{rkey}")
+        Self::at_uri_for(LIVESTREAM_COLLECTION, did, rkey)
+    }
+
+    pub fn post_uri(did: &str, rkey: &str) -> String {
+        Self::at_uri_for(POST_COLLECTION, did, rkey)
+    }
+
+    fn at_uri_for(collection: &str, did: &str, rkey: &str) -> String {
+        format!("at://{did}/{collection}/{rkey}")
     }
 }
 
-/// The subscribe URL, filtered to livestreams and resumed from `cursor` if given.
-pub fn subscribe_url(host: &str, cursor: Option<u64>) -> String {
-    let mut url = format!("wss://{host}/subscribe?wantedCollections={LIVESTREAM_COLLECTION}");
+/// A subscribe URL with the given collections and DIDs, resumed from `cursor`
+/// if given. Jetstream combines filters with AND: every received event matches
+/// one of the collections and one of the DIDs when both are present.
+pub fn subscribe_url_for(host: &str, collections: &[&str], dids: &[&str], cursor: Option<u64>) -> String {
+    let mut url = format!("wss://{host}/subscribe");
+    let mut sep = '?';
+    for collection in collections {
+        url.push_str(&format!("{sep}wantedCollections={collection}"));
+        sep = '&';
+    }
+    for did in dids {
+        url.push_str(&format!("{sep}wantedDids={did}"));
+        sep = '&';
+    }
     if let Some(c) = cursor {
-        url.push_str(&format!("&cursor={c}"));
+        url.push_str(&format!("{sep}cursor={c}"));
     }
     url
+}
+
+/// The subscribe URL for livestreams, resumed from `cursor` if given.
+pub fn subscribe_url(host: &str, cursor: Option<u64>) -> String {
+    subscribe_url_for(host, &[LIVESTREAM_COLLECTION], &[], cursor)
+}
+
+/// The subscribe URL for Bluesky posts by `dids`, resumed from `cursor` if given.
+pub fn posts_subscribe_url(host: &str, dids: &[String], cursor: Option<u64>) -> String {
+    let refs: Vec<&str> = dids.iter().map(String::as_str).collect();
+    subscribe_url_for(host, &[POST_COLLECTION], &refs, cursor)
 }
 
 /// Parses one Jetstream text frame. Returns `None` if it is not a usable event.
@@ -63,6 +96,8 @@ pub fn parse_message(raw: &str) -> Option<Message> {
     let is_livestream_ended = is_livestream
         && commit["operation"].as_str() == Some("update")
         && commit["record"]["endedAt"].as_str().is_some();
+    let is_post = v["kind"].as_str() == Some("commit") && commit["collection"].as_str() == Some(POST_COLLECTION);
+    let is_post_create = is_post && commit["operation"].as_str() == Some("create");
     let action = if is_livestream_ended {
         match (v["did"].as_str(), commit["rkey"].as_str()) {
             (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => {
@@ -79,6 +114,17 @@ pub fn parse_message(raw: &str) -> Option<Message> {
                 title: record["title"].as_str().map(str::to_string),
                 url: record["url"].as_str().map(str::to_string),
                 ended_at: record["endedAt"].as_str().map(str::to_string),
+            },
+            _ => Action::Ignored,
+        }
+    } else if is_post_create {
+        let record = &commit["record"];
+        match (v["did"].as_str(), commit["rkey"].as_str()) {
+            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => Action::PostCreated {
+                did: did.to_string(),
+                rkey: rkey.to_string(),
+                text: record["text"].as_str().unwrap_or_default().to_string(),
+                is_reply: record.get("reply").is_some_and(|reply| !reply.is_null()),
             },
             _ => Action::Ignored,
         }
@@ -158,11 +204,22 @@ pub struct Livestream {
     pub ended_at: Option<String>,
 }
 
+/// A Bluesky post record ready to announce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Post {
+    pub did: String,
+    pub rkey: String,
+    pub uri: String,
+    pub text: String,
+    pub is_reply: bool,
+}
+
 /// What the listener reports to its caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Created(Livestream),
     Ended { uri: String },
+    PostCreated(Post),
 }
 
 pub async fn listen(
@@ -174,8 +231,37 @@ pub async fn listen(
 ) -> Result<()> {
     let cursor = load_cursor(cursor_path)?;
     let url = subscribe_url(host, cursor);
+    listen_url(&url, cursor_path, seen, on_event, ca_file).await
+}
+
+/// Connects for Bluesky post creates by the given DIDs and handles messages
+/// until the socket closes or errors. Shares the frame handling and cursor
+/// saving with [`listen`].
+pub async fn listen_posts(
+    host: &str,
+    cursor_path: &Path,
+    dids: &[String],
+    seen: &mut Seen,
+    on_event: &tokio::sync::mpsc::UnboundedSender<Event>,
+    ca_file: Option<&str>,
+) -> Result<()> {
+    if dids.is_empty() {
+        return Err(anyhow!("no Bluesky feed accounts to watch"));
+    }
+    let cursor = load_cursor(cursor_path)?;
+    let url = posts_subscribe_url(host, dids, cursor);
+    listen_url(&url, cursor_path, seen, on_event, ca_file).await
+}
+
+async fn listen_url(
+    url: &str,
+    cursor_path: &Path,
+    seen: &mut Seen,
+    on_event: &tokio::sync::mpsc::UnboundedSender<Event>,
+    ca_file: Option<&str>,
+) -> Result<()> {
     let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, false, Some(connector))
+    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
         .await
         .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
     let (_writer, mut reader) = socket.split();
@@ -197,6 +283,19 @@ pub async fn listen(
             }
             Action::LivestreamEnded { did, rkey } => {
                 let _ = on_event.send(Event::Ended { uri: Message::at_uri(did, rkey) });
+            }
+            Action::PostCreated { did, rkey, text, is_reply } => {
+                let uri = Message::post_uri(did, rkey);
+                if seen.insert(&uri) {
+                    let post = Post {
+                        did: did.clone(),
+                        rkey: rkey.clone(),
+                        uri,
+                        text: text.clone(),
+                        is_reply: *is_reply,
+                    };
+                    let _ = on_event.send(Event::PostCreated(post));
+                }
             }
             Action::Ignored => {}
         }
@@ -285,12 +384,56 @@ mod tests {
     }
 
     #[test]
+    fn parses_bluesky_post_creates_and_flags_replies() {
+        let raw = r#"{"did":"did:plc:alice","time_us":1797626913585304,"kind":"commit","commit":{"rev":"r","operation":"create","collection":"app.bsky.feed.post","rkey":"3kpost","record":{"$type":"app.bsky.feed.post","text":"Hello from Bluesky","createdAt":"2026-12-19T20:00:00Z"}}}"#;
+        assert_eq!(
+            parse_message(raw),
+            Some(Message {
+                time_us: 1_797_626_913_585_304,
+                action: Action::PostCreated {
+                    did: "did:plc:alice".into(),
+                    rkey: "3kpost".into(),
+                    text: "Hello from Bluesky".into(),
+                    is_reply: false,
+                },
+            })
+        );
+        let reply = r#"{"did":"did:plc:alice","time_us":5,"kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"3kreply","record":{"text":"A reply","reply":{"parent":{"uri":"at://x"},"root":{"uri":"at://y"}}}}}"#;
+        assert_eq!(
+            parse_message(reply),
+            Some(Message {
+                time_us: 5,
+                action: Action::PostCreated {
+                    did: "did:plc:alice".into(),
+                    rkey: "3kreply".into(),
+                    text: "A reply".into(),
+                    is_reply: true,
+                },
+            })
+        );
+        assert_eq!(Message::post_uri("did:plc:alice", "3kpost"), "at://did:plc:alice/app.bsky.feed.post/3kpost");
+    }
+
+    #[test]
+    fn posts_subscribe_url_lists_collections_dids_and_cursor() {
+        let dids = vec!["did:plc:a".to_string(), "did:plc:b".to_string()];
+        assert_eq!(
+            posts_subscribe_url(JETSTREAM_HOST, &dids, None),
+            "wss://jetstream.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post&wantedDids=did:plc:a&wantedDids=did:plc:b"
+        );
+        assert_eq!(
+            posts_subscribe_url("example.test", &dids, Some(42)),
+            "wss://example.test/subscribe?wantedCollections=app.bsky.feed.post&wantedDids=did:plc:a&wantedDids=did:plc:b&cursor=42"
+        );
+    }
+
+    #[test]
     fn deletes_updates_and_other_collections_are_ignored_but_still_advance_the_cursor() {
         let delete = r#"{"did":"did:plc:abc","time_us":5,"kind":"commit","commit":{"operation":"delete","collection":"place.stream.livestream","rkey":"x"}}"#;
         let update = r#"{"did":"did:plc:abc","time_us":6,"kind":"commit","commit":{"operation":"update","collection":"place.stream.livestream","rkey":"x","record":{}}}"#;
-        let post = r#"{"did":"did:plc:abc","time_us":7,"kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"x"}}"#;
+        let post_delete = r#"{"did":"did:plc:abc","time_us":7,"kind":"commit","commit":{"operation":"delete","collection":"app.bsky.feed.post","rkey":"x"}}"#;
         let identity = r#"{"did":"did:plc:abc","time_us":8,"kind":"identity"}"#;
-        for (raw, time_us) in [(delete, 5), (update, 6), (post, 7), (identity, 8)] {
+        for (raw, time_us) in [(delete, 5), (update, 6), (post_delete, 7), (identity, 8)] {
             assert_eq!(parse_message(raw), Some(Message { time_us, action: Action::Ignored }));
         }
     }

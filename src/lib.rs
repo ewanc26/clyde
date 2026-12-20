@@ -12,6 +12,7 @@ pub mod colibri;
 pub mod config;
 pub mod duration;
 pub mod events;
+pub mod feeds;
 pub mod grant;
 pub mod jetstream;
 pub mod levels;

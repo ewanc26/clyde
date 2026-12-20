@@ -139,6 +139,54 @@ pub struct Repeater {
     pub enabled: bool,
 }
 
+/// How an external feed is fetched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedKind {
+    /// An RSS or Atom feed fetched over HTTP.
+    #[default]
+    Rss,
+    /// Posts from a Bluesky account, announced via Jetstream.
+    Bluesky,
+}
+
+impl FeedKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rss" | "atom" => Some(Self::Rss),
+            "bluesky" | "bsky" => Some(Self::Bluesky),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rss => "rss",
+            Self::Bluesky => "bluesky",
+        }
+    }
+}
+
+/// An external feed subscription posted into a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feed {
+    /// Lowercase letters, digits, `-` and `_`, 1 to 32 characters.
+    pub name: String,
+    /// `rss` (RSS or Atom) or `bluesky` (account posts).
+    pub kind: FeedKind,
+    /// Feed URL for RSS/Atom, or account handle or DID for Bluesky.
+    pub source: String,
+    /// Channel space-ref to post new items in.
+    pub channel: String,
+    /// Optional text mentioned with each new item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<String>,
+    /// Optional role name mentioned with each new item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceSettings {
@@ -223,6 +271,9 @@ pub struct SpaceSettings {
     /// Repeating messages posted to channels on a schedule. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeaters: Vec<Repeater>,
+    /// External feed subscriptions posted to channels. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<Feed>,
     /// Whether members earn XP from messages and can use `!rank` / `!leaderboard`. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub levels_enabled: bool,
@@ -538,6 +589,53 @@ impl SpaceSettings {
                 bail!("repeater \"{}\" interval must be at least 1 second", r.name);
             }
         }
+        if self.feeds.len() > 100 {
+            bail!("feeds must have at most 100 entries");
+        }
+        let mut feed_names = std::collections::BTreeSet::new();
+        for f in &self.feeds {
+            let valid = !f.name.is_empty()
+                && f.name.chars().count() <= 32
+                && f.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+            if !valid {
+                bail!("feed name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", f.name);
+            }
+            if !feed_names.insert(&f.name) {
+                bail!("feed \"{}\" is listed twice", f.name);
+            }
+            if !f.channel.starts_with("at:space/") {
+                bail!("feed \"{}\" channel must be a channel space-ref, got \"{}\"", f.name, f.channel);
+            }
+            let source = f.source.trim();
+            if source.is_empty() || source.chars().count() > 500 {
+                bail!("feed \"{}\" source must be 1 to 500 characters", f.name);
+            }
+            if source.chars().any(char::is_whitespace) {
+                bail!("feed \"{}\" source must not contain whitespace", f.name);
+            }
+            match f.kind {
+                FeedKind::Rss => {
+                    if !(source.starts_with("http://") || source.starts_with("https://")) {
+                        bail!("RSS/Atom feed \"{}\" source must be an http(s) URL", f.name);
+                    }
+                }
+                FeedKind::Bluesky => {
+                    if source.starts_with("http://") || source.starts_with("https://") || source.contains('/') {
+                        bail!("Bluesky feed \"{}\" source must be an account handle or DID", f.name);
+                    }
+                }
+            }
+            if let Some(mention) = &f.mention {
+                if mention.trim().is_empty() || mention.chars().count() > 200 {
+                    bail!("feed \"{}\" mention must be 1 to 200 characters", f.name);
+                }
+            }
+            if let Some(role) = &f.role {
+                if role.trim().is_empty() || role.chars().count() > 100 {
+                    bail!("feed \"{}\" role must be 1 to 100 characters", f.name);
+                }
+            }
+        }
         if self.levels_xp_min == Some(0) {
             bail!("levelsXpMin must be at least 1");
         }
@@ -689,6 +787,7 @@ mod tests {
             reaction_roles: vec![],
             timed_roles: vec![],
             repeaters: vec![],
+            feeds: vec![],
             levels_enabled: false,
             levels_xp_min: None,
             levels_xp_max: None,
@@ -1054,6 +1153,62 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.starboard_threshold = Some(0);
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn feeds_validate_round_trip_and_default_to_absent() {
+        let channel = "at:space/did:plc:space/social.colibri.beta.channel.text/3n4feed";
+        let mut s = sample();
+        s.feeds.push(Feed {
+            name: "blog".into(),
+            kind: FeedKind::Rss,
+            source: "https://example.test/feed.xml".into(),
+            channel: channel.into(),
+            mention: Some("@updates".into()),
+            role: Some("Supporter".into()),
+        });
+        s.feeds.push(Feed {
+            name: "alice".into(),
+            kind: FeedKind::Bluesky,
+            source: "alice.bsky.social".into(),
+            channel: channel.into(),
+            mention: None,
+            role: None,
+        });
+        assert!(s.validate().is_ok());
+        let record = s.to_record();
+        assert_eq!(record["feeds"][0]["kind"], "rss");
+        assert_eq!(record["feeds"][1]["kind"], "bluesky");
+        assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
+
+        let legacy = json!({
+            "space": "did:plc:space",
+            "roleName": "Supporter",
+            "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
+        });
+        assert!(SpaceSettings::from_record(&legacy).unwrap().feeds.is_empty());
+
+        let mut bad = s.clone();
+        bad.feeds[0].name = "Bad Name".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[1].name = "blog".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[0].channel = "nope".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[0].source = "ftp://example.test/feed".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[1].source = "https://bsky.app/profile/alice".into();
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[0].mention = Some("  ".into());
+        assert!(bad.validate().is_err());
+        let mut bad = s.clone();
+        bad.feeds[0].role = Some("  ".into());
         assert!(bad.validate().is_err());
     }
 }

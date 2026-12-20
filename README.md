@@ -12,6 +12,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
 - **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
 - **Repeaters:** per-space scheduled messages posted to a channel on an interval (`clyde repeater list|add|edit|enable|disable|remove`), with template variables, optional rich-text facets, and persisted next-run state so restarts continue the cadence without duplicate posts.
+- **Feeds and notifications:** per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|remove`) with optional mention/role, persisted dedupe state, RSS polling in `clyde run` and Bluesky post announcements through `clyde jetstream`.
 - **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [DID]` and `!leaderboard` chat commands, and bounded persisted state.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
 - **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
@@ -47,7 +48,7 @@ The name is a deliberate sibling to Carl-bot, the Discord bot this project aims 
 cp .env.example .env   # then fill it in; keep .env out of git
 ```
 
-Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger` and `repeater` commands (see Running). The bot signs in fresh on each start and writes no session file.
+Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger`, `repeater` and `feed` commands (see Running). The bot signs in fresh on each start and writes no session file.
 
 ## Running
 
@@ -57,7 +58,7 @@ set -a; . ./.env; set +a
 # Long-running processes
 cargo run --release                    # run the bot until stopped
 cargo run --release -- automod         # run automod enforcement (default log-only)
-cargo run --release -- jetstream       # watch Jetstream and announce livestreams
+cargo run --release -- jetstream       # watch Jetstream and announce livestreams and Bluesky feed posts
 
 # Settings
 cargo run --release -- settings show
@@ -90,6 +91,11 @@ cargo run --release -- repeater edit NAME [--channel CHANNEL] [--interval INTERV
 cargo run --release -- repeater enable NAME
 cargo run --release -- repeater disable NAME
 cargo run --release -- repeater remove NAME
+
+# Feeds
+cargo run --release -- feed list
+cargo run --release -- feed add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE]
+cargo run --release -- feed remove NAME
 
 # Levels
 cargo run --release -- levels list
@@ -174,6 +180,8 @@ Durations are used by `tempban`, `timedrole add`, `temprole add` and `repeater a
 
 Repeaters are stored in the space's settings (`repeaters`); `repeater add` replaces any existing repeater with the same name. Each repeater posts `TEXT` to `CHANNEL` every `INTERVAL` (`30s`, `15m`, `1d`, …). A new repeater first posts one full interval after clyde loads it, and `--disabled` creates it paused. `repeater edit` changes any combination of channel, interval, text, rich output (`--rich`/`--plain`) and enabled state (`--enable`/`--disable`); `repeater enable NAME` and `repeater disable NAME` toggle it directly. `repeater list` marks paused repeaters `[disabled]` and rich ones `[rich]`. Disabled repeaters never post; while paused, due occurrences are skipped and its next run moves to a future slot so re-enabling does not post a backlog. Next-run state lives in `.clyde-repeaters.json` (override with `COLIBRI_BOT_REPEATERS_FILE`); `clyde run` checks due repeaters every 5 seconds and on start-up. If the bot was offline through several intervals, it posts once and resumes a future slot on the original cadence, so a restart does not duplicate an occurrence or burst a backlog. Repeater templates support `{space}` / `{server}`, `{channel}`, `{channel.id}` and `{channel.name}`, plus the `{random: ...}`, `{if: ...}` and `{math: ...}` syntax. With rich output enabled, the rendered text is parsed as the same Markdown-like markup as rich custom commands and posted with Colibri facets. `COLIBRI_BOT_DRY_RUN` logs due repeaters without posting and without writing the state file.
 
+Feeds are stored in the space's settings (`feeds`); `feed add` replaces any existing feed with the same name, and `feed list` shows each feed's kind, channel, source and optional mention/role. `SOURCE` is an `http(s)` URL for `rss` (RSS or Atom) or an account handle or DID for `bluesky`; `--kind` defaults to `rss` for URLs and `bluesky` otherwise. Optional `--mention TEXT` and `--role NAME` are prefixed to each announcement (`--role` as `@NAME`). `clyde run` polls RSS/Atom subscriptions on start-up and every 5 minutes: the first fetch records existing items as seen without posting, and later new items are posted oldest-first with their title, link and cleaned summary (truncated to 280 characters). `clyde jetstream` also listens for new Bluesky posts by subscribed accounts (skipping replies and empty posts) and posts them with a `bsky.app` link. Seen item IDs persist in `.clyde-feeds.json` (override with `COLIBRI_BOT_FEEDS_FILE`), capped at the newest 500 per feed, so restarts and reconnects do not duplicate posts; the Bluesky post listener keeps its cursor in `.clyde-jetstream-posts-cursor` (override with `COLIBRI_BOT_POSTS_CURSOR_FILE`). `COLIBRI_BOT_DRY_RUN` logs intended feed posts without posting and does not write the feed state file. Restart `clyde run` or `clyde jetstream` after changing feed subscriptions.
+
 Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each non-bot message 15..25 XP by default (configurable with `--levels-xp-min` and `--levels-xp-max`) with a 60-second per-member cooldown (`--levels-cooldown`). Level `n` needs `100 × n²` cumulative XP (level 1 at 100 XP, level 2 at 400, and so on). `levels reward add LEVEL ROLE...` stores a role reward, checking that the role exists in the space, and `levels reward remove LEVEL` deletes it; `levels list` shows enablement, rates and rewards. When a member levels up through a configured reward level, any missing reward role is granted in one role write while keeping their other roles; `COLIBRI_BOT_DRY_RUN` logs the intended grant without sending it and keeps XP state in memory only. XP and cooldown timestamps persist in `.clyde-levels.json` (override `COLIBRI_BOT_LEVELS_FILE`), bounded to the 10,000 most recently active member entries (the least recently active are dropped first). The `!rank [DID]` and `!leaderboard` (aliases `!lb`, `!levels`) chat commands show progress and the top 10, and answer that levels are disabled when the setting is off. Restart the bot after changing levels settings or rewards.
 
 `rr --mode` takes `normal`, `reversed`, `verify`, `unique` or `binding`. `suggest decide` takes `open`, `approved`, `denied`, `considered` or `implemented` as `STATUS`; `suggest show` and `suggest decide` take a suggestion record key as `ID`.
@@ -223,7 +231,7 @@ cargo run --release -- set-avatar
 cargo test
 ```
 
-The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, repeater next-run and restart state, level curve/XP rolls/cooldowns/bounded storage and rank/leaderboard formatting, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
+The tests cover list URL parsing, role lookup, grant and sticky-role decisions, greetings and reply templates (conditionals, math, random choices and unknown-token preservation), trigger modes and channel/role restrictions, Markdown-to-facet rich text and byte offsets, built-in utility command parsing/formatting and role-management permission helpers, automod and case records, event parsing, logging channel routing and formatting, reaction-role, duration/schedule, repeater next-run and restart state, level curve/XP rolls/cooldowns/bounded storage and rank/leaderboard formatting, RSS/Atom feed parsing, announcement formatting and feed dedupe state, suggestion, note, report, purge, lockdown and starboard decision logic, and the avatar encoder. They do not contact Colibri or Bluesky.
 
 Live joins and role writes need a Colibri AppView. Test them against a sandbox you control, not against a space that matters. Atmosphere in a Box provides a PDS and PLC directory, but not a Colibri AppView.
 

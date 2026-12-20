@@ -14,7 +14,7 @@ modules onto what a Colibri space bot can do.
 | Automod | Word filter, spam/slowmode, linkspam, attachments, caps, mentions, punishments (delete/warn/mute/kick/ban/defer) | Word list (env + per-space) and message-rate spam with configurable action: `log` (default), `hide`, `warn`, `kick`, `ban`. `hide` uses Colibri's message moderation label. More rules and thresholds are planned. |
 | Logging | Message edits/deletes, joins/leaves, roles, bans, channels, roles, voices, split channels, ignore lists | Join/leave, member updates, role changes, kick/ban/unban, channel and role events, and message edits/deletes logged with category channels (messages, members, joins/leaves, server) falling back to one log channel, plus channel/member ignore lists and ignored prefixes. |
 | Custom commands / Tags & Triggers | `!name` replies, TagScript, keyword triggers, embeds | `!name` replies and keyword triggers with variables (`{user.roles}`, `{channel.name}`, counts), `{random: ...}`, `{if: condition ? then : else}` conditionals and `{math: ...}`, optional Markdown-like rich output via Colibri facets (`--rich`), trigger modes (`contains`, `exact`, `prefix`) and per-trigger channel/role restrictions, plus built-in `!help`. |
-| Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`, plus per-space repeaters (`clyde repeater list|add|remove`) with interval scheduling, template variables and persisted next-run state. General RSS/Atom and Bluesky feeds are open issue #52. |
+| Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`; per-space repeaters (`clyde repeater list|add|edit|enable|disable|remove`) with interval scheduling, template variables, rich output and persisted next-run state; and per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|remove`) with optional mention/role, persisted dedupe state and dry-run support. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
 | Levels | XP, leaderboard, rank rewards | Implemented: opt-in per-message XP with configurable range and per-member cooldown, quadratic level curve (`100 × level²`), role rewards at configured levels, `!rank [DID]` and `!leaderboard`/`!lb` commands, persisted bounded state (`.clyde-levels.json`), and dry-run handling for role writes. |
@@ -269,15 +269,45 @@ modules onto what a Colibri space bot can do.
   range/determinism, cooldown gating, level transitions, bounded storage,
   persistence, dry-run behaviour and rank/leaderboard formatting.
 
+## External feeds and notifications (issue #52)
+
+- Per-space feed subscriptions live in the settings `feeds` array. Each feed
+  has a unique lowercase `name`, a `kind` (`rss` for RSS or Atom, `bluesky` for
+  account posts), a `source` (`http(s)` feed URL or a Bluesky handle/DID), a
+  `channel` space-ref and optional `mention` text or `role` name prefixed to
+  each announcement. `clyde feed list` shows them, `feed add NAME CHANNEL
+  SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE]` adds or replaces
+  one (kind is inferred from the source when omitted) and `feed remove NAME`
+  deletes one.
+- RSS/Atom parsing covers RSS 2.0 `<item>` entries (`title`, `link`, `guid`,
+  `pubDate`, `description`) and Atom `<entry>` entries (`id`, `title`,
+  alternate `link`, `published`/`updated`, `summary`/`content`), decoding XML
+  entities and CDATA, and stripping embedded HTML to plain text. Announcements
+  show the title, link and summary (up to 280 characters).
+- `clyde run` polls RSS/Atom subscriptions on start-up and every 5 minutes. A
+  subscription's first successful fetch seeds its seen item IDs without
+  posting, so existing items are not announced in a burst; later new items are
+  posted oldest-first to the feed's channel. Failed fetches or posts leave the
+  item unseen for the next tick.
+- Bluesky account posts reuse the existing Jetstream listener in `clyde
+  jetstream` rather than adding a new long-running command. Subscribed handles
+  are resolved to DIDs and a second filtered Jetstream connection watches
+  `app.bsky.feed.post` creates for those DIDs (with its own cursor in
+  `.clyde-jetstream-posts-cursor`, override `COLIBRI_BOT_POSTS_CURSOR_FILE`).
+  Replies and empty posts are skipped; new posts are posted with a `bsky.app`
+  profile link.
+- Dedupe state is persisted in `.clyde-feeds.json` (override
+  `COLIBRI_BOT_FEEDS_FILE`), capped at the newest 500 seen IDs per feed, and
+  entries for removed feeds are dropped on start-up. `COLIBRI_BOT_DRY_RUN`
+  logs intended feed posts and keeps dedupe state in memory only without
+  writing the state file. Unit tests cover RSS/Atom parsing, formatting,
+  persisted dedupe state, Jetstream post parsing and subscription URLs, and
+  settings/lexicon validation.
+
 ## Open issues
 
-The remaining Carl-style modules were filed as GitHub issues (issues #45,
-#46, #47, #48, #49, #50, #51, #53, #54 and #55 are now implemented in the
-parity batches above):
-
-| Issue | Feature |
-| --- | --- |
-| #52 | External feeds and notifications |
+All Carl-style modules filed as GitHub issues (#45–#55) are now implemented in
+the parity batches above. No open parity issues remain from this review.
 
 ## Colibri capability notes
 

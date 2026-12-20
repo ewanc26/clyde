@@ -175,6 +175,12 @@
             "maxLength": 100,
             "items": { "type": "ref", "ref": "#repeater" }
           },
+          "feeds": {
+            "type": "array",
+            "description": "External feed subscriptions posted to channels.",
+            "maxLength": 100,
+            "items": { "type": "ref", "ref": "#feed" }
+          },
           "levelsEnabled": {
             "type": "boolean",
             "description": "Whether members earn XP from messages and can use !rank / !leaderboard."
@@ -403,6 +409,47 @@
         "enabled": {
           "type": "boolean",
           "description": "Whether the repeater is active. Defaults to true when absent."
+        }
+      }
+    },
+    "feed": {
+      "type": "object",
+      "required": ["name", "kind", "source", "channel"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 1,
+          "description": "Unique name using lowercase letters, digits, - and _."
+        },
+        "kind": {
+          "type": "string",
+          "knownValues": ["rss", "bluesky"],
+          "description": "Feed type: rss (RSS or Atom) or bluesky (account posts)."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 500,
+          "minLength": 1,
+          "description": "Feed URL for RSS/Atom, or account handle or DID for Bluesky."
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 500,
+          "minLength": 1,
+          "description": "Channel space-ref (at:space/...) to post new items in."
+        },
+        "mention": {
+          "type": "string",
+          "maxLength": 200,
+          "minLength": 1,
+          "description": "Optional text mentioned with each new item."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Optional role name mentioned with each new item."
         }
       }
     }
