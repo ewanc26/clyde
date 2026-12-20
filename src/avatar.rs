@@ -17,17 +17,6 @@ pub fn avatar_seed(account: &AvatarAccount) -> String {
     format!("colibri-bot|avatar|{}|{}", account.did, account.handle.to_lowercase())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seed_prefix_is_pinned_so_avatars_do_not_change() {
-        let account = AvatarAccount { did: "did:plc:x".into(), handle: "Bot.Example".into() };
-        assert_eq!(avatar_seed(&account), "colibri-bot|avatar|did:plc:x|bot.example");
-    }
-}
-
 /// Grid size (3 to 7) and octaves (2 or 3), derived from the seed.
 pub fn avatar_shape(seed: &str) -> (usize, usize) {
     let h = hash32(&format!("{seed}|shape"));
@@ -39,4 +28,15 @@ pub fn render_avatar(account: &AvatarAccount, size: usize) -> Vec<u8> {
     let seed = avatar_seed(account);
     let (grid_size, octaves) = avatar_shape(&seed);
     generate_noise_pixels(size, size, &seed, grid_size, octaves)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_prefix_is_pinned_so_avatars_do_not_change() {
+        let account = AvatarAccount { did: "did:plc:x".into(), handle: "Bot.Example".into() };
+        assert_eq!(avatar_seed(&account), "colibri-bot|avatar|did:plc:x|bot.example");
+    }
 }

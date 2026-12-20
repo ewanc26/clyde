@@ -66,6 +66,10 @@ impl MessageCache {
         self.map.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     /// Writes the cache if anything changed since the last save. Written to a temporary file, then renamed.
     pub fn save_if_dirty(&mut self) -> Result<()> {
         if !self.dirty {
