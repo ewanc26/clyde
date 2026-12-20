@@ -41,6 +41,20 @@ pub fn farewell_for(settings: &SpaceSettings, did: &str) -> String {
     render(custom, &settings.space, did)
 }
 
+pub const DEFAULT_BAN: &str = "🔨 {user} was banned.";
+
+/// The message for a ban: the custom ban message, or the default.
+pub fn ban_for(settings: &SpaceSettings, did: &str) -> String {
+    let custom = settings.ban_message.as_deref().unwrap_or(DEFAULT_BAN);
+    render(custom, &settings.space, did)
+}
+
+/// Posts the ban message to the farewell channel. `None` means there is no farewell channel.
+pub async fn announce_ban(http: &reqwest::Client, session: &Session, settings: &SpaceSettings, did: &str) -> Result<Option<Write>> {
+    let Some(channel) = &settings.farewell_channel else { return Ok(None) };
+    Ok(Some(colibri::post_message(http, session, channel, &ban_for(settings, did)).await?))
+}
+
 /// Posts the greeting if the space has a welcome channel. `None` means there is no channel.
 pub async fn welcome(http: &reqwest::Client, session: &Session, settings: &SpaceSettings, did: &str) -> Result<Option<Write>> {
     let Some(channel) = &settings.welcome_channel else { return Ok(None) };
@@ -55,6 +69,14 @@ pub async fn farewell(http: &reqwest::Client, session: &Session, settings: &Spac
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ban_message_uses_the_custom_text_or_the_default() {
+        let mut s = settings();
+        assert_eq!(ban_for(&s, "did:plc:x"), "🔨 did:plc:x was banned.");
+        s.ban_message = Some("Removed: {user}".into());
+        assert_eq!(ban_for(&s, "did:plc:x"), "Removed: did:plc:x");
+    }
+
     use super::*;
     use crate::colibri::Session;
     use crate::settings::SpaceSettings;
@@ -85,6 +107,7 @@ mod tests {
             commands: vec![],
             welcome_message: None,
             farewell_message: None,
+            ban_message: None,
             sticky_roles: false,
             sticky_role_blacklist: vec![],
             automod_words: vec![],

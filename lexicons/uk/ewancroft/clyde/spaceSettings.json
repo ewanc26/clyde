@@ -288,6 +288,12 @@
             "minimum": 1,
             "maximum": 3600,
             "description": "Length of the spam window in seconds. Default 10."
+          },
+          "banMessage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Message posted to the farewell channel when a member is banned, instead of the goodbye."
           }
         }
       }
