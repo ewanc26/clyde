@@ -23,6 +23,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clyde::cases;
 use clyde::automod;
 use clyde::commands;
+use clyde::message_cache;
 use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
@@ -1983,7 +1984,7 @@ struct Bot {
     /// Latest known role set per member, used to remember roles when they leave.
     member_roles: std::collections::HashMap<String, Vec<String>>,
     /// Recent message text by at-uri, for edit and delete logging.
-    messages: std::collections::HashMap<String, CachedMessage>,
+    messages: message_cache::MessageCache,
     /// Reaction-role bindings resolved to role record keys.
     reaction_bindings: Vec<reaction_roles::Binding>,
     /// Delayed join roles resolved to role record keys.
@@ -2067,9 +2068,10 @@ fn levels_path() -> std::path::PathBuf {
     )
 }
 
-struct CachedMessage {
-    did: String,
-    text: String,
+fn messages_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_MESSAGES_FILE").unwrap_or_else(|_| ".clyde-messages.json".into()),
+    )
 }
 
 impl Bot {
@@ -3120,7 +3122,8 @@ async fn run() -> Result<()> {
         sticky_blacklist,
         sticky,
         member_roles: std::collections::HashMap::new(),
-        messages: std::collections::HashMap::new(),
+        messages: message_cache::MessageCache::load(&messages_path())
+            .with_context(|| format!("could not load recent messages from {}", messages_path().display()))?,
         reaction_bindings,
         timed_roles,
         repeaters: repeater_settings,
@@ -3184,7 +3187,12 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
 
     loop {
         tokio::select! {
-            _ = heartbeat.tick() => events::heartbeat(&mut writer).await.map_err(|e| anyhow!("heartbeat failed: {e}"))?,
+            _ = heartbeat.tick() => {
+                events::heartbeat(&mut writer).await.map_err(|e| anyhow!("heartbeat failed: {e}"))?;
+                if let Err(e) = bot.messages.save_if_dirty() {
+                    log(&format!("could not save recent messages: {e}"));
+                }
+            }
             _ = next_schedule_tick.tick() => run_due_tasks(bot).await,
             _ = next_repeater_tick.tick() => run_due_repeaters(bot).await,
             _ = next_feed_tick.tick() => poll_feeds(bot).await,
@@ -3268,10 +3276,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                     }).await;
                 }
                 Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
-                    if bot.messages.len() > 10_000 {
-                        bot.messages.clear();
-                    }
-                    bot.messages.insert(uri, CachedMessage { did: did.clone(), text: text.clone() });
+                    bot.messages.insert(uri, did.clone(), text.clone());
                     if bot.logging.log_messages {
                         let line = logging::message_line(&did, &channel, &text);
                         bot.log_event(logging::LogEntry {
@@ -3305,7 +3310,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                     }
                 }
                 Some(Ok(Frame::MessageUpdate { channel, did, text, uri, .. })) if did != bot.session.did && bot.channels.contains(&channel) => {
-                    let old = bot.messages.insert(uri, CachedMessage { did: did.clone(), text: text.clone() }).map(|m| m.text);
+                    let old = bot.messages.insert(uri, did.clone(), text.clone()).map(|m| m.text);
                     if old.as_deref() != Some(text.as_str()) {
                         let ignored_old = old.as_deref().is_some_and(|old| bot.logging.is_ignored_prefix(old));
                         if !ignored_old {
@@ -3431,6 +3436,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                 Some(Ok(_)) => {}
             },
             _ = tokio::signal::ctrl_c() => {
+                let _ = bot.messages.save_if_dirty();
                 log("stopped");
                 return Ok(());
             }
