@@ -54,7 +54,9 @@ pub async fn announce(
     bsky_api: &str,
     livestream: &Livestream,
 ) -> Result<Option<Write>> {
-    let Some(channel) = &settings.announce_channel else { return Ok(None) };
+    let Some(channel) = &settings.announce_channel else {
+        return Ok(None);
+    };
     if !is_live(livestream) {
         return Ok(None);
     }
@@ -62,7 +64,9 @@ pub async fn announce(
     if !settings.follow_set(&members).contains(&livestream.did) {
         return Ok(None);
     }
-    Ok(Some(colibri::post_message(http, session, channel, &message_text(livestream)).await?))
+    Ok(Some(
+        colibri::post_message(http, session, channel, &message_text(livestream)).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -89,12 +93,21 @@ mod tests {
 
     #[test]
     fn text_has_the_title_and_the_url() {
-        assert_eq!(message_text(&stream(Some("Friday show"), Some("https://s.example/x"))), "🔴 Friday show\nhttps://s.example/x");
+        assert_eq!(
+            message_text(&stream(Some("Friday show"), Some("https://s.example/x"))),
+            "🔴 Friday show\nhttps://s.example/x"
+        );
     }
 
     #[test]
     fn text_falls_back_to_the_did_without_a_title_or_url() {
-        assert_eq!(message_text(&stream(None, None)), "🔴 did:plc:streamer is live");
-        assert_eq!(message_text(&stream(Some("  "), Some(""))), "🔴 did:plc:streamer is live");
+        assert_eq!(
+            message_text(&stream(None, None)),
+            "🔴 did:plc:streamer is live"
+        );
+        assert_eq!(
+            message_text(&stream(Some("  "), Some(""))),
+            "🔴 did:plc:streamer is live"
+        );
     }
 }

@@ -61,11 +61,22 @@ impl Change {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
     Subscribed,
-    MemberJoin { community: String, did: String, roles: Vec<String> },
+    MemberJoin {
+        community: String,
+        did: String,
+        roles: Vec<String>,
+    },
     /// A member left the community (or was kicked or banned).
-    MemberLeave { community: String, did: String },
+    MemberLeave {
+        community: String,
+        did: String,
+    },
     /// A member's profile or roles changed.
-    MemberUpdate { community: String, did: String, roles: Vec<String> },
+    MemberUpdate {
+        community: String,
+        did: String,
+        roles: Vec<String>,
+    },
     /// A message was created in a subscribed channel.
     MessageCreate {
         channel: String,
@@ -77,18 +88,52 @@ pub enum Frame {
         mentions: usize,
     },
     /// A message was edited in a subscribed channel.
-    MessageUpdate { channel: String, did: String, text: String, uri: String, created_at: String },
+    MessageUpdate {
+        channel: String,
+        did: String,
+        text: String,
+        uri: String,
+        created_at: String,
+    },
     /// A message was deleted in a subscribed channel. `author` may be empty when
     /// the frame only carries a record key.
-    MessageDelete { channel: String, uri: String, author: String },
+    MessageDelete {
+        channel: String,
+        uri: String,
+        author: String,
+    },
     /// A reaction was added to or removed from a message in a subscribed channel.
-    Reaction { channel: String, actor: String, emoji: String, target_did: String, target_rkey: String, added: bool },
+    Reaction {
+        channel: String,
+        actor: String,
+        emoji: String,
+        target_did: String,
+        target_rkey: String,
+        added: bool,
+    },
     /// A channel was created, changed or deleted.
-    ChannelEvent { community: String, channel: String, name: String, change: Change, is_text: bool },
+    ChannelEvent {
+        community: String,
+        channel: String,
+        name: String,
+        change: Change,
+        is_text: bool,
+    },
     /// A role was created, changed or deleted.
-    RoleEvent { community: String, rkey: String, name: String, change: Change },
+    RoleEvent {
+        community: String,
+        rkey: String,
+        name: String,
+        change: Change,
+    },
     /// A moderation action (ban, unban, kick) was logged by the AppView.
-    ModerationAction { community: String, action: String, subject: String, moderator: String, reason: Option<String> },
+    ModerationAction {
+        community: String,
+        action: String,
+        subject: String,
+        moderator: String,
+        reason: Option<String>,
+    },
     Error(String),
     Other,
 }
@@ -146,9 +191,17 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                     .map(str::to_string)
                     .collect();
                 match event {
-                    "join" => Frame::MemberJoin { community, did, roles },
+                    "join" => Frame::MemberJoin {
+                        community,
+                        did,
+                        roles,
+                    },
                     "leave" => Frame::MemberLeave { community, did },
-                    "update" => Frame::MemberUpdate { community, did, roles },
+                    "update" => Frame::MemberUpdate {
+                        community,
+                        did,
+                        roles,
+                    },
                     _ => Frame::Other,
                 }
             }
@@ -178,10 +231,17 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                 if channel.is_empty() || uri.is_empty() {
                     Frame::Other
                 } else {
-                    Frame::MessageDelete { channel, uri, author }
+                    Frame::MessageDelete {
+                        channel,
+                        uri,
+                        author,
+                    }
                 }
             } else {
-                let did = msg["author"]["did"].as_str().unwrap_or_default().to_string();
+                let did = msg["author"]["did"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
                 let uri = msg["uri"].as_str().unwrap_or_default().to_string();
                 if did.is_empty() || channel.is_empty() {
                     Frame::Other
@@ -191,10 +251,25 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                     let edited = msg["edited"].as_bool().unwrap_or(false);
                     let mentions = count_mentions(&msg["facets"]);
                     if event == "update" || event == "edit" || edited {
-                        Frame::MessageUpdate { channel, did, text, uri, created_at }
-                    } else if (event == "create" || event == "upsert") && v["imported"].as_bool() != Some(true) {
+                        Frame::MessageUpdate {
+                            channel,
+                            did,
+                            text,
+                            uri,
+                            created_at,
+                        }
+                    } else if (event == "create" || event == "upsert")
+                        && v["imported"].as_bool() != Some(true)
+                    {
                         // Imported messages are old bridge history. Acting on them would answer old commands.
-                        Frame::MessageCreate { channel, did, text, uri, created_at, mentions }
+                        Frame::MessageCreate {
+                            channel,
+                            did,
+                            text,
+                            uri,
+                            created_at,
+                            mentions,
+                        }
                     } else {
                         Frame::Other
                     }
@@ -203,13 +278,26 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
         }
         "social.colibri.beta.sync.defs#channelEvent" => {
             let community = v["community"].as_str().unwrap_or_default().to_string();
-            let channel = v["channel"]["space"].as_str().or_else(|| v["space"].as_str()).unwrap_or_default().to_string();
-            let name = v["channel"]["name"].as_str().unwrap_or_default().to_string();
+            let channel = v["channel"]["space"]
+                .as_str()
+                .or_else(|| v["space"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            let name = v["channel"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let is_text = v["channel"]["type"].as_str() == Some("social.colibri.beta.channel.text")
                 || channel.contains("/social.colibri.beta.channel.text/");
             match Change::parse(v["event"].as_str().unwrap_or_default()) {
                 Some(change) if !community.is_empty() && !channel.is_empty() => {
-                    Frame::ChannelEvent { community, channel, name, change, is_text }
+                    Frame::ChannelEvent {
+                        community,
+                        channel,
+                        name,
+                        change,
+                        is_text,
+                    }
                 }
                 _ => Frame::Other,
             }
@@ -223,9 +311,12 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                 .to_string();
             let name = v["role"]["name"].as_str().unwrap_or_default().to_string();
             match Change::parse(v["event"].as_str().unwrap_or_default()) {
-                Some(change) if !community.is_empty() && !rkey.is_empty() => {
-                    Frame::RoleEvent { community, rkey, name, change }
-                }
+                Some(change) if !community.is_empty() && !rkey.is_empty() => Frame::RoleEvent {
+                    community,
+                    rkey,
+                    name,
+                    change,
+                },
                 _ => Frame::Other,
             }
         }
@@ -246,7 +337,13 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
             if community.is_empty() || action.is_empty() || subject.is_empty() {
                 Frame::Other
             } else {
-                Frame::ModerationAction { community, action, subject, moderator, reason }
+                Frame::ModerationAction {
+                    community,
+                    action,
+                    subject,
+                    moderator,
+                    reason,
+                }
             }
         }
         k if k.ends_with("#reactionEvent") => {
@@ -265,13 +362,24 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                 .unwrap_or_default()
                 .to_string();
             match parse_reaction_target(&v) {
-                Some((target_did, target_rkey)) if !channel.is_empty() && !emoji.is_empty() && !actor.is_empty() => {
-                    Frame::Reaction { channel, actor, emoji, target_did, target_rkey, added }
+                Some((target_did, target_rkey))
+                    if !channel.is_empty() && !emoji.is_empty() && !actor.is_empty() =>
+                {
+                    Frame::Reaction {
+                        channel,
+                        actor,
+                        emoji,
+                        target_did,
+                        target_rkey,
+                        added,
+                    }
                 }
                 _ => Frame::Other,
             }
         }
-        k if k.ends_with("#error") => Frame::Error(v["error"].as_str().unwrap_or("unknown").to_string()),
+        k if k.ends_with("#error") => {
+            Frame::Error(v["error"].as_str().unwrap_or("unknown").to_string())
+        }
         _ => Frame::Other,
     })
 }
@@ -302,16 +410,20 @@ fn parse_reaction_target(v: &Value) -> Option<(String, String)> {
 pub async fn connect(host: &str, token: &str, ca_file: Option<&str>) -> Result<Socket> {
     let url = format!("wss://{host}/xrpc/{EVENTS_NSID}");
     let mut request = url.into_client_request()?;
-    request.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse()?);
     let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
-        .await
-        .map_err(|e| anyhow!("events socket connect failed: {e}"))?;
+    let (socket, _) =
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+            .await
+            .map_err(|e| anyhow!("events socket connect failed: {e}"))?;
     Ok(socket)
 }
 
 pub async fn subscribe(writer: &mut Writer, space: &str) -> Result<()> {
-    let frame = json!({ "$type": "social.colibri.beta.sync.defs#subscribe", "communities": [space] });
+    let frame =
+        json!({ "$type": "social.colibri.beta.sync.defs#subscribe", "communities": [space] });
     writer.send(Message::Text(frame.to_string().into())).await?;
     Ok(())
 }
@@ -357,18 +469,32 @@ mod tests {
             "member":{"subject":"did:plc:new","roles":["3aaa"]}}"#;
         assert_eq!(
             parse_frame(raw),
-            Some(Frame::MemberJoin { community: "did:plc:space".into(), did: "did:plc:new".into(), roles: vec!["3aaa".into()] })
+            Some(Frame::MemberJoin {
+                community: "did:plc:space".into(),
+                did: "did:plc:new".into(),
+                roles: vec!["3aaa".into()]
+            })
         );
     }
 
     #[test]
     fn parses_leaves_and_member_updates() {
         let leave = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"leave","community":"did:plc:s","subject":"did:plc:x"}"#;
-        assert_eq!(parse_frame(leave), Some(Frame::MemberLeave { community: "did:plc:s".into(), did: "did:plc:x".into() }));
+        assert_eq!(
+            parse_frame(leave),
+            Some(Frame::MemberLeave {
+                community: "did:plc:s".into(),
+                did: "did:plc:x".into()
+            })
+        );
         let update = r#"{"$type":"social.colibri.beta.sync.defs#memberEvent","event":"update","community":"did:plc:s","member":{"subject":"did:plc:x","roles":["r1","r2"]}}"#;
         assert_eq!(
             parse_frame(update),
-            Some(Frame::MemberUpdate { community: "did:plc:s".into(), did: "did:plc:x".into(), roles: vec!["r1".into(), "r2".into()] })
+            Some(Frame::MemberUpdate {
+                community: "did:plc:s".into(),
+                did: "did:plc:x".into(),
+                roles: vec!["r1".into(), "r2".into()]
+            })
         );
     }
 
@@ -492,7 +618,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#channelEvent","event":"other","community":"did:plc:s","space":"at:space/did:plc:s/social.colibri.beta.channel.text/3n4a"}"#),
+            parse_frame(
+                r#"{"$type":"social.colibri.beta.sync.defs#channelEvent","event":"other","community":"did:plc:s","space":"at:space/did:plc:s/social.colibri.beta.channel.text/3n4a"}"#
+            ),
             Some(Frame::Other)
         );
     }
@@ -502,17 +630,32 @@ mod tests {
         let create = r#"{"$type":"social.colibri.beta.sync.defs#roleEvent","event":"create","community":"did:plc:s","rkey":"3role"}"#;
         assert_eq!(
             parse_frame(create),
-            Some(Frame::RoleEvent { community: "did:plc:s".into(), rkey: "3role".into(), name: String::new(), change: Change::Create })
+            Some(Frame::RoleEvent {
+                community: "did:plc:s".into(),
+                rkey: "3role".into(),
+                name: String::new(),
+                change: Change::Create
+            })
         );
         let update = r#"{"$type":"social.colibri.beta.sync.defs#roleEvent","event":"update","community":"did:plc:s","rkey":"3role","role":{"rkey":"3role","name":"Moderator"}}"#;
         assert_eq!(
             parse_frame(update),
-            Some(Frame::RoleEvent { community: "did:plc:s".into(), rkey: "3role".into(), name: "Moderator".into(), change: Change::Update })
+            Some(Frame::RoleEvent {
+                community: "did:plc:s".into(),
+                rkey: "3role".into(),
+                name: "Moderator".into(),
+                change: Change::Update
+            })
         );
         let delete = r#"{"$type":"social.colibri.beta.sync.defs#roleEvent","event":"delete","community":"did:plc:s","rkey":"3role"}"#;
         assert_eq!(
             parse_frame(delete),
-            Some(Frame::RoleEvent { community: "did:plc:s".into(), rkey: "3role".into(), name: String::new(), change: Change::Delete })
+            Some(Frame::RoleEvent {
+                community: "did:plc:s".into(),
+                rkey: "3role".into(),
+                name: String::new(),
+                change: Change::Delete
+            })
         );
     }
 
@@ -542,15 +685,31 @@ mod tests {
                 added: false,
             })
         );
-        assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#reactionEvent","event":"other","channel":"c","emoji":"x","actor":"did:plc:r"}"#), Some(Frame::Other));
+        assert_eq!(
+            parse_frame(
+                r#"{"$type":"social.colibri.beta.sync.defs#reactionEvent","event":"other","channel":"c","emoji":"x","actor":"did:plc:r"}"#
+            ),
+            Some(Frame::Other)
+        );
     }
 
     #[test]
     fn parses_subscribed_and_errors_and_ignores_junk() {
-        assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#subscribed","communities":[],"channels":[]}"#), Some(Frame::Subscribed));
-        assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#error","error":"Forbidden"}"#), Some(Frame::Error("Forbidden".into())));
+        assert_eq!(
+            parse_frame(
+                r#"{"$type":"social.colibri.beta.sync.defs#subscribed","communities":[],"channels":[]}"#
+            ),
+            Some(Frame::Subscribed)
+        );
+        assert_eq!(
+            parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#error","error":"Forbidden"}"#),
+            Some(Frame::Error("Forbidden".into()))
+        );
         assert_eq!(parse_frame("not json"), None);
-        assert_eq!(parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#heartbeat"}"#), Some(Frame::Other));
+        assert_eq!(
+            parse_frame(r#"{"$type":"social.colibri.beta.sync.defs#heartbeat"}"#),
+            Some(Frame::Other)
+        );
     }
 
     #[test]
@@ -624,11 +783,21 @@ mod tests {
     fn parses_a_real_message_create_frame_from_the_appview() {
         let raw = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","message":{"uri":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g/did:plc:d6opgw7ei76o6dlzqauspdpa/social.colibri.beta.message/3n4y3q44rh32c","rkey":"3n4y3q44rh32c","placement":"3n4y3q44rh22c","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","author":{"did":"did:plc:d6opgw7ei76o6dlzqauspdpa","handle":"user1.pds1.atmosbox.test","displayName":"user1.pds1.atmosbox.test","isBot":false,"syncBluesky":false,"presence":{"onlineState":"online","activities":[]}},"text":"zzsandboxword check","createdAt":"2026-12-18T22:20:00Z","attachments":[],"reactions":[],"labels":[]}}"#;
         match parse_frame(raw) {
-            Some(Frame::MessageCreate { channel, did, text, uri, created_at, .. }) => {
+            Some(Frame::MessageCreate {
+                channel,
+                did,
+                text,
+                uri,
+                created_at,
+                ..
+            }) => {
                 assert!(channel.starts_with("at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/"));
                 assert_eq!(did, "did:plc:d6opgw7ei76o6dlzqauspdpa");
                 assert_eq!(text, "zzsandboxword check");
-                assert!(uri.ends_with("/social.colibri.beta.message/3n4y3p7z2gk2c") || uri.contains("/social.colibri.beta.message/"));
+                assert!(
+                    uri.ends_with("/social.colibri.beta.message/3n4y3p7z2gk2c")
+                        || uri.contains("/social.colibri.beta.message/")
+                );
                 assert_eq!(created_at, "2026-12-18T22:20:00Z");
             }
             other => panic!("expected MessageCreate, got {other:?}"),
@@ -649,6 +818,9 @@ mod tests {
             other => panic!("expected MessageCreate, got {other:?}"),
         }
         let plain = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"c","message":{"uri":"u","author":{"did":"did:plc:a"},"text":"@someone typed by hand","facets":[{"index":{"byteStart":0,"byteEnd":8},"features":[{"$type":"social.colibri.beta.richtext.facet#bold"},{"$type":"social.colibri.beta.richtext.facet#link","uri":"https://example.test"}]}]}}"#;
-        assert!(matches!(parse_frame(plain), Some(Frame::MessageCreate { mentions: 0, .. })));
+        assert!(matches!(
+            parse_frame(plain),
+            Some(Frame::MessageCreate { mentions: 0, .. })
+        ));
     }
 }

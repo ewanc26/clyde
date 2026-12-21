@@ -25,7 +25,10 @@ pub async fn account_for(http: &reqwest::Client, identifier: &str) -> Result<Ava
 }
 
 /// Renders the account's avatar as a PNG file's bytes. Changes nothing on the account.
-pub async fn avatar_png(http: &reqwest::Client, identifier: &str) -> Result<(AvatarAccount, Vec<u8>)> {
+pub async fn avatar_png(
+    http: &reqwest::Client,
+    identifier: &str,
+) -> Result<(AvatarAccount, Vec<u8>)> {
     let account = account_for(http, identifier).await?;
     let pixels = render_avatar(&account, AVATAR_SIZE);
     let png = encode_png(AVATAR_SIZE as u32, AVATAR_SIZE as u32, &pixels)?;
@@ -40,7 +43,15 @@ pub async fn set_avatar(
     password: &str,
     dry_run: bool,
 ) -> Result<(AvatarAccount, Option<String>)> {
-    let session: Session = login(http, identifier, password, crate::PLC_URL, crate::bluesky::PUBLIC_APPVIEW, None).await?;
+    let session: Session = login(
+        http,
+        identifier,
+        password,
+        crate::PLC_URL,
+        crate::bluesky::PUBLIC_APPVIEW,
+        None,
+    )
+    .await?;
     let account = account_for(http, &session.did).await?;
     if dry_run {
         return Ok((account, None));
@@ -61,7 +72,10 @@ pub async fn set_avatar(
     if blob.is_null() {
         bail!("uploadBlob returned no blob");
     }
-    let cid = blob["ref"]["$link"].as_str().unwrap_or_default().to_string();
+    let cid = blob["ref"]["$link"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
 
     // A missing profile record is fine: start from an empty one.
     let existing = match pds_get(

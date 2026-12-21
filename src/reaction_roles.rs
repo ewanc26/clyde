@@ -29,7 +29,10 @@ pub fn plan(
     if matching.is_empty() {
         return None;
     }
-    let mode = matching.first().map(|b| b.mode).unwrap_or(ReactionRoleMode::Normal);
+    let mode = matching
+        .first()
+        .map(|b| b.mode)
+        .unwrap_or(ReactionRoleMode::Normal);
     let matching_keys: Vec<String> = matching.iter().map(|b| b.role_key.clone()).collect();
     let panel_keys: Vec<String> = panel.iter().map(|b| b.role_key.clone()).collect();
     let mut next: Vec<String> = current.to_vec();
@@ -118,23 +121,51 @@ mod tests {
     #[test]
     fn normal_grants_on_add_and_removes_on_remove() {
         let bindings = vec![binding("panel", "🎨", "red", ReactionRoleMode::Normal)];
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🎨", true, &[]).unwrap(), vec!["red"]);
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🎨", false, &["red".into()]).unwrap(), Vec::<String>::new());
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🎨", true, &["red".into()]), None);
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🎨", true, &[]).unwrap(),
+            vec!["red"]
+        );
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🎨", false, &["red".into()]).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🎨", true, &["red".into()]),
+            None
+        );
     }
 
     #[test]
     fn reversed_swaps_the_reaction_semantics() {
         let bindings = vec![binding("panel", "🎨", "red", ReactionRoleMode::Reversed)];
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🎨", true, &["red".into()]).unwrap(), Vec::<String>::new());
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🎨", false, &[]).unwrap(), vec!["red"]);
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🎨", true, &["red".into()]).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🎨", false, &[]).unwrap(),
+            vec!["red"]
+        );
     }
 
     #[test]
     fn verify_only_grants_and_never_removes() {
         let bindings = vec![binding("panel", "✅", "verified", ReactionRoleMode::Verify)];
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "✅", true, &[]).unwrap(), vec!["verified"]);
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "✅", false, &["verified".into()]), None);
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "✅", true, &[]).unwrap(),
+            vec!["verified"]
+        );
+        assert_eq!(
+            plan(
+                &bindings,
+                CHANNEL,
+                "panel",
+                "✅",
+                false,
+                &["verified".into()]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -144,7 +175,15 @@ mod tests {
             binding("panel", "🔵", "blue", ReactionRoleMode::Unique),
         ];
         assert_eq!(
-            plan(&bindings, CHANNEL, "panel", "🔵", true, &["red".into(), "other".into()]).unwrap(),
+            plan(
+                &bindings,
+                CHANNEL,
+                "panel",
+                "🔵",
+                true,
+                &["red".into(), "other".into()]
+            )
+            .unwrap(),
             vec!["other", "blue"]
         );
         assert_eq!(
@@ -159,9 +198,18 @@ mod tests {
             binding("panel", "🅰️", "a", ReactionRoleMode::Binding),
             binding("panel", "🅱️", "b", ReactionRoleMode::Binding),
         ];
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🅰️", true, &[]).unwrap(), vec!["a"]);
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🅱️", true, &["a".into()]), None);
-        assert_eq!(plan(&bindings, CHANNEL, "panel", "🅰️", false, &["a".into()]), None);
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🅰️", true, &[]).unwrap(),
+            vec!["a"]
+        );
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🅱️", true, &["a".into()]),
+            None
+        );
+        assert_eq!(
+            plan(&bindings, CHANNEL, "panel", "🅰️", false, &["a".into()]),
+            None
+        );
     }
 
     #[test]

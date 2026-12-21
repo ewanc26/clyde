@@ -28,12 +28,19 @@ pub struct MessageCache {
 impl MessageCache {
     /// Loads the cache from `path`. A missing file is an empty cache.
     pub fn load(path: &Path) -> Result<Self> {
-        let mut cache = MessageCache { map: HashMap::new(), order: VecDeque::new(), path: path.to_path_buf(), dirty: false };
+        let mut cache = MessageCache {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            path: path.to_path_buf(),
+            dirty: false,
+        };
         if !path.exists() {
             return Ok(cache);
         }
-        let raw = std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
-        let entries: Vec<Entry> = serde_json::from_str(&raw).with_context(|| format!("could not parse {}", path.display()))?;
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let entries: Vec<Entry> = serde_json::from_str(&raw)
+            .with_context(|| format!("could not parse {}", path.display()))?;
         for entry in entries {
             cache.put(entry);
         }
@@ -77,8 +84,10 @@ impl MessageCache {
         }
         let entries: Vec<&Entry> = self.order.iter().filter_map(|u| self.map.get(u)).collect();
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&entries)?).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::write(&tmp, serde_json::to_vec(&entries)?)
+            .with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         self.dirty = false;
         Ok(())
     }
@@ -114,7 +123,10 @@ mod tests {
         cache.insert("at://a/2".into(), "did:a".into(), "second".into());
         cache.save_if_dirty().unwrap();
         let reloaded = MessageCache::load(&path).unwrap();
-        assert_eq!(reloaded.get("at://a/2").map(|e| e.text.as_str()), Some("second"));
+        assert_eq!(
+            reloaded.get("at://a/2").map(|e| e.text.as_str()),
+            Some("second")
+        );
         assert_eq!(reloaded.len(), 2);
         let _ = std::fs::remove_file(&path);
     }
@@ -123,7 +135,9 @@ mod tests {
     fn edits_replace_and_deletes_remove() {
         let path = temp_path("edits");
         let mut cache = MessageCache::load(&path).unwrap();
-        assert!(cache.insert("at://a/1".into(), "did:a".into(), "one".into()).is_none());
+        assert!(cache
+            .insert("at://a/1".into(), "did:a".into(), "one".into())
+            .is_none());
         let old = cache.insert("at://a/1".into(), "did:a".into(), "two".into());
         assert_eq!(old.map(|e| e.text), Some("one".into()));
         assert_eq!(cache.remove("at://a/1").map(|e| e.text), Some("two".into()));

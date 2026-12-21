@@ -52,23 +52,33 @@ fn parse_body(rest: &str) -> Result<Poll, String> {
         return Err("a poll needs a question before the first |".into());
     }
     if question.chars().count() > MAX_QUESTION_CHARS {
-        return Err(format!("the question must be {MAX_QUESTION_CHARS} characters or fewer"));
+        return Err(format!(
+            "the question must be {MAX_QUESTION_CHARS} characters or fewer"
+        ));
     }
     if options.len() < MIN_OPTIONS || options.len() > MAX_OPTIONS {
-        return Err(format!("a poll needs {MIN_OPTIONS} to {MAX_OPTIONS} options separated by |"));
+        return Err(format!(
+            "a poll needs {MIN_OPTIONS} to {MAX_OPTIONS} options separated by |"
+        ));
     }
     if options.iter().any(String::is_empty) {
         return Err("every option needs some text".into());
     }
     if options.iter().any(|o| o.chars().count() > MAX_OPTION_CHARS) {
-        return Err(format!("each option must be {MAX_OPTION_CHARS} characters or fewer"));
+        return Err(format!(
+            "each option must be {MAX_OPTION_CHARS} characters or fewer"
+        ));
     }
     if let Some(secs) = duration_secs {
         if secs > 30 * 24 * 60 * 60 {
             return Err("a poll can run for at most 30 days".into());
         }
     }
-    Ok(Poll { question, options, duration_secs })
+    Ok(Poll {
+        question,
+        options,
+        duration_secs,
+    })
 }
 
 /// The emoji for option `index` (0-based), in the order the options were given.
@@ -153,7 +163,9 @@ mod tests {
         assert!(parse("!poll only a question").unwrap().is_err());
         assert!(parse("!poll Q | one").unwrap().is_err());
         let nine: Vec<String> = (1..=10).map(|i| format!("o{i}")).collect();
-        assert!(parse(&format!("!poll Q | {}", nine.join(" | "))).unwrap().is_err());
+        assert!(parse(&format!("!poll Q | {}", nine.join(" | ")))
+            .unwrap()
+            .is_err());
         assert!(parse("!poll Q | a | ").unwrap().is_err());
         assert!(parse("!poll 40d Q | a | b").unwrap().is_err());
         assert!(parse("!polls are fun").is_none());

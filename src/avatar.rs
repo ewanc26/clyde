@@ -14,7 +14,11 @@ pub struct AvatarAccount {
 /// built from the same account. It must not change: it is part of the seed, so
 /// changing it changes every avatar the bot has already set.
 pub fn avatar_seed(account: &AvatarAccount) -> String {
-    format!("colibri-bot|avatar|{}|{}", account.did, account.handle.to_lowercase())
+    format!(
+        "colibri-bot|avatar|{}|{}",
+        account.did,
+        account.handle.to_lowercase()
+    )
 }
 
 /// Grid size (3 to 7) and octaves (2 or 3), derived from the seed.
@@ -36,7 +40,13 @@ mod tests {
 
     #[test]
     fn seed_prefix_is_pinned_so_avatars_do_not_change() {
-        let account = AvatarAccount { did: "did:plc:x".into(), handle: "Bot.Example".into() };
-        assert_eq!(avatar_seed(&account), "colibri-bot|avatar|did:plc:x|bot.example");
+        let account = AvatarAccount {
+            did: "did:plc:x".into(),
+            handle: "Bot.Example".into(),
+        };
+        assert_eq!(
+            avatar_seed(&account),
+            "colibri-bot|avatar|did:plc:x|bot.example"
+        );
     }
 }

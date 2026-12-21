@@ -124,7 +124,11 @@ pub fn parse(markdown: &str) -> RichText {
             let content = code_lines.join("\n");
             out.push_str(&content);
             if !content.is_empty() {
-                spans.push(Span { start, end: out.len(), feature: Feature::CodeBlock { lang } });
+                spans.push(Span {
+                    start,
+                    end: out.len(),
+                    feature: Feature::CodeBlock { lang },
+                });
             }
             continue;
         }
@@ -135,12 +139,19 @@ pub fn parse(markdown: &str) -> RichText {
         let end = out.len();
         if let Some(feature) = block {
             if end > start {
-                spans.push(Span { start, end, feature });
+                spans.push(Span {
+                    start,
+                    end,
+                    feature,
+                });
             }
         }
         i += 1;
     }
-    RichText { text: out, facets: group_spans(spans) }
+    RichText {
+        text: out,
+        facets: group_spans(spans),
+    }
 }
 
 fn push_break(out: &mut String, first_line: &mut bool) {
@@ -169,12 +180,27 @@ fn strip_block_prefix(line: &str) -> (&str, Option<Feature>) {
     if trimmed == ">" {
         return ("", Some(Feature::Quote));
     }
-    if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-        return (rest, Some(Feature::List { ordered: false, indent }));
+    if let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
+        return (
+            rest,
+            Some(Feature::List {
+                ordered: false,
+                indent,
+            }),
+        );
     }
     if let Some((number, rest)) = trimmed.split_once(". ") {
         if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) {
-            return (rest, Some(Feature::List { ordered: true, indent }));
+            return (
+                rest,
+                Some(Feature::List {
+                    ordered: true,
+                    indent,
+                }),
+            );
         }
     }
     (line, None)
@@ -203,7 +229,11 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                     parse_inline(inner, out, spans, depth + 1);
                     let finish = out.len();
                     if finish > start {
-                        spans.push(Span { start, end: finish, feature: Feature::Bold });
+                        spans.push(Span {
+                            start,
+                            end: finish,
+                            feature: Feature::Bold,
+                        });
                     }
                     i += 2 + end + 2;
                     continue;
@@ -223,7 +253,11 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                     parse_inline(inner, out, spans, depth + 1);
                     let finish = out.len();
                     if finish > start {
-                        spans.push(Span { start, end: finish, feature: Feature::Italic });
+                        spans.push(Span {
+                            start,
+                            end: finish,
+                            feature: Feature::Italic,
+                        });
                     }
                     i += 1 + end + 1;
                     continue;
@@ -236,7 +270,11 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                 if !inner.is_empty() {
                     let start = out.len();
                     out.push_str(inner);
-                    spans.push(Span { start, end: out.len(), feature: Feature::Code });
+                    spans.push(Span {
+                        start,
+                        end: out.len(),
+                        feature: Feature::Code,
+                    });
                     i += 1 + end + 1;
                     continue;
                 }
@@ -250,7 +288,11 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                     parse_inline(inner, out, spans, depth + 1);
                     let finish = out.len();
                     if finish > start {
-                        spans.push(Span { start, end: finish, feature: Feature::Strikethrough });
+                        spans.push(Span {
+                            start,
+                            end: finish,
+                            feature: Feature::Strikethrough,
+                        });
                     }
                     i += 2 + end + 2;
                     continue;
@@ -265,7 +307,11 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                     parse_inline(inner, out, spans, depth + 1);
                     let finish = out.len();
                     if finish > start {
-                        spans.push(Span { start, end: finish, feature: Feature::Spoiler });
+                        spans.push(Span {
+                            start,
+                            end: finish,
+                            feature: Feature::Spoiler,
+                        });
                     }
                     i += 2 + end + 2;
                     continue;
@@ -278,12 +324,18 @@ fn parse_inline(s: &str, out: &mut String, spans: &mut Vec<Span>, depth: usize) 
                 let after = &rest[mid + 2..];
                 if let Some(end) = after.find(')') {
                     let url = &after[..end];
-                    if !label.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+                    if !label.is_empty()
+                        && (url.starts_with("http://") || url.starts_with("https://"))
+                    {
                         let start = out.len();
                         parse_inline(label, out, spans, depth + 1);
                         let finish = out.len();
                         if finish > start {
-                            spans.push(Span { start, end: finish, feature: Feature::Link(url.to_string()) });
+                            spans.push(Span {
+                                start,
+                                end: finish,
+                                feature: Feature::Link(url.to_string()),
+                            });
                         }
                         i += mid + 3 + end;
                         continue;
@@ -301,12 +353,19 @@ fn group_spans(spans: Vec<Span>) -> Vec<Facet> {
     let mut grouped: BTreeMap<(usize, usize), Vec<Feature>> = BTreeMap::new();
     for span in spans {
         if span.start < span.end {
-            grouped.entry((span.start, span.end)).or_default().push(span.feature);
+            grouped
+                .entry((span.start, span.end))
+                .or_default()
+                .push(span.feature);
         }
     }
     grouped
         .into_iter()
-        .map(|((start, end), features)| Facet { start, end, features })
+        .map(|((start, end), features)| Facet {
+            start,
+            end,
+            features,
+        })
         .collect()
 }
 
@@ -326,22 +385,28 @@ mod tests {
         let rich = parse("# Title\n> quoted\n- one\n* two\n  - nested\n1. first\n**bold**");
         assert_eq!(rich.text, "Title\nquoted\none\ntwo\nnested\nfirst\nbold");
         let json = rich.facets_json();
-        assert_eq!(json[0], json!({
-            "index": { "byteStart": 0, "byteEnd": 5 },
-            "features": [{ "$type": "social.colibri.beta.richtext.facet#heading", "level": 1 }]
-        }));
-        let quote = json.iter().find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#quote").unwrap();
+        assert_eq!(
+            json[0],
+            json!({
+                "index": { "byteStart": 0, "byteEnd": 5 },
+                "features": [{ "$type": "social.colibri.beta.richtext.facet#heading", "level": 1 }]
+            })
+        );
+        let quote = json
+            .iter()
+            .find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#quote")
+            .unwrap();
         assert_eq!(quote["index"]["byteStart"], 6);
         assert_eq!(quote["index"]["byteEnd"], 12);
-        let nested = json
-            .iter()
-            .find(|f| f["index"]["byteStart"] == 21)
-            .unwrap();
+        let nested = json.iter().find(|f| f["index"]["byteStart"] == 21).unwrap();
         assert_eq!(nested["features"][0]["indent"], 1);
         assert_eq!(nested["features"][0]["ordered"], false);
         let ordered = json
             .iter()
-            .find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#list" && f["features"][0]["ordered"] == true)
+            .find(|f| {
+                f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#list"
+                    && f["features"][0]["ordered"] == true
+            })
             .unwrap();
         assert_eq!(ordered["index"]["byteStart"], 28);
         assert_eq!(ordered["features"][0]["indent"], 0);
@@ -355,7 +420,8 @@ mod tests {
 
     #[test]
     fn inline_markers_are_stripped_and_use_byte_offsets() {
-        let rich = parse("*italic* **bold** `code` ~~gone~~ ||secret|| [site](https://example.test)");
+        let rich =
+            parse("*italic* **bold** `code` ~~gone~~ ||secret|| [site](https://example.test)");
         assert_eq!(rich.text, "italic bold code gone secret site");
         let json = rich.facets_json();
         let find = |kind: &str| {
@@ -370,12 +436,30 @@ mod tests {
                 .unwrap()
         };
         let italic = find("italic");
-        assert_eq!((italic["index"]["byteStart"].as_u64(), italic["index"]["byteEnd"].as_u64()), (Some(0), Some(6)));
+        assert_eq!(
+            (
+                italic["index"]["byteStart"].as_u64(),
+                italic["index"]["byteEnd"].as_u64()
+            ),
+            (Some(0), Some(6))
+        );
         let code = find("code");
-        assert_eq!((code["index"]["byteStart"].as_u64(), code["index"]["byteEnd"].as_u64()), (Some(12), Some(16)));
+        assert_eq!(
+            (
+                code["index"]["byteStart"].as_u64(),
+                code["index"]["byteEnd"].as_u64()
+            ),
+            (Some(12), Some(16))
+        );
         let link = find("link");
         assert_eq!(link["features"][0]["uri"], "https://example.test");
-        assert_eq!((link["index"]["byteStart"].as_u64(), link["index"]["byteEnd"].as_u64()), (Some(29), Some(33)));
+        assert_eq!(
+            (
+                link["index"]["byteStart"].as_u64(),
+                link["index"]["byteEnd"].as_u64()
+            ),
+            (Some(29), Some(33))
+        );
     }
 
     #[test]
@@ -390,10 +474,19 @@ mod tests {
     fn code_blocks_strip_fences_and_keep_language() {
         let rich = parse("before\n```rust\nfn main() {}\n```\nafter");
         assert_eq!(rich.text, "before\nfn main() {}\nafter");
-        let block = rich.facets.iter().find(|f| matches!(f.features[0], Feature::CodeBlock { .. })).unwrap();
+        let block = rich
+            .facets
+            .iter()
+            .find(|f| matches!(f.features[0], Feature::CodeBlock { .. }))
+            .unwrap();
         assert_eq!(block.start, 7);
         assert_eq!(block.end, 19);
-        assert_eq!(block.features, vec![Feature::CodeBlock { lang: Some("rust".into()) }]);
+        assert_eq!(
+            block.features,
+            vec![Feature::CodeBlock {
+                lang: Some("rust".into())
+            }]
+        );
     }
 
     #[test]

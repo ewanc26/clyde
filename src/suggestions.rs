@@ -71,7 +71,10 @@ impl Suggestion {
             bail!("space and author must be DIDs");
         }
         if !self.channel.starts_with("at:space/") {
-            bail!("channel must be a channel space-ref, got \"{}\"", self.channel);
+            bail!(
+                "channel must be a channel space-ref, got \"{}\"",
+                self.channel
+            );
         }
         if self.message.trim().is_empty() || self.message.contains('/') {
             bail!("message must be a record key, got \"{}\"", self.message);
@@ -79,7 +82,11 @@ impl Suggestion {
         if self.text.trim().is_empty() || self.text.chars().count() > 1000 {
             bail!("suggestion text must be 1 to 1000 characters");
         }
-        if self.reason.as_ref().is_some_and(|r| r.chars().count() > 512) {
+        if self
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.chars().count() > 512)
+        {
             bail!("reason must be at most 512 characters");
         }
         Ok(())
@@ -111,7 +118,12 @@ pub fn suggestion_text(text: &str) -> Option<&str> {
 }
 
 /// Writes a suggestion record to the bot's repo. Gated by dry run.
-pub async fn record(http: &reqwest::Client, s: &Session, suggestion: &Suggestion, rkey: &str) -> Result<Write> {
+pub async fn record(
+    http: &reqwest::Client,
+    s: &Session,
+    suggestion: &Suggestion,
+    rkey: &str,
+) -> Result<Write> {
     suggestion.validate()?;
     if s.dry_run {
         return Ok(Write::DryRun);
@@ -199,8 +211,14 @@ mod tests {
 
     #[test]
     fn suggestion_text_parses_the_bang_command() {
-        assert_eq!(suggestion_text("!suggest a new channel"), Some("a new channel"));
-        assert_eq!(suggestion_text("  !suggest   spaced idea "), Some("spaced idea"));
+        assert_eq!(
+            suggestion_text("!suggest a new channel"),
+            Some("a new channel")
+        );
+        assert_eq!(
+            suggestion_text("  !suggest   spaced idea "),
+            Some("spaced idea")
+        );
         assert_eq!(suggestion_text("!suggest"), Some(""));
         assert_eq!(suggestion_text("!suggested thing"), None);
         assert_eq!(suggestion_text("please suggest this"), None);
@@ -248,6 +266,9 @@ mod tests {
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
         };
-        assert_eq!(record(&http, &s, &sample(), "3n4suggestmsg").await.unwrap(), Write::DryRun);
+        assert_eq!(
+            record(&http, &s, &sample(), "3n4suggestmsg").await.unwrap(),
+            Write::DryRun
+        );
     }
 }

@@ -17,7 +17,12 @@ pub fn now_iso() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// Unix seconds for an ISO-8601 UTC timestamp like `2026-12-20T17:19:15Z` or with fractional seconds.
@@ -45,10 +50,16 @@ mod parse_tests {
 
     #[test]
     fn parses_what_now_iso_writes() {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let parsed = parse_iso_secs(&now_iso()).unwrap();
         assert!((parsed - now).abs() <= 2);
         assert_eq!(parse_iso_secs("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso_secs("2026-12-20T17:19:15.123Z"), parse_iso_secs("2026-12-20T17:19:15Z"));
+        assert_eq!(
+            parse_iso_secs("2026-12-20T17:19:15.123Z"),
+            parse_iso_secs("2026-12-20T17:19:15Z")
+        );
     }
 }

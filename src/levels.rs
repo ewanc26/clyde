@@ -80,14 +80,24 @@ pub struct Controls {
 impl Controls {
     /// Whether deciding needs the author's role names.
     pub fn needs_roles(&self) -> bool {
-        !self.ignore_roles.is_empty() || self.multipliers.iter().any(|m| matches!(m.target, Target::Role(_)))
+        !self.ignore_roles.is_empty()
+            || self
+                .multipliers
+                .iter()
+                .any(|m| matches!(m.target, Target::Role(_)))
     }
 
     /// The scaling for a message in `channel` by a member holding `roles`, or `None` when no XP is earned.
     /// Every matching multiplier applies and they multiply; the result stays within 10..=500.
     pub fn percent(&self, channel: &str, roles: &[String]) -> Option<u64> {
-        let holds = |name: &str| roles.iter().any(|r| r.to_lowercase() == name.to_lowercase());
-        if self.ignore_channels.iter().any(|c| c == channel) || self.ignore_roles.iter().any(|r| holds(r)) {
+        let holds = |name: &str| {
+            roles
+                .iter()
+                .any(|r| r.to_lowercase() == name.to_lowercase())
+        };
+        if self.ignore_channels.iter().any(|c| c == channel)
+            || self.ignore_roles.iter().any(|r| holds(r))
+        {
             return None;
         }
         let mut percent = 100u64;
@@ -107,7 +117,9 @@ impl Controls {
 /// Cumulative XP needed to reach `level`: `100 * level^2`.
 /// Level 0 starts at 0 XP, level 1 at 100, level 2 at 400, level 3 at 900.
 pub fn xp_for_level(level: u64) -> u64 {
-    let value = 100u128.saturating_mul(level as u128).saturating_mul(level as u128);
+    let value = 100u128
+        .saturating_mul(level as u128)
+        .saturating_mul(level as u128);
     if value > u64::MAX as u128 {
         u64::MAX
     } else {
@@ -202,7 +214,10 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
         };
-        let mut store = Self { path: path.to_path_buf(), entries };
+        let mut store = Self {
+            path: path.to_path_buf(),
+            entries,
+        };
         store.prune_to(MAX_ENTRIES);
         Ok(store)
     }
@@ -212,7 +227,9 @@ impl Store {
     }
 
     pub fn get(&self, space: &str, did: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.space == space && e.did == did)
+        self.entries
+            .iter()
+            .find(|e| e.space == space && e.did == did)
     }
 
     /// Entries in `space` ordered by XP descending, ties broken by DID.
@@ -253,16 +270,25 @@ impl Store {
             bail!("levels entry is missing its space or member DID");
         }
         let rules = rules.normalized();
-        let existing = self.entries.iter().find(|e| e.space == space && e.did == did).cloned();
+        let existing = self
+            .entries
+            .iter()
+            .find(|e| e.space == space && e.did == did)
+            .cloned();
         if let Some(existing) = &existing {
             if now >= existing.last_xp_at && now - existing.last_xp_at < rules.cooldown_seconds {
                 return Ok(None);
             }
         }
-        let gained_xp = (roll_xp(rules.xp_min, rules.xp_max, seed).saturating_mul(percent) / 100).max(1);
+        let gained_xp =
+            (roll_xp(rules.xp_min, rules.xp_max, seed).saturating_mul(percent) / 100).max(1);
         let previous_xp = existing.as_ref().map(|e| e.xp).unwrap_or(0);
         let xp = previous_xp.saturating_add(gained_xp);
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.space == space && e.did == did) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.space == space && e.did == did)
+        {
             entry.xp = xp;
             entry.last_xp_at = now;
         } else {
@@ -306,14 +332,16 @@ impl Store {
     }
 
     fn sort(&mut self) {
-        self.entries.sort_by(|a, b| (&a.space, &a.did).cmp(&(&b.space, &b.did)));
+        self.entries
+            .sort_by(|a, b| (&a.space, &a.did).cmp(&(&b.space, &b.did)));
     }
 
     /// Removes one member's XP (`Some(did)`) or every member's (`None`) in `space`, returning how many entries went.
     /// `persist` false changes memory only.
     pub fn reset(&mut self, space: &str, did: Option<&str>, persist: bool) -> Result<usize> {
         let before = self.entries.len();
-        self.entries.retain(|e| !(e.space == space && did.is_none_or(|did| e.did == did)));
+        self.entries
+            .retain(|e| !(e.space == space && did.is_none_or(|did| e.did == did)));
         let removed = before - self.entries.len();
         if persist && removed > 0 {
             self.save()?;
@@ -392,7 +420,11 @@ mod tests {
     }
 
     fn rules(xp_min: u64, xp_max: u64, cooldown: u64) -> Rules {
-        Rules { xp_min, xp_max, cooldown_seconds: cooldown }
+        Rules {
+            xp_min,
+            xp_max,
+            cooldown_seconds: cooldown,
+        }
     }
 
     #[test]
@@ -420,8 +452,14 @@ mod tests {
         assert_eq!(roll_xp(10, 10, 99), 10);
         assert_eq!(roll_xp(0, 0, 3), 1);
         assert_eq!(roll_xp(25, 10, 5), 25);
-        assert_ne!(seed("did:plc:s", "did:plc:a", 100), seed("did:plc:s", "did:plc:b", 100));
-        assert_eq!(seed("did:plc:s", "did:plc:a", 100), seed("did:plc:s", "did:plc:a", 100));
+        assert_ne!(
+            seed("did:plc:s", "did:plc:a", 100),
+            seed("did:plc:s", "did:plc:b", 100)
+        );
+        assert_eq!(
+            seed("did:plc:s", "did:plc:a", 100),
+            seed("did:plc:s", "did:plc:a", 100)
+        );
     }
 
     #[test]
@@ -430,23 +468,38 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
         let r = rules(20, 20, 60);
-        let first = store.award("did:plc:s", "did:plc:a", 1000, r, 1, true).unwrap().unwrap();
+        let first = store
+            .award("did:plc:s", "did:plc:a", 1000, r, 1, true)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.gained_xp, 20);
         assert_eq!(first.xp, 20);
         assert_eq!(first.level, 0);
         assert!(!first.level_up());
 
         // Inside the cooldown: no XP and no state change.
-        assert!(store.award("did:plc:s", "did:plc:a", 1010, r, 2, true).unwrap().is_none());
+        assert!(store
+            .award("did:plc:s", "did:plc:a", 1010, r, 2, true)
+            .unwrap()
+            .is_none());
         assert_eq!(store.get("did:plc:s", "did:plc:a").unwrap().xp, 20);
 
         let loaded = Store::load(&path).unwrap();
-        assert_eq!(loaded.get("did:plc:s", "did:plc:a").unwrap(), store.get("did:plc:s", "did:plc:a").unwrap());
+        assert_eq!(
+            loaded.get("did:plc:s", "did:plc:a").unwrap(),
+            store.get("did:plc:s", "did:plc:a").unwrap()
+        );
 
-        let second = store.award("did:plc:s", "did:plc:a", 1060, r, 3, true).unwrap().unwrap();
+        let second = store
+            .award("did:plc:s", "did:plc:a", 1060, r, 3, true)
+            .unwrap()
+            .unwrap();
         assert_eq!(second.previous_xp, 20);
         assert_eq!(second.xp, 40);
-        assert_eq!(store.get("did:plc:s", "did:plc:a").unwrap().last_xp_at, 1060);
+        assert_eq!(
+            store.get("did:plc:s", "did:plc:a").unwrap().last_xp_at,
+            1060
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -456,11 +509,23 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
         let r = rules(60, 60, 1);
-        let one = store.award("did:plc:s", "did:plc:a", 1000, r, 1, true).unwrap().unwrap();
+        let one = store
+            .award("did:plc:s", "did:plc:a", 1000, r, 1, true)
+            .unwrap()
+            .unwrap();
         assert_eq!((one.xp, one.level, one.level_up()), (60, 0, false));
-        let two = store.award("did:plc:s", "did:plc:a", 1010, r, 2, true).unwrap().unwrap();
-        assert_eq!((two.previous_level, two.level, two.level_up()), (0, 1, true));
-        let three = store.award("did:plc:s", "did:plc:a", 1020, r, 3, true).unwrap().unwrap();
+        let two = store
+            .award("did:plc:s", "did:plc:a", 1010, r, 2, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (two.previous_level, two.level, two.level_up()),
+            (0, 1, true)
+        );
+        let three = store
+            .award("did:plc:s", "did:plc:a", 1020, r, 3, true)
+            .unwrap()
+            .unwrap();
         assert_eq!((three.xp, three.level, three.level_up()), (180, 1, false));
         let _ = std::fs::remove_file(&path);
     }
@@ -470,7 +535,10 @@ mod tests {
         let path = temp_path("dryrun");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        let award = store.award("did:plc:s", "did:plc:a", 1000, rules(20, 20, 60), 7, false).unwrap().unwrap();
+        let award = store
+            .award("did:plc:s", "did:plc:a", 1000, rules(20, 20, 60), 7, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(award.xp, 20);
         assert!(!path.exists());
         assert_eq!(store.get("did:plc:s", "did:plc:a").unwrap().xp, 20);
@@ -481,8 +549,14 @@ mod tests {
         let path = temp_path("bound");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        for (did, now) in [("did:plc:old", 1000), ("did:plc:mid", 2000), ("did:plc:new", 3000)] {
-            store.award("did:plc:s", did, now, rules(10, 10, 1), 1, true).unwrap();
+        for (did, now) in [
+            ("did:plc:old", 1000),
+            ("did:plc:mid", 2000),
+            ("did:plc:new", 3000),
+        ] {
+            store
+                .award("did:plc:s", did, now, rules(10, 10, 1), 1, true)
+                .unwrap();
         }
         assert_eq!(store.all().len(), 3);
         store.prune_to(2);
@@ -498,12 +572,36 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
         store.entries = vec![
-            Entry { space: "did:plc:s".into(), did: "did:plc:b".into(), xp: 500, last_xp_at: 100 },
-            Entry { space: "did:plc:s".into(), did: "did:plc:a".into(), xp: 500, last_xp_at: 100 },
-            Entry { space: "did:plc:s".into(), did: "did:plc:c".into(), xp: 150, last_xp_at: 100 },
-            Entry { space: "did:plc:other".into(), did: "did:plc:z".into(), xp: 9999, last_xp_at: 100 },
+            Entry {
+                space: "did:plc:s".into(),
+                did: "did:plc:b".into(),
+                xp: 500,
+                last_xp_at: 100,
+            },
+            Entry {
+                space: "did:plc:s".into(),
+                did: "did:plc:a".into(),
+                xp: 500,
+                last_xp_at: 100,
+            },
+            Entry {
+                space: "did:plc:s".into(),
+                did: "did:plc:c".into(),
+                xp: 150,
+                last_xp_at: 100,
+            },
+            Entry {
+                space: "did:plc:other".into(),
+                did: "did:plc:z".into(),
+                xp: 9999,
+                last_xp_at: 100,
+            },
         ];
-        let order: Vec<&str> = store.standings("did:plc:s").iter().map(|e| e.did.as_str()).collect();
+        let order: Vec<&str> = store
+            .standings("did:plc:s")
+            .iter()
+            .map(|e| e.did.as_str())
+            .collect();
         assert_eq!(order, vec!["did:plc:a", "did:plc:b", "did:plc:c"]);
         assert_eq!(
             rank_reply(&store, "did:plc:s", "did:plc:a"),
@@ -513,13 +611,19 @@ mod tests {
             rank_reply(&store, "did:plc:s", "did:plc:c"),
             "did:plc:c | Level 1 | 150 XP | Rank #3 of 3 | 50/300 XP to Level 2"
         );
-        assert_eq!(rank_reply(&store, "did:plc:s", "did:plc:missing"), "did:plc:missing has no XP yet.");
+        assert_eq!(
+            rank_reply(&store, "did:plc:s", "did:plc:missing"),
+            "did:plc:missing has no XP yet."
+        );
         let board = leaderboard_reply(&store, "did:plc:s", 2);
         assert_eq!(
             board,
             "🏆 Leaderboard\n1. did:plc:a | Level 2 | 500 XP\n2. did:plc:b | Level 2 | 500 XP"
         );
-        assert_eq!(leaderboard_reply(&store, "did:plc:nobody", 10), "No XP has been earned in this space yet.");
+        assert_eq!(
+            leaderboard_reply(&store, "did:plc:nobody", 10),
+            "No XP has been earned in this space yet."
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -533,8 +637,14 @@ mod tests {
             ignore_channels: vec!["c-quiet".into()],
             ignore_roles: vec!["Muted".into()],
             multipliers: vec![
-                Multiplier { target: Target::Channel("c-boost".into()), percent: 200 },
-                Multiplier { target: Target::Role("Supporter".into()), percent: 150 },
+                Multiplier {
+                    target: Target::Channel("c-boost".into()),
+                    percent: 200,
+                },
+                Multiplier {
+                    target: Target::Role("Supporter".into()),
+                    percent: 150,
+                },
             ],
         };
         assert!(controls.needs_roles());
@@ -543,20 +653,35 @@ mod tests {
         assert_eq!(controls.percent("c1", &["Regular".into()]), Some(100));
         assert_eq!(controls.percent("c-boost", &[]), Some(200));
         assert_eq!(controls.percent("c1", &["SUPPORTER".into()]), Some(150));
-        assert_eq!(controls.percent("c-boost", &["Supporter".into()]), Some(300));
+        assert_eq!(
+            controls.percent("c-boost", &["Supporter".into()]),
+            Some(300)
+        );
 
         let extreme = Controls {
             multipliers: vec![
-                Multiplier { target: Target::Channel("c".into()), percent: 500 },
-                Multiplier { target: Target::Role("R".into()), percent: 500 },
+                Multiplier {
+                    target: Target::Channel("c".into()),
+                    percent: 500,
+                },
+                Multiplier {
+                    target: Target::Role("R".into()),
+                    percent: 500,
+                },
             ],
             ..Controls::default()
         };
         assert_eq!(extreme.percent("c", &["R".into()]), Some(MAX_PERCENT));
         let tiny = Controls {
             multipliers: vec![
-                Multiplier { target: Target::Channel("c".into()), percent: 10 },
-                Multiplier { target: Target::Role("R".into()), percent: 10 },
+                Multiplier {
+                    target: Target::Channel("c".into()),
+                    percent: 10,
+                },
+                Multiplier {
+                    target: Target::Role("R".into()),
+                    percent: 10,
+                },
             ],
             ..Controls::default()
         };
@@ -568,13 +693,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clyde-levels-scale-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut store = Store::load(&dir.join("levels.json")).unwrap();
-        let r = Rules { xp_min: 20, xp_max: 20, cooldown_seconds: 1 };
-        let plain = store.award_scaled("s", "did:plc:a", 1000, r, 1, 100, false).unwrap().unwrap();
+        let r = Rules {
+            xp_min: 20,
+            xp_max: 20,
+            cooldown_seconds: 1,
+        };
+        let plain = store
+            .award_scaled("s", "did:plc:a", 1000, r, 1, 100, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(plain.gained_xp, 20);
-        let double = store.award_scaled("s", "did:plc:b", 1000, r, 1, 200, false).unwrap().unwrap();
+        let double = store
+            .award_scaled("s", "did:plc:b", 1000, r, 1, 200, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(double.gained_xp, 40);
-        let low = Rules { xp_min: 1, xp_max: 1, cooldown_seconds: 1 };
-        let floor = store.award_scaled("s", "did:plc:c", 1000, low, 1, 10, false).unwrap().unwrap();
+        let low = Rules {
+            xp_min: 1,
+            xp_max: 1,
+            cooldown_seconds: 1,
+        };
+        let floor = store
+            .award_scaled("s", "did:plc:c", 1000, low, 1, 10, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(floor.gained_xp, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -585,7 +727,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut store = Store::load(&dir.join("levels.json")).unwrap();
         let r = Rules::default();
-        for (space, did) in [("s1", "did:plc:a"), ("s1", "did:plc:b"), ("s2", "did:plc:a")] {
+        for (space, did) in [
+            ("s1", "did:plc:a"),
+            ("s1", "did:plc:b"),
+            ("s2", "did:plc:a"),
+        ] {
             store.award(space, did, 1000, r, 1, false).unwrap();
         }
         assert_eq!(store.reset("s1", Some("did:plc:a"), false).unwrap(), 1);

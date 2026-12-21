@@ -5,7 +5,10 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=CLYDE_COMMIT");
     // A build without a git checkout (a Docker build) passes the commit in.
-    let given = std::env::var("CLYDE_COMMIT").ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    let given = std::env::var("CLYDE_COMMIT")
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
     if let Some(commit) = given.or_else(from_git) {
         println!("cargo:rustc-env=CLYDE_COMMIT={commit}");
     }

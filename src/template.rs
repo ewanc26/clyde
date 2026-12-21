@@ -14,19 +14,31 @@ pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
         .unwrap_or_default();
     render_with(template, vars, &mut |len| {
         // A tiny deterministic PRNG seeded from the clock; enough for greeting variety.
-        counter = counter.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        counter = counter
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (counter >> 33) % len
     })
 }
 
 /// Like [`render`], with a caller-supplied picker for `{random: ...}` (used by tests).
-pub fn render_with(template: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usize) -> String {
+pub fn render_with(
+    template: &str,
+    vars: &[(&str, &str)],
+    pick: &mut dyn FnMut(usize) -> usize,
+) -> String {
     let mut out = String::with_capacity(template.len());
     render_into(template, vars, pick, &mut out, 0);
     out
 }
 
-fn render_into(template: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usize, out: &mut String, depth: usize) {
+fn render_into(
+    template: &str,
+    vars: &[(&str, &str)],
+    pick: &mut dyn FnMut(usize) -> usize,
+    out: &mut String,
+    depth: usize,
+) {
     if depth > 16 {
         out.push_str(template);
         return;
@@ -71,7 +83,12 @@ fn matching_brace(s: &str) -> Option<usize> {
     None
 }
 
-fn expand(token: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usize, depth: usize) -> Option<String> {
+fn expand(
+    token: &str,
+    vars: &[(&str, &str)],
+    pick: &mut dyn FnMut(usize) -> usize,
+    depth: usize,
+) -> Option<String> {
     let trimmed = token.trim();
     if let Some(rest) = trimmed.strip_prefix("if:") {
         return render_if(rest, vars, pick, depth + 1);
@@ -81,7 +98,11 @@ fn expand(token: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usi
     }
     if let Some(list) = trimmed.strip_prefix("random:") {
         let sep = if list.contains('~') { '~' } else { ',' };
-        let choices: Vec<&str> = list.split(sep).map(str::trim).filter(|c| !c.is_empty()).collect();
+        let choices: Vec<&str> = list
+            .split(sep)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
         if choices.is_empty() {
             return None;
         }
@@ -90,7 +111,9 @@ fn expand(token: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usi
         render_into(choices[index], vars, pick, &mut out, depth + 1);
         return Some(out);
     }
-    vars.iter().find(|(k, _)| *k == trimmed).map(|(_, v)| (*v).to_string())
+    vars.iter()
+        .find(|(k, _)| *k == trimmed)
+        .map(|(_, v)| (*v).to_string())
 }
 
 /// Finds the first top-level `needle`, skipping nested `{...}` and quoted strings.
@@ -120,7 +143,12 @@ fn split_top_level_once(s: &str, needle: char) -> Option<(&str, &str)> {
     None
 }
 
-fn render_if(rest: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usize, depth: usize) -> Option<String> {
+fn render_if(
+    rest: &str,
+    vars: &[(&str, &str)],
+    pick: &mut dyn FnMut(usize) -> usize,
+    depth: usize,
+) -> Option<String> {
     let rest = rest.trim();
     let (cond, branches) = split_top_level_once(rest, '?')?;
     let cond = cond.trim();
@@ -132,13 +160,22 @@ fn render_if(rest: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> u
         None => (branches, None),
     };
     let truth = eval_condition(cond, vars)?;
-    let src = if truth { then_src } else { else_src.unwrap_or("") };
+    let src = if truth {
+        then_src
+    } else {
+        else_src.unwrap_or("")
+    };
     let mut out = String::new();
     render_into(src.trim(), vars, pick, &mut out, depth);
     Some(out)
 }
 
-fn eval_math(expr: &str, vars: &[(&str, &str)], pick: &mut dyn FnMut(usize) -> usize, depth: usize) -> Option<String> {
+fn eval_math(
+    expr: &str,
+    vars: &[(&str, &str)],
+    pick: &mut dyn FnMut(usize) -> usize,
+    depth: usize,
+) -> Option<String> {
     let mut rendered = String::new();
     render_into(expr, vars, pick, &mut rendered, depth);
     let rendered = substitute_math_vars(&rendered, vars);
@@ -333,7 +370,9 @@ fn lex_condition(input: &str, vars: &[(&str, &str)]) -> Option<Vec<Tok>> {
                 let start = i;
                 while i < input.len() {
                     let c = input[i..].chars().next()?;
-                    if c.is_whitespace() || matches!(c, '&' | '|' | '=' | '!' | '>' | '<' | '(' | ')' | '?' | ':') {
+                    if c.is_whitespace()
+                        || matches!(c, '&' | '|' | '=' | '!' | '>' | '<' | '(' | ')' | '?' | ':')
+                    {
                         break;
                     }
                     i += c.len_utf8();
@@ -431,7 +470,10 @@ impl CondParser<'_> {
 
     fn parse_compare(&mut self) -> Option<Val> {
         let left = self.parse_atom()?;
-        let op = self.peek().filter(|t| matches!(t, Tok::Eq | Tok::Ne | Tok::Gt | Tok::Lt | Tok::Ge | Tok::Le)).cloned();
+        let op = self
+            .peek()
+            .filter(|t| matches!(t, Tok::Eq | Tok::Ne | Tok::Gt | Tok::Lt | Tok::Ge | Tok::Le))
+            .cloned();
         match op {
             Some(op) => {
                 self.pos += 1;
@@ -462,7 +504,10 @@ fn eval_condition(input: &str, vars: &[(&str, &str)]) -> Option<bool> {
     if toks.is_empty() {
         return None;
     }
-    let mut parser = CondParser { toks: &toks, pos: 0 };
+    let mut parser = CondParser {
+        toks: &toks,
+        pos: 0,
+    };
     let value = parser.parse_or()?;
     if parser.pos != toks.len() {
         return None;
@@ -600,7 +645,10 @@ mod tests {
 
     #[test]
     fn replaces_known_vars_and_keeps_unknown_ones() {
-        let out = render("Hi {user} in {space}, {unknown}!", &[("user", "did:plc:a"), ("space", "did:plc:s")]);
+        let out = render(
+            "Hi {user} in {space}, {unknown}!",
+            &[("user", "did:plc:a"), ("space", "did:plc:s")],
+        );
         assert_eq!(out, "Hi did:plc:a in did:plc:s, {unknown}!");
     }
 
@@ -615,7 +663,14 @@ mod tests {
     #[test]
     fn random_choices_render_variables() {
         let mut one = |_| 1;
-        assert_eq!(render_with("{random: Hi {user} ~ Bye {user}}", &[("user", "did:plc:a")], &mut one), "Bye did:plc:a");
+        assert_eq!(
+            render_with(
+                "{random: Hi {user} ~ Bye {user}}",
+                &[("user", "did:plc:a")],
+                &mut one
+            ),
+            "Bye did:plc:a"
+        );
     }
 
     #[test]
@@ -629,7 +684,10 @@ mod tests {
         assert_eq!(render("{if: count > 2 ? many : few}", &vars), "many");
         assert_eq!(render("{if: count == 3 ? yes : no}", &vars), "yes");
         assert_eq!(render("{if: {count} < 2 ? yes : no}", &vars), "no");
-        assert_eq!(render("{if: name == \"Ada\" ? hi {user} : bye}", &vars), "hi did:plc:a");
+        assert_eq!(
+            render("{if: name == \"Ada\" ? hi {user} : bye}", &vars),
+            "hi did:plc:a"
+        );
         assert_eq!(render("{if: name != \"Ada\" ? hi : bye}", &vars), "bye");
         assert_eq!(render("{if: count && !false ? yes : no}", &vars), "yes");
         assert_eq!(render("{if: count == 0 || name ? yes : no}", &vars), "yes");
@@ -641,17 +699,27 @@ mod tests {
     fn conditionals_expand_nested_tokens() {
         let mut pick = |_| 0;
         let vars = [("count", "1")];
-        let out = render_with("{if: count > 0 ? {math: count + 1} {random: x ~ y} : none}", &vars, &mut pick);
+        let out = render_with(
+            "{if: count > 0 ? {math: count + 1} {random: x ~ y} : none}",
+            &vars,
+            &mut pick,
+        );
         assert_eq!(out, "2 x");
     }
 
     #[test]
     fn malformed_conditionals_are_left_unchanged() {
         let vars = [("count", "1")];
-        assert_eq!(render("{if: count > ? yes : no}", &vars), "{if: count > ? yes : no}");
+        assert_eq!(
+            render("{if: count > ? yes : no}", &vars),
+            "{if: count > ? yes : no}"
+        );
         assert_eq!(render("{if: ? yes : no}", &vars), "{if: ? yes : no}");
         assert_eq!(render("{if: missing == 1 ? yes : no}", &vars), "no");
-        assert_eq!(render("{if: {missing} == 1 ? yes : no}", &vars), "{if: {missing} == 1 ? yes : no}");
+        assert_eq!(
+            render("{if: {missing} == 1 ? yes : no}", &vars),
+            "{if: {missing} == 1 ? yes : no}"
+        );
         assert_eq!(render("{if: count > 0 yes}", &vars), "{if: count > 0 yes}");
     }
 

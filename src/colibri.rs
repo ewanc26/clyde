@@ -144,13 +144,27 @@ pub async fn login(
         .json()
         .await?;
     match (reply.access_jwt, reply.did) {
-        (Some(jwt), Some(did)) => Ok(Session { jwt, did, pds, appview_did: DEFAULT_APPVIEW_DID.into(), dry_run: false }),
-        _ => bail!("Sign-in failed ({})", reply.error.unwrap_or_else(|| "no session returned".into())),
+        (Some(jwt), Some(did)) => Ok(Session {
+            jwt,
+            did,
+            pds,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run: false,
+        }),
+        _ => bail!(
+            "Sign-in failed ({})",
+            reply.error.unwrap_or_else(|| "no session returned".into())
+        ),
     }
 }
 
 /// A query or procedure on the PDS (no proxy header).
-pub async fn pds_get(http: &reqwest::Client, s: &Session, nsid: &str, query: &[(&str, String)]) -> Result<Value> {
+pub async fn pds_get(
+    http: &reqwest::Client,
+    s: &Session,
+    nsid: &str,
+    query: &[(&str, String)],
+) -> Result<Value> {
     let reply = http
         .get(format!("{}/xrpc/{nsid}", s.pds))
         .bearer_auth(&s.jwt)
@@ -161,7 +175,12 @@ pub async fn pds_get(http: &reqwest::Client, s: &Session, nsid: &str, query: &[(
 }
 
 /// A call to the Colibri AppView, proxied through the account's PDS.
-pub async fn appview_get(http: &reqwest::Client, s: &Session, nsid: &str, query: &[(&str, String)]) -> Result<Value> {
+pub async fn appview_get(
+    http: &reqwest::Client,
+    s: &Session,
+    nsid: &str,
+    query: &[(&str, String)],
+) -> Result<Value> {
     let reply = http
         .get(format!("{}/xrpc/{nsid}", s.pds))
         .bearer_auth(&s.jwt)
@@ -172,7 +191,12 @@ pub async fn appview_get(http: &reqwest::Client, s: &Session, nsid: &str, query:
     check(reply, nsid).await
 }
 
-pub async fn appview_post(http: &reqwest::Client, s: &Session, nsid: &str, body: &Value) -> Result<Value> {
+pub async fn appview_post(
+    http: &reqwest::Client,
+    s: &Session,
+    nsid: &str,
+    body: &Value,
+) -> Result<Value> {
     let reply = http
         .post(format!("{}/xrpc/{nsid}", s.pds))
         .bearer_auth(&s.jwt)
@@ -184,7 +208,12 @@ pub async fn appview_post(http: &reqwest::Client, s: &Session, nsid: &str, body:
 }
 
 /// A procedure on the PDS itself (no proxy header), such as a repo write.
-pub async fn pds_post(http: &reqwest::Client, s: &Session, nsid: &str, body: &Value) -> Result<Value> {
+pub async fn pds_post(
+    http: &reqwest::Client,
+    s: &Session,
+    nsid: &str,
+    body: &Value,
+) -> Result<Value> {
     let reply = http
         .post(format!("{}/xrpc/{nsid}", s.pds))
         .bearer_auth(&s.jwt)
@@ -197,9 +226,17 @@ pub async fn pds_post(http: &reqwest::Client, s: &Session, nsid: &str, body: &Va
 async fn check(reply: reqwest::Response, nsid: &str) -> Result<Value> {
     let status = reply.status();
     let text = reply.text().await?;
-    let value: Value = if text.is_empty() { json!({}) } else { serde_json::from_str(&text).unwrap_or(json!({})) };
+    let value: Value = if text.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&text).unwrap_or(json!({}))
+    };
     if !status.is_success() {
-        let reason = value.get("error").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| status.to_string());
+        let reason = value
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| status.to_string());
         bail!("{nsid} failed: {reason}");
     }
     Ok(value)
@@ -210,11 +247,15 @@ pub async fn list_members(http: &reqwest::Client, s: &Session, space: &str) -> R
     let mut members = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let mut query = vec![("community", space.to_string()), ("limit", "100".to_string())];
+        let mut query = vec![
+            ("community", space.to_string()),
+            ("limit", "100".to_string()),
+        ];
         if let Some(c) = &cursor {
             query.push(("cursor", c.clone()));
         }
-        let page = appview_get(http, s, "social.colibri.beta.community.listMembers", &query).await?;
+        let page =
+            appview_get(http, s, "social.colibri.beta.community.listMembers", &query).await?;
         for m in page["members"].as_array().into_iter().flatten() {
             let did = m["subject"]
                 .as_str()
@@ -224,7 +265,13 @@ pub async fn list_members(http: &reqwest::Client, s: &Session, space: &str) -> R
             if did.is_empty() {
                 continue;
             }
-            let roles = m["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let roles = m["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
             members.push(Member { did, roles });
         }
         match page["cursor"].as_str() {
@@ -236,7 +283,13 @@ pub async fn list_members(http: &reqwest::Client, s: &Session, space: &str) -> R
 }
 
 pub async fn list_roles(http: &reqwest::Client, s: &Session, space: &str) -> Result<Vec<Role>> {
-    let page = appview_get(http, s, "social.colibri.beta.community.listRoles", &[("community", space.to_string())]).await?;
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.community.listRoles",
+        &[("community", space.to_string())],
+    )
+    .await?;
     Ok(page["roles"]
         .as_array()
         .into_iter()
@@ -271,7 +324,11 @@ pub fn next_tid() -> String {
         .unwrap_or(0);
     let mut prev = LAST.load(Ordering::SeqCst);
     let micros = loop {
-        let next = if now <= prev { prev.saturating_add(1) } else { now };
+        let next = if now <= prev {
+            prev.saturating_add(1)
+        } else {
+            now
+        };
         match LAST.compare_exchange(prev, next, Ordering::SeqCst, Ordering::SeqCst) {
             Ok(_) => break next,
             Err(actual) => prev = actual,
@@ -289,7 +346,13 @@ pub fn next_tid() -> String {
 
 /// The at-uri of a message in a channel's space.
 pub fn message_uri(channel: &str, author_did: &str, rkey: &str) -> String {
-    format!("{}/{}/{}/{}", channel.trim_end_matches('/'), author_did, MESSAGE_COLLECTION, rkey)
+    format!(
+        "{}/{}/{}/{}",
+        channel.trim_end_matches('/'),
+        author_did,
+        MESSAGE_COLLECTION,
+        rkey
+    )
 }
 
 /// Where a message lives, read out of its Colibri message at-uri.
@@ -306,7 +369,11 @@ pub struct MessageTarget {
 pub fn parse_message_uri(uri: &str) -> Option<MessageTarget> {
     let parts: Vec<&str> = uri.split('/').collect();
     let n = parts.len();
-    if n < 7 || parts[n - 2] != MESSAGE_COLLECTION || !parts[n - 3].starts_with("did:") || parts[n - 1].is_empty() {
+    if n < 7
+        || parts[n - 2] != MESSAGE_COLLECTION
+        || !parts[n - 3].starts_with("did:")
+        || parts[n - 1].is_empty()
+    {
         return None;
     }
     let channel = parts[..n - 3].join("/");
@@ -331,7 +398,12 @@ pub struct PostedMessage {
 
 /// Posts a text message to a channel (space-ref) and returns its rkey and URI.
 /// Honours the dry-run flag; in a dry run the rkey is still generated.
-pub async fn post_message_ref(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<PostedMessage> {
+pub async fn post_message_ref(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    text: &str,
+) -> Result<PostedMessage> {
     post_message_ref_with_facets(http, s, channel, text, &[]).await
 }
 
@@ -347,7 +419,11 @@ pub async fn post_message_ref_with_facets(
     let rkey = next_tid();
     let expected_uri = message_uri(channel, &s.did, &rkey);
     if s.dry_run {
-        return Ok(PostedMessage { rkey, uri: expected_uri, write: Write::DryRun });
+        return Ok(PostedMessage {
+            rkey,
+            uri: expected_uri,
+            write: Write::DryRun,
+        });
     }
     let mut value = json!({
         "$type": MESSAGE_COLLECTION,
@@ -372,11 +448,20 @@ pub async fn post_message_ref_with_facets(
         .filter(|u| !u.is_empty())
         .map(str::to_string)
         .unwrap_or(expected_uri);
-    Ok(PostedMessage { rkey, uri, write: Write::Applied })
+    Ok(PostedMessage {
+        rkey,
+        uri,
+        write: Write::Applied,
+    })
 }
 
 /// Posts a text message to a channel (space-ref). Honours the dry-run flag.
-pub async fn post_message(http: &reqwest::Client, s: &Session, channel: &str, text: &str) -> Result<Write> {
+pub async fn post_message(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    text: &str,
+) -> Result<Write> {
     Ok(post_message_ref(http, s, channel, text).await?.write)
 }
 
@@ -388,11 +473,18 @@ pub async fn post_message_with_facets(
     text: &str,
     facets: &[Value],
 ) -> Result<Write> {
-    Ok(post_message_ref_with_facets(http, s, channel, text, facets).await?.write)
+    Ok(post_message_ref_with_facets(http, s, channel, text, facets)
+        .await?
+        .write)
 }
 
 /// Adds clyde's reaction to a message. Honours the dry-run flag.
-pub async fn add_reaction(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str) -> Result<Write> {
+pub async fn add_reaction(
+    http: &reqwest::Client,
+    s: &Session,
+    target: &MessageTarget,
+    emoji: &str,
+) -> Result<Write> {
     if emoji.trim().is_empty() || emoji.chars().count() > 64 {
         bail!("reaction emoji must be 1 to 64 characters");
     }
@@ -418,7 +510,12 @@ pub async fn add_reaction(http: &reqwest::Client, s: &Session, target: &MessageT
 }
 
 /// Counts reactions with `emoji` on a message using the AppView's aggregated view.
-pub async fn reaction_count(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str) -> Result<u64> {
+pub async fn reaction_count(
+    http: &reqwest::Client,
+    s: &Session,
+    target: &MessageTarget,
+    emoji: &str,
+) -> Result<u64> {
     let page = appview_get(
         http,
         s,
@@ -435,27 +532,41 @@ pub async fn reaction_count(http: &reqwest::Client, s: &Session, target: &Messag
 }
 
 /// True when the community's moderation log has a `ban` of this DID at or after `since_secs` (Unix seconds).
-pub async fn recent_ban(http: &reqwest::Client, s: &Session, community: &str, did: &str, since_secs: i64) -> Result<bool> {
+pub async fn recent_ban(
+    http: &reqwest::Client,
+    s: &Session,
+    community: &str,
+    did: &str,
+    since_secs: i64,
+) -> Result<bool> {
     let page = appview_get(
         http,
         s,
         "social.colibri.beta.community.listModerationLog",
-        &[("community", community.to_string()), ("limit", "50".to_string())],
+        &[
+            ("community", community.to_string()),
+            ("limit", "50".to_string()),
+        ],
     )
     .await?;
-    Ok(page["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|e| {
-            e["action"].as_str() == Some("ban")
-                && e["subject"]["did"].as_str() == Some(did)
-                && e["createdAt"].as_str().and_then(crate::time::parse_iso_secs).is_some_and(|t| t >= since_secs)
-        }))
+    Ok(page["entries"].as_array().into_iter().flatten().any(|e| {
+        e["action"].as_str() == Some("ban")
+            && e["subject"]["did"].as_str() == Some(did)
+            && e["createdAt"]
+                .as_str()
+                .and_then(crate::time::parse_iso_secs)
+                .is_some_and(|t| t >= since_secs)
+    }))
 }
 
 /// Votes for `emoji` on a message: the reaction count, not counting the bot's own starting reaction.
-pub async fn reaction_votes(http: &reqwest::Client, s: &Session, target: &MessageTarget, emoji: &str, bot_did: &str) -> Result<u64> {
+pub async fn reaction_votes(
+    http: &reqwest::Client,
+    s: &Session,
+    target: &MessageTarget,
+    emoji: &str,
+    bot_did: &str,
+) -> Result<u64> {
     let page = appview_get(
         http,
         s,
@@ -480,7 +591,9 @@ pub fn reaction_votes_from_value(value: &Value, emoji: &str, bot_did: &str) -> u
         .filter(|r| r["emoji"].as_str() == Some(emoji))
         .map(|r| {
             let count = r["count"].as_u64().unwrap_or(0);
-            let bot_reacted = r["reactors"].as_array().is_some_and(|dids| dids.iter().any(|d| d.as_str() == Some(bot_did)));
+            let bot_reacted = r["reactors"]
+                .as_array()
+                .is_some_and(|dids| dids.iter().any(|d| d.as_str() == Some(bot_did)));
             count.saturating_sub(u64::from(bot_reacted))
         })
         .sum()
@@ -503,7 +616,11 @@ pub fn reaction_count_from_value(value: &Value, emoji: &str) -> u64 {
 }
 
 /// Reads the text of a message record, for when the bot did not see the message itself.
-pub async fn message_text(http: &reqwest::Client, s: &Session, target: &MessageTarget) -> Result<String> {
+pub async fn message_text(
+    http: &reqwest::Client,
+    s: &Session,
+    target: &MessageTarget,
+) -> Result<String> {
     let reply = appview_get(
         http,
         s,
@@ -551,7 +668,12 @@ pub async fn update_message(
 }
 
 /// Deletes one of clyde's own messages. Honours the dry-run flag.
-pub async fn delete_message(http: &reqwest::Client, s: &Session, channel: &str, rkey: &str) -> Result<Write> {
+pub async fn delete_message(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+    rkey: &str,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -594,7 +716,13 @@ pub async fn hide_message(
     Ok(Write::Applied)
 }
 
-pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, did: &str, roles: &[String]) -> Result<Write> {
+pub async fn set_member_roles(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+    did: &str,
+    roles: &[String],
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -609,7 +737,13 @@ pub async fn set_member_roles(http: &reqwest::Client, s: &Session, space: &str, 
 }
 
 /// Removes a member from a space. The member may rejoin unless approval is required.
-pub async fn kick(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>) -> Result<Write> {
+pub async fn kick(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+    subject: &str,
+    reason: Option<&str>,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -623,7 +757,14 @@ pub async fn kick(http: &reqwest::Client, s: &Session, space: &str, subject: &st
 
 /// Bans a member from a space. `hide_messages` hides all of their messages there
 /// (the lexicon takes a window string: "all" here). Left out when false.
-pub async fn ban(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>, hide_messages: bool) -> Result<Write> {
+pub async fn ban(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+    subject: &str,
+    reason: Option<&str>,
+    hide_messages: bool,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -639,7 +780,13 @@ pub async fn ban(http: &reqwest::Client, s: &Session, space: &str, subject: &str
 }
 
 /// Lifts a ban.
-pub async fn unban(http: &reqwest::Client, s: &Session, space: &str, subject: &str, reason: Option<&str>) -> Result<Write> {
+pub async fn unban(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+    subject: &str,
+    reason: Option<&str>,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -652,13 +799,27 @@ pub async fn unban(http: &reqwest::Client, s: &Session, space: &str, subject: &s
 }
 
 /// The space-refs of a community's text channels.
-pub async fn text_channels(http: &reqwest::Client, s: &Session, space: &str) -> Result<Vec<String>> {
+pub async fn text_channels(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+) -> Result<Vec<String>> {
     Ok(text_channels_with_names(http, s, space).await?.0)
 }
 
 /// The space-refs and names of a community's text channels.
-pub async fn text_channels_with_names(http: &reqwest::Client, s: &Session, space: &str) -> Result<(Vec<String>, HashMap<String, String>)> {
-    let page = appview_get(http, s, "social.colibri.beta.community.listChannels", &[("community", space.to_string())]).await?;
+pub async fn text_channels_with_names(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+) -> Result<(Vec<String>, HashMap<String, String>)> {
+    let page = appview_get(
+        http,
+        s,
+        "social.colibri.beta.community.listChannels",
+        &[("community", space.to_string())],
+    )
+    .await?;
     Ok(parse_text_channels(&page))
 }
 
@@ -670,7 +831,9 @@ pub fn parse_text_channels(value: &Value) -> (Vec<String>, HashMap<String, Strin
         if channel["type"].as_str() != Some("social.colibri.beta.channel.text") {
             continue;
         }
-        let Some(space) = channel["space"].as_str() else { continue };
+        let Some(space) = channel["space"].as_str() else {
+            continue;
+        };
         channels.push(space.to_string());
         if let Some(name) = channel["name"].as_str().filter(|name| !name.is_empty()) {
             names.insert(space.to_string(), name.to_string());
@@ -680,7 +843,11 @@ pub fn parse_text_channels(value: &Value) -> (Vec<String>, HashMap<String, Strin
 }
 
 /// Reads one channel's name and current permission overrides.
-pub async fn get_channel(http: &reqwest::Client, s: &Session, channel: &str) -> Result<ChannelInfo> {
+pub async fn get_channel(
+    http: &reqwest::Client,
+    s: &Session,
+    channel: &str,
+) -> Result<ChannelInfo> {
     let reply = appview_get(
         http,
         s,
@@ -690,9 +857,8 @@ pub async fn get_channel(http: &reqwest::Client, s: &Session, channel: &str) -> 
     .await?;
     let view = &reply["channel"];
     let overrides = match view.get("permissionOverrides") {
-        Some(value) if !value.is_null() => {
-            serde_json::from_value(value.clone()).context("invalid permissionOverrides returned by getChannel")?
-        }
+        Some(value) if !value.is_null() => serde_json::from_value(value.clone())
+            .context("invalid permissionOverrides returned by getChannel")?,
         _ => Vec::new(),
     };
     Ok(ChannelInfo {
@@ -733,7 +899,10 @@ pub async fn list_messages(
         http,
         s,
         "social.colibri.beta.channel.listMessages",
-        &[("channel", channel.to_string()), ("limit", limit.to_string())],
+        &[
+            ("channel", channel.to_string()),
+            ("limit", limit.to_string()),
+        ],
     )
     .await?;
     Ok(parse_messages(&page))
@@ -758,7 +927,14 @@ pub fn parse_messages(value: &Value) -> Vec<ChannelMessage> {
             let uri = m["uri"].as_str().unwrap_or_default().to_string();
             let created_at = m["createdAt"].as_str().unwrap_or_default().to_string();
             let has_link = message_has_link(&text, m.get("facets"));
-            Some(ChannelMessage { uri, rkey, author, text, created_at, has_link })
+            Some(ChannelMessage {
+                uri,
+                rkey,
+                author,
+                text,
+                created_at,
+                has_link,
+            })
         })
         .collect()
 }
@@ -773,15 +949,29 @@ fn message_has_link(text: &str, facets: Option<&Value>) -> bool {
         .into_iter()
         .flatten()
         .any(|facet| {
-            facet["features"].as_array().into_iter().flatten().any(|feature| {
-                feature["$type"].as_str().is_some_and(|kind| kind.ends_with("#link"))
-                    || feature.get("uri").and_then(Value::as_str).is_some_and(|uri| !uri.is_empty())
-            })
+            facet["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|feature| {
+                    feature["$type"]
+                        .as_str()
+                        .is_some_and(|kind| kind.ends_with("#link"))
+                        || feature
+                            .get("uri")
+                            .and_then(Value::as_str)
+                            .is_some_and(|uri| !uri.is_empty())
+                })
         })
 }
 
 /// Joins a space with an invite code.
-pub async fn join(http: &reqwest::Client, s: &Session, space: &str, invitation: &str) -> Result<Write> {
+pub async fn join(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+    invitation: &str,
+) -> Result<Write> {
     if s.dry_run {
         return Ok(Write::DryRun);
     }
@@ -802,7 +992,9 @@ pub fn parse_invite(input: &str) -> Result<(String, String)> {
         .split_once("/invite/")
         .map(|(_, rest)| rest)
         .context("Not a Colibri invite link")?;
-    let (did, code) = path.split_once('/').context("Invite link is missing its code")?;
+    let (did, code) = path
+        .split_once('/')
+        .context("Invite link is missing its code")?;
     let code = code.split(['?', '#', '/']).next().unwrap_or_default();
     if !did.starts_with("did:") || code.is_empty() {
         bail!("Invite link is missing its space DID or code");
@@ -822,7 +1014,10 @@ pub async fn events_token(http: &reqwest::Client, s: &Session) -> Result<String>
         ],
     )
     .await?;
-    reply["token"].as_str().map(str::to_string).ok_or_else(|| anyhow!("getServiceAuth returned no token"))
+    reply["token"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("getServiceAuth returned no token"))
 }
 
 #[cfg(test)]
@@ -837,7 +1032,9 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = tokio::spawn(async move {
             let mut hits = 0;
-            while let Ok(Ok((mut stream, _))) = tokio::time::timeout(Duration::from_millis(400), listener.accept()).await {
+            while let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_millis(400), listener.accept()).await
+            {
                 hits += 1;
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut buf = [0u8; 4096];
@@ -850,16 +1047,33 @@ mod tests {
     }
 
     fn session(pds: String, dry_run: bool) -> Session {
-        Session { jwt: "t".into(), did: "did:plc:bot".into(), pds, appview_did: DEFAULT_APPVIEW_DID.into(), dry_run }
+        Session {
+            jwt: "t".into(),
+            did: "did:plc:bot".into(),
+            pds,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run,
+        }
     }
 
     #[tokio::test]
     async fn dry_run_sends_no_role_write() {
         let (url, server) = counting_server().await;
         let http = reqwest::Client::new();
-        let result = set_member_roles(&http, &session(url, true), "did:plc:space", "did:plc:m", &["r".into()]).await;
+        let result = set_member_roles(
+            &http,
+            &session(url, true),
+            "did:plc:space",
+            "did:plc:m",
+            &["r".into()],
+        )
+        .await;
         assert_eq!(result.unwrap(), Write::DryRun);
-        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+        assert_eq!(
+            server.await.unwrap(),
+            0,
+            "a dry run must not contact the server"
+        );
     }
 
     #[tokio::test]
@@ -874,9 +1088,23 @@ mod tests {
             rkey: "3k".into(),
         };
         let s = session(url, true);
-        assert_eq!(hide_message(&http, &s, channel, &target, None).await.unwrap(), Write::DryRun);
-        assert_eq!(update_channel_overrides(&http, &s, channel, &[]).await.unwrap(), Write::DryRun);
-        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+        assert_eq!(
+            hide_message(&http, &s, channel, &target, None)
+                .await
+                .unwrap(),
+            Write::DryRun
+        );
+        assert_eq!(
+            update_channel_overrides(&http, &s, channel, &[])
+                .await
+                .unwrap(),
+            Write::DryRun
+        );
+        assert_eq!(
+            server.await.unwrap(),
+            0,
+            "a dry run must not contact the server"
+        );
     }
 
     #[test]
@@ -889,8 +1117,17 @@ mod tests {
             ]
         });
         let (refs, names) = parse_text_channels(&page);
-        assert_eq!(refs, vec!["at:space/s/text/1".to_string(), "at:space/s/text/3".to_string()]);
-        assert_eq!(names.get("at:space/s/text/1").map(String::as_str), Some("general"));
+        assert_eq!(
+            refs,
+            vec![
+                "at:space/s/text/1".to_string(),
+                "at:space/s/text/3".to_string()
+            ]
+        );
+        assert_eq!(
+            names.get("at:space/s/text/1").map(String::as_str),
+            Some("general")
+        );
         assert!(!names.contains_key("at:space/s/voice/2"));
         assert!(!names.contains_key("at:space/s/text/3"));
     }
@@ -916,7 +1153,9 @@ mod tests {
         let a = next_tid();
         let b = next_tid();
         assert_eq!(a.len(), 13);
-        assert!(a.chars().all(|c| "234567abcdefghijklmnopqrstuvwxyz".contains(c)));
+        assert!(a
+            .chars()
+            .all(|c| "234567abcdefghijklmnopqrstuvwxyz".contains(c)));
         assert_ne!(a, b);
         assert!("234567abcdefghij".contains(a.chars().next().unwrap()));
         assert!(a < b, "successive tids sort in creation order: {a} vs {b}");
@@ -926,14 +1165,19 @@ mod tests {
     fn message_uris_round_trip() {
         let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
         let uri = message_uri(channel, "did:plc:a", "3n4msg");
-        assert_eq!(uri, format!("{channel}/did:plc:a/social.colibri.beta.message/3n4msg"));
+        assert_eq!(
+            uri,
+            format!("{channel}/did:plc:a/social.colibri.beta.message/3n4msg")
+        );
         let target = parse_message_uri(&uri).unwrap();
         assert_eq!(target.channel, channel);
         assert_eq!(target.author, "did:plc:a");
         assert_eq!(target.rkey, "3n4msg");
         assert_eq!(target.uri, uri);
         assert!(parse_message_uri("at://did:plc:a/social.colibri.beta.message/3k").is_none());
-        assert!(parse_message_uri(&format!("{channel}/did:plc:a/other.collection/3n4msg")).is_none());
+        assert!(
+            parse_message_uri(&format!("{channel}/did:plc:a/other.collection/3n4msg")).is_none()
+        );
     }
 
     #[tokio::test]
@@ -941,22 +1185,64 @@ mod tests {
         let (url, server) = counting_server().await;
         let http = reqwest::Client::new();
         let s = session(url, true);
-        let posted = post_message_ref(&http, &s, "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a", "hi").await.unwrap();
+        let posted = post_message_ref(
+            &http,
+            &s,
+            "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a",
+            "hi",
+        )
+        .await
+        .unwrap();
         assert_eq!(posted.write, Write::DryRun);
-        let facets = [json!({ "index": { "byteStart": 0, "byteEnd": 2 }, "features": [{ "$type": "social.colibri.beta.richtext.facet#bold" }] })];
+        let facets = [
+            json!({ "index": { "byteStart": 0, "byteEnd": 2 }, "features": [{ "$type": "social.colibri.beta.richtext.facet#bold" }] }),
+        ];
         assert_eq!(
-            post_message_with_facets(&http, &s, "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a", "hi", &facets)
+            post_message_with_facets(
+                &http,
+                &s,
+                "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a",
+                "hi",
+                &facets
+            )
+            .await
+            .unwrap(),
+            Write::DryRun
+        );
+        assert_eq!(posted.rkey.len(), 13);
+        assert!(posted.uri.ends_with(&format!(
+            "/did:plc:bot/social.colibri.beta.message/{}",
+            posted.rkey
+        )));
+        let target = parse_message_uri(&posted.uri).unwrap();
+        assert_eq!(
+            add_reaction(&http, &s, &target, "👍").await.unwrap(),
+            Write::DryRun
+        );
+        assert_eq!(
+            update_message(
+                &http,
+                &s,
+                &target.channel,
+                &posted.rkey,
+                "updated",
+                "2026-12-19T20:00:00Z"
+            )
+            .await
+            .unwrap(),
+            Write::DryRun
+        );
+        assert_eq!(
+            delete_message(&http, &s, &target.channel, &posted.rkey)
                 .await
                 .unwrap(),
             Write::DryRun
         );
-        assert_eq!(posted.rkey.len(), 13);
-        assert!(posted.uri.ends_with(&format!("/did:plc:bot/social.colibri.beta.message/{}", posted.rkey)));
-        let target = parse_message_uri(&posted.uri).unwrap();
-        assert_eq!(add_reaction(&http, &s, &target, "👍").await.unwrap(), Write::DryRun);
-        assert_eq!(update_message(&http, &s, &target.channel, &posted.rkey, "updated", "2026-12-19T20:00:00Z").await.unwrap(), Write::DryRun);
-        assert_eq!(delete_message(&http, &s, &target.channel, &posted.rkey).await.unwrap(), Write::DryRun);
-        assert_eq!(server.await.unwrap(), 0, "a dry run must not contact the server");
+        assert_eq!(
+            server.await.unwrap(),
+            0,
+            "a dry run must not contact the server"
+        );
     }
 
     #[test]
@@ -977,9 +1263,20 @@ mod tests {
     async fn live_session_sends_the_role_write() {
         let (url, server) = counting_server().await;
         let http = reqwest::Client::new();
-        let result = set_member_roles(&http, &session(url, false), "did:plc:space", "did:plc:m", &["r".into()]).await;
+        let result = set_member_roles(
+            &http,
+            &session(url, false),
+            "did:plc:space",
+            "did:plc:m",
+            &["r".into()],
+        )
+        .await;
         assert!(result.is_err(), "the stub answers 500, so the write fails");
-        assert_eq!(server.await.unwrap(), 1, "a live session must reach the server");
+        assert_eq!(
+            server.await.unwrap(),
+            1,
+            "a live session must reach the server"
+        );
     }
 }
 

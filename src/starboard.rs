@@ -34,7 +34,11 @@ pub fn decide(count: u64, threshold: u64, existing_count: Option<u64>) -> Decisi
 
 /// The text clyde posts in the starboard channel for a starred message.
 pub fn entry_text(emoji: &str, count: u64, author: &str, channel: &str, text: &str) -> String {
-    let where_ = channel.trim_end_matches('/').rsplit('/').next().unwrap_or(channel);
+    let where_ = channel
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(channel);
     format!("{emoji} {count} | {author} in {where_}\n{text}")
 }
 
@@ -70,7 +74,10 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
         };
-        Ok(Self { path: path.to_path_buf(), entries })
+        Ok(Self {
+            path: path.to_path_buf(),
+            entries,
+        })
     }
 
     pub fn all(&self) -> &[Entry] {
@@ -78,23 +85,34 @@ impl Store {
     }
 
     pub fn get(&self, space: &str, source_uri: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.space == space && e.source_uri == source_uri)
+        self.entries
+            .iter()
+            .find(|e| e.space == space && e.source_uri == source_uri)
     }
 
     /// Adds or replaces the entry for a source message.
     pub fn upsert(&mut self, entry: Entry) -> Result<()> {
-        if entry.space.trim().is_empty() || entry.source_uri.trim().is_empty() || entry.starboard_rkey.trim().is_empty() {
+        if entry.space.trim().is_empty()
+            || entry.source_uri.trim().is_empty()
+            || entry.starboard_rkey.trim().is_empty()
+        {
             bail!("starboard entry is missing its space, source URI or starboard record key");
         }
-        self.entries.retain(|e| !(e.space == entry.space && e.source_uri == entry.source_uri));
+        self.entries
+            .retain(|e| !(e.space == entry.space && e.source_uri == entry.source_uri));
         self.entries.push(entry);
-        self.entries.sort_by(|a, b| (&a.space, &a.source_uri).cmp(&(&b.space, &b.source_uri)));
+        self.entries
+            .sort_by(|a, b| (&a.space, &a.source_uri).cmp(&(&b.space, &b.source_uri)));
         self.save()
     }
 
     /// Removes the entry for a source message, returning it if present.
     pub fn remove(&mut self, space: &str, source_uri: &str) -> Result<Option<Entry>> {
-        let Some(index) = self.entries.iter().position(|e| e.space == space && e.source_uri == source_uri) else {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| e.space == space && e.source_uri == source_uri)
+        else {
             return Ok(None);
         };
         let removed = self.entries.remove(index);
@@ -106,7 +124,8 @@ impl Store {
         let text = serde_json::to_string_pretty(&self.entries)?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         Ok(())
     }
 }
@@ -161,7 +180,10 @@ mod tests {
         updated.count = 5;
         store.upsert(updated.clone()).unwrap();
         assert_eq!(store.all().len(), 1);
-        assert_eq!(store.get("did:plc:space", &entry.source_uri).unwrap().count, 5);
+        assert_eq!(
+            store.get("did:plc:space", &entry.source_uri).unwrap().count,
+            5
+        );
 
         let removed = store.remove("did:plc:space", &entry.source_uri).unwrap();
         assert_eq!(removed.unwrap().count, 5);

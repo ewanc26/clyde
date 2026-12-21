@@ -18,7 +18,13 @@ pub const DEFAULT_FAREWELL: &str = "👋 {user} left the space.";
 pub fn render(template: &str, space: &str, did: &str) -> String {
     template::render(
         template,
-        &[("user", did), ("mention", did), ("did", did), ("space", space), ("server", space)],
+        &[
+            ("user", did),
+            ("mention", did),
+            ("did", did),
+            ("space", space),
+            ("server", space),
+        ],
     )
 }
 
@@ -37,7 +43,10 @@ pub fn preview(space: &str, welcome_message: Option<&str>, did: &str) -> String 
 
 /// The farewell message for a member, custom template or the default.
 pub fn farewell_for(settings: &SpaceSettings, did: &str) -> String {
-    let custom = settings.farewell_message.as_deref().unwrap_or(DEFAULT_FAREWELL);
+    let custom = settings
+        .farewell_message
+        .as_deref()
+        .unwrap_or(DEFAULT_FAREWELL);
     render(custom, &settings.space, did)
 }
 
@@ -50,21 +59,48 @@ pub fn ban_for(settings: &SpaceSettings, did: &str) -> String {
 }
 
 /// Posts the ban message to the farewell channel. `None` means there is no farewell channel.
-pub async fn announce_ban(http: &reqwest::Client, session: &Session, settings: &SpaceSettings, did: &str) -> Result<Option<Write>> {
-    let Some(channel) = &settings.farewell_channel else { return Ok(None) };
-    Ok(Some(colibri::post_message(http, session, channel, &ban_for(settings, did)).await?))
+pub async fn announce_ban(
+    http: &reqwest::Client,
+    session: &Session,
+    settings: &SpaceSettings,
+    did: &str,
+) -> Result<Option<Write>> {
+    let Some(channel) = &settings.farewell_channel else {
+        return Ok(None);
+    };
+    Ok(Some(
+        colibri::post_message(http, session, channel, &ban_for(settings, did)).await?,
+    ))
 }
 
 /// Posts the greeting if the space has a welcome channel. `None` means there is no channel.
-pub async fn welcome(http: &reqwest::Client, session: &Session, settings: &SpaceSettings, did: &str) -> Result<Option<Write>> {
-    let Some(channel) = &settings.welcome_channel else { return Ok(None) };
-    Ok(Some(colibri::post_message(http, session, channel, &welcome_for(settings, did)).await?))
+pub async fn welcome(
+    http: &reqwest::Client,
+    session: &Session,
+    settings: &SpaceSettings,
+    did: &str,
+) -> Result<Option<Write>> {
+    let Some(channel) = &settings.welcome_channel else {
+        return Ok(None);
+    };
+    Ok(Some(
+        colibri::post_message(http, session, channel, &welcome_for(settings, did)).await?,
+    ))
 }
 
 /// Posts the farewell if the space has a farewell channel. `None` means there is no channel.
-pub async fn farewell(http: &reqwest::Client, session: &Session, settings: &SpaceSettings, did: &str) -> Result<Option<Write>> {
-    let Some(channel) = &settings.farewell_channel else { return Ok(None) };
-    Ok(Some(colibri::post_message(http, session, channel, &farewell_for(settings, did)).await?))
+pub async fn farewell(
+    http: &reqwest::Client,
+    session: &Session,
+    settings: &SpaceSettings,
+    did: &str,
+) -> Result<Option<Write>> {
+    let Some(channel) = &settings.farewell_channel else {
+        return Ok(None);
+    };
+    Ok(Some(
+        colibri::post_message(http, session, channel, &farewell_for(settings, did)).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -154,7 +190,10 @@ mod tests {
     fn custom_templates_substitute_member_and_space() {
         let mut s = settings();
         s.welcome_message = Some("Welcome {user} to {space}!".into());
-        assert_eq!(welcome_for(&s, "did:plc:a"), "Welcome did:plc:a to did:plc:space!");
+        assert_eq!(
+            welcome_for(&s, "did:plc:a"),
+            "Welcome did:plc:a to did:plc:space!"
+        );
         s.farewell_message = Some("Bye {mention}".into());
         assert_eq!(farewell_for(&s, "did:plc:a"), "Bye did:plc:a");
     }
@@ -163,12 +202,18 @@ mod tests {
     fn defaults_apply_without_custom_templates() {
         let s = settings();
         assert_eq!(welcome_for(&s, "did:plc:a"), welcome_text());
-        assert_eq!(farewell_for(&s, "did:plc:a"), "👋 did:plc:a left the space.");
+        assert_eq!(
+            farewell_for(&s, "did:plc:a"),
+            "👋 did:plc:a left the space."
+        );
     }
 
     #[test]
     fn preview_renders_custom_templates_or_the_default() {
-        assert_eq!(preview("did:plc:s", Some("Hi {user} in {space}"), "did:plc:a"), "Hi did:plc:a in did:plc:s");
+        assert_eq!(
+            preview("did:plc:s", Some("Hi {user} in {space}"), "did:plc:a"),
+            "Hi did:plc:a in did:plc:s"
+        );
         assert_eq!(preview("did:plc:s", None, "did:plc:a"), welcome_text());
     }
 
@@ -182,7 +227,10 @@ mod tests {
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
         };
-        assert_eq!(farewell(&http, &s, &settings(), "did:plc:a").await.unwrap(), None);
+        assert_eq!(
+            farewell(&http, &s, &settings(), "did:plc:a").await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
@@ -196,9 +244,17 @@ mod tests {
             dry_run: true,
         };
         let mut cfg = settings();
-        cfg.welcome_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into());
-        cfg.farewell_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into());
-        assert_eq!(welcome(&http, &s, &cfg, "did:plc:a").await.unwrap(), Some(Write::DryRun));
-        assert_eq!(farewell(&http, &s, &cfg, "did:plc:a").await.unwrap(), Some(Write::DryRun));
+        cfg.welcome_channel =
+            Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into());
+        cfg.farewell_channel =
+            Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into());
+        assert_eq!(
+            welcome(&http, &s, &cfg, "did:plc:a").await.unwrap(),
+            Some(Write::DryRun)
+        );
+        assert_eq!(
+            farewell(&http, &s, &cfg, "did:plc:a").await.unwrap(),
+            Some(Write::DryRun)
+        );
     }
 }

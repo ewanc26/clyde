@@ -34,12 +34,21 @@ pub fn parse_command(text: &str) -> Option<Report> {
     let rest = rest.trim();
     if let Some((first, after)) = rest.split_once(char::is_whitespace) {
         if colibri::parse_message_uri(first).is_some() {
-            return Some(Report { message_uri: Some(first.to_string()), reason: after.trim().to_string() });
+            return Some(Report {
+                message_uri: Some(first.to_string()),
+                reason: after.trim().to_string(),
+            });
         }
     } else if !rest.is_empty() && colibri::parse_message_uri(rest).is_some() {
-        return Some(Report { message_uri: Some(rest.to_string()), reason: String::new() });
+        return Some(Report {
+            message_uri: Some(rest.to_string()),
+            reason: String::new(),
+        });
     }
-    Some(Report { message_uri: None, reason: rest.to_string() })
+    Some(Report {
+        message_uri: None,
+        reason: rest.to_string(),
+    })
 }
 
 /// The line posted to the reports channel for a report.
@@ -76,37 +85,85 @@ mod tests {
     fn parse_command_reads_a_reason_or_a_message_uri() {
         assert_eq!(
             parse_command("!report spam everywhere"),
-            Some(Report { message_uri: None, reason: "spam everywhere".into() })
+            Some(Report {
+                message_uri: None,
+                reason: "spam everywhere".into()
+            })
         );
         let uri = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a/did:plc:a/social.colibri.beta.message/3n4m";
         assert_eq!(
             parse_command(&format!("!report {uri} rude")),
-            Some(Report { message_uri: Some(uri.into()), reason: "rude".into() })
+            Some(Report {
+                message_uri: Some(uri.into()),
+                reason: "rude".into()
+            })
         );
         assert_eq!(
             parse_command(&format!("  !report  {uri}  ")),
-            Some(Report { message_uri: Some(uri.into()), reason: String::new() })
+            Some(Report {
+                message_uri: Some(uri.into()),
+                reason: String::new()
+            })
         );
         assert_eq!(parse_command("!reporter spam"), None);
-        assert_eq!(parse_command("!report"), Some(Report { message_uri: None, reason: String::new() }));
+        assert_eq!(
+            parse_command("!report"),
+            Some(Report {
+                message_uri: None,
+                reason: String::new()
+            })
+        );
         assert_eq!(parse_command("please report this"), None);
     }
 
     #[test]
     fn report_line_formats_reasons_and_message_links() {
-        let plain = Report { message_uri: None, reason: "spam".into() };
-        assert_eq!(report_line("did:plc:a", &plain), "🚩 Report from did:plc:a: spam");
-        let link = Report { message_uri: Some("at:space/x".into()), reason: "rude".into() };
-        assert_eq!(report_line("did:plc:a", &link), "🚩 Report from did:plc:a on at:space/x: rude");
-        let link_only = Report { message_uri: Some("at:space/x".into()), reason: String::new() };
-        assert_eq!(report_line("did:plc:a", &link_only), "🚩 Report from did:plc:a on at:space/x");
+        let plain = Report {
+            message_uri: None,
+            reason: "spam".into(),
+        };
+        assert_eq!(
+            report_line("did:plc:a", &plain),
+            "🚩 Report from did:plc:a: spam"
+        );
+        let link = Report {
+            message_uri: Some("at:space/x".into()),
+            reason: "rude".into(),
+        };
+        assert_eq!(
+            report_line("did:plc:a", &link),
+            "🚩 Report from did:plc:a on at:space/x: rude"
+        );
+        let link_only = Report {
+            message_uri: Some("at:space/x".into()),
+            reason: String::new(),
+        };
+        assert_eq!(
+            report_line("did:plc:a", &link_only),
+            "🚩 Report from did:plc:a on at:space/x"
+        );
     }
 
     #[test]
     fn validation_requires_a_reason_or_message_and_limits_length() {
-        assert!(Report { message_uri: None, reason: " ".into() }.validate().is_err());
-        assert!(Report { message_uri: None, reason: "x".repeat(1001) }.validate().is_err());
-        assert!(Report { message_uri: Some("at:space/x".into()), reason: String::new() }.validate().is_ok());
+        assert!(Report {
+            message_uri: None,
+            reason: " ".into()
+        }
+        .validate()
+        .is_err());
+        assert!(Report {
+            message_uri: None,
+            reason: "x".repeat(1001)
+        }
+        .validate()
+        .is_err());
+        assert!(Report {
+            message_uri: Some("at:space/x".into()),
+            reason: String::new()
+        }
+        .validate()
+        .is_ok());
     }
 
     #[tokio::test]
@@ -119,7 +176,10 @@ mod tests {
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
         };
-        let report = Report { message_uri: None, reason: "spam".into() };
+        let report = Report {
+            message_uri: None,
+            reason: "spam".into(),
+        };
         let with_channel = SpaceSettings::from_record(&json!({
             "space": "did:plc:space",
             "roleName": "Supporter",
@@ -127,13 +187,23 @@ mod tests {
             "reportsChannel": "at:space/did:plc:space/social.colibri.beta.channel.text/3n4rep"
         }))
         .unwrap();
-        assert_eq!(send(&http, &s, &with_channel, "did:plc:a", &report).await.unwrap(), Some(Write::DryRun));
+        assert_eq!(
+            send(&http, &s, &with_channel, "did:plc:a", &report)
+                .await
+                .unwrap(),
+            Some(Write::DryRun)
+        );
         let without = SpaceSettings::from_record(&json!({
             "space": "did:plc:space",
             "roleName": "Supporter",
             "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
         }))
         .unwrap();
-        assert_eq!(send(&http, &s, &without, "did:plc:a", &report).await.unwrap(), None);
+        assert_eq!(
+            send(&http, &s, &without, "did:plc:a", &report)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

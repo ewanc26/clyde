@@ -16,7 +16,11 @@ pub fn unlock(current: &[PermissionOverride], default_role: &str) -> Vec<Permiss
     apply(current, default_role, false)
 }
 
-fn apply(current: &[PermissionOverride], default_role: &str, lock: bool) -> Vec<PermissionOverride> {
+fn apply(
+    current: &[PermissionOverride],
+    default_role: &str,
+    lock: bool,
+) -> Vec<PermissionOverride> {
     let mut overrides = current.to_vec();
     let position = overrides
         .iter()
@@ -29,12 +33,20 @@ fn apply(current: &[PermissionOverride], default_role: &str, lock: bool) -> Vec<
     entry.member = None;
 
     if lock {
-        entry.allow.retain(|permission| permission != SEND_PERMISSION);
-        if !entry.deny.iter().any(|permission| permission == SEND_PERMISSION) {
+        entry
+            .allow
+            .retain(|permission| permission != SEND_PERMISSION);
+        if !entry
+            .deny
+            .iter()
+            .any(|permission| permission == SEND_PERMISSION)
+        {
             entry.deny.push(SEND_PERMISSION.to_string());
         }
     } else {
-        entry.deny.retain(|permission| permission != SEND_PERMISSION);
+        entry
+            .deny
+            .retain(|permission| permission != SEND_PERMISSION);
     }
 
     if !entry.allow.is_empty() || !entry.deny.is_empty() {
@@ -83,9 +95,20 @@ mod tests {
 
     #[test]
     fn lock_moves_send_out_of_allow_and_keeps_other_permissions() {
-        let existing = vec![role_override("member", &["message.send", "channel.view"], &["message.react"])];
+        let existing = vec![role_override(
+            "member",
+            &["message.send", "channel.view"],
+            &["message.react"],
+        )];
         let next = lock(&existing, "member");
-        assert_eq!(next, vec![role_override("member", &["channel.view"], &["message.react", SEND_PERMISSION])]);
+        assert_eq!(
+            next,
+            vec![role_override(
+                "member",
+                &["channel.view"],
+                &["message.react", SEND_PERMISSION]
+            )]
+        );
     }
 
     #[test]
@@ -97,9 +120,20 @@ mod tests {
         let next = unlock(&locked, "member");
         assert_eq!(next, vec![role_override("mods", &["channel.view"], &[])]);
 
-        let locked_with_more = vec![role_override("member", &["channel.view"], &[SEND_PERMISSION, "message.attach"])];
+        let locked_with_more = vec![role_override(
+            "member",
+            &["channel.view"],
+            &[SEND_PERMISSION, "message.attach"],
+        )];
         let next = unlock(&locked_with_more, "member");
-        assert_eq!(next, vec![role_override("member", &["channel.view"], &["message.attach"])]);
+        assert_eq!(
+            next,
+            vec![role_override(
+                "member",
+                &["channel.view"],
+                &["message.attach"]
+            )]
+        );
     }
 
     #[test]
@@ -107,7 +141,11 @@ mod tests {
         let existing = vec![role_override("mods", &["channel.view"], &[])];
         assert_eq!(unlock(&existing, "member"), existing);
         let locked = lock(&existing, "member");
-        assert_eq!(lock(&locked, "member"), locked, "locking twice changes nothing");
+        assert_eq!(
+            lock(&locked, "member"),
+            locked,
+            "locking twice changes nothing"
+        );
         assert_eq!(unlock(&locked, "member"), existing);
     }
 }

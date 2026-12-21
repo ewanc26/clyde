@@ -25,11 +25,22 @@ pub const POST_COLLECTION: &str = "app.bsky.feed.post";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// A livestream record was created. Its at-uri is `at://{did}/{LIVESTREAM_COLLECTION}/{rkey}`.
-    LivestreamCreated { did: String, rkey: String, title: Option<String>, url: Option<String>, ended_at: Option<String> },
+    LivestreamCreated {
+        did: String,
+        rkey: String,
+        title: Option<String>,
+        url: Option<String>,
+        ended_at: Option<String>,
+    },
     /// A livestream record was updated to say it has ended.
     LivestreamEnded { did: String, rkey: String },
     /// A Bluesky post was created. `is_reply` is true when the record replies to another post.
-    PostCreated { did: String, rkey: String, text: String, is_reply: bool },
+    PostCreated {
+        did: String,
+        rkey: String,
+        text: String,
+        is_reply: bool,
+    },
     /// Anything else. Deletes carry no record and are ignored here.
     Ignored,
 }
@@ -58,7 +69,12 @@ impl Message {
 /// A subscribe URL with the given collections and DIDs, resumed from `cursor`
 /// if given. Jetstream combines filters with AND: every received event matches
 /// one of the collections and one of the DIDs when both are present.
-pub fn subscribe_url_for(host: &str, collections: &[&str], dids: &[&str], cursor: Option<u64>) -> String {
+pub fn subscribe_url_for(
+    host: &str,
+    collections: &[&str],
+    dids: &[&str],
+    cursor: Option<u64>,
+) -> String {
     let mut url = format!("wss://{host}/subscribe");
     let mut sep = '?';
     for collection in collections {
@@ -91,30 +107,37 @@ pub fn parse_message(raw: &str) -> Option<Message> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let time_us = v["time_us"].as_u64()?;
     let commit = &v["commit"];
-    let is_livestream = v["kind"].as_str() == Some("commit") && commit["collection"].as_str() == Some(LIVESTREAM_COLLECTION);
+    let is_livestream = v["kind"].as_str() == Some("commit")
+        && commit["collection"].as_str() == Some(LIVESTREAM_COLLECTION);
     let is_livestream_create = is_livestream && commit["operation"].as_str() == Some("create");
     let is_livestream_ended = is_livestream
         && commit["operation"].as_str() == Some("update")
         && commit["record"]["endedAt"].as_str().is_some();
-    let is_post = v["kind"].as_str() == Some("commit") && commit["collection"].as_str() == Some(POST_COLLECTION);
+    let is_post = v["kind"].as_str() == Some("commit")
+        && commit["collection"].as_str() == Some(POST_COLLECTION);
     let is_post_create = is_post && commit["operation"].as_str() == Some("create");
     let action = if is_livestream_ended {
         match (v["did"].as_str(), commit["rkey"].as_str()) {
             (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => {
-                Action::LivestreamEnded { did: did.to_string(), rkey: rkey.to_string() }
+                Action::LivestreamEnded {
+                    did: did.to_string(),
+                    rkey: rkey.to_string(),
+                }
             }
             _ => Action::Ignored,
         }
     } else if is_livestream_create {
         let record = &commit["record"];
         match (v["did"].as_str(), commit["rkey"].as_str()) {
-            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => Action::LivestreamCreated {
-                did: did.to_string(),
-                rkey: rkey.to_string(),
-                title: record["title"].as_str().map(str::to_string),
-                url: record["url"].as_str().map(str::to_string),
-                ended_at: record["endedAt"].as_str().map(str::to_string),
-            },
+            (Some(did), Some(rkey)) if !did.is_empty() && !rkey.is_empty() => {
+                Action::LivestreamCreated {
+                    did: did.to_string(),
+                    rkey: rkey.to_string(),
+                    title: record["title"].as_str().map(str::to_string),
+                    url: record["url"].as_str().map(str::to_string),
+                    ended_at: record["endedAt"].as_str().map(str::to_string),
+                }
+            }
             _ => Action::Ignored,
         }
     } else if is_post_create {
@@ -143,7 +166,11 @@ pub struct Seen {
 
 impl Seen {
     pub fn new(capacity: usize) -> Self {
-        Self { order: VecDeque::new(), set: HashSet::new(), capacity: capacity.max(1) }
+        Self {
+            order: VecDeque::new(),
+            set: HashSet::new(),
+            capacity: capacity.max(1),
+        }
     }
 
     /// Returns `true` if the key was not seen before.
@@ -184,7 +211,8 @@ pub fn load_cursor(path: &Path) -> Result<Option<u64>> {
 /// so a crash mid-write never leaves a truncated cursor.
 pub fn save_cursor(path: &Path, cursor: u64) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, format!("{cursor}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+    std::fs::write(&tmp, format!("{cursor}\n"))
+        .with_context(|| format!("could not write {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("could not replace {}", path.display()))?;
     Ok(())
 }
@@ -261,9 +289,10 @@ async fn listen_url(
     ca_file: Option<&str>,
 ) -> Result<()> {
     let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
-        .await
-        .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
+    let (socket, _) =
+        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
+            .await
+            .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
     let (_writer, mut reader) = socket.split();
 
     while let Some(frame) = reader.next().await {
@@ -272,19 +301,40 @@ async fn listen_url(
             tokio_tungstenite::tungstenite::Message::Close(_) => break,
             _ => continue,
         };
-        let Some(message) = parse_message(text.as_str()) else { continue };
+        let Some(message) = parse_message(text.as_str()) else {
+            continue;
+        };
         match &message.action {
-            Action::LivestreamCreated { did, rkey, title, url, ended_at } => {
+            Action::LivestreamCreated {
+                did,
+                rkey,
+                title,
+                url,
+                ended_at,
+            } => {
                 let uri = Message::at_uri(did, rkey);
                 if seen.insert(&uri) {
-                    let livestream = Livestream { did: did.clone(), uri, title: title.clone(), url: url.clone(), ended_at: ended_at.clone() };
+                    let livestream = Livestream {
+                        did: did.clone(),
+                        uri,
+                        title: title.clone(),
+                        url: url.clone(),
+                        ended_at: ended_at.clone(),
+                    };
                     let _ = on_event.send(Event::Created(livestream));
                 }
             }
             Action::LivestreamEnded { did, rkey } => {
-                let _ = on_event.send(Event::Ended { uri: Message::at_uri(did, rkey) });
+                let _ = on_event.send(Event::Ended {
+                    uri: Message::at_uri(did, rkey),
+                });
             }
-            Action::PostCreated { did, rkey, text, is_reply } => {
+            Action::PostCreated {
+                did,
+                rkey,
+                text,
+                is_reply,
+            } => {
                 let uri = Message::post_uri(did, rkey);
                 if seen.insert(&uri) {
                     let post = Post {
@@ -328,7 +378,13 @@ mod tests {
             parse_message(raw),
             Some(Message {
                 time_us: 1_797_626_913_585_304,
-                action: Action::LivestreamCreated { did: "did:plc:abc".into(), rkey: "3kxyz".into(), title: None, url: None, ended_at: None },
+                action: Action::LivestreamCreated {
+                    did: "did:plc:abc".into(),
+                    rkey: "3kxyz".into(),
+                    title: None,
+                    url: None,
+                    ended_at: None
+                },
             })
         );
     }
@@ -411,7 +467,10 @@ mod tests {
                 },
             })
         );
-        assert_eq!(Message::post_uri("did:plc:alice", "3kpost"), "at://did:plc:alice/app.bsky.feed.post/3kpost");
+        assert_eq!(
+            Message::post_uri("did:plc:alice", "3kpost"),
+            "at://did:plc:alice/app.bsky.feed.post/3kpost"
+        );
     }
 
     #[test]
@@ -434,7 +493,13 @@ mod tests {
         let post_delete = r#"{"did":"did:plc:abc","time_us":7,"kind":"commit","commit":{"operation":"delete","collection":"app.bsky.feed.post","rkey":"x"}}"#;
         let identity = r#"{"did":"did:plc:abc","time_us":8,"kind":"identity"}"#;
         for (raw, time_us) in [(delete, 5), (update, 6), (post_delete, 7), (identity, 8)] {
-            assert_eq!(parse_message(raw), Some(Message { time_us, action: Action::Ignored }));
+            assert_eq!(
+                parse_message(raw),
+                Some(Message {
+                    time_us,
+                    action: Action::Ignored
+                })
+            );
         }
     }
 

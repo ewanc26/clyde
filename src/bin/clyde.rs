@@ -21,17 +21,23 @@
 //!   clyde settings set ROLE LIST store the settings (honours COLIBRI_BOT_DRY_RUN)
 
 use anyhow::{anyhow, bail, Context, Result};
-use clyde::cases;
 use clyde::automod;
-use clyde::commands;
-use clyde::message_cache;
+use clyde::cases;
 use clyde::colibri::{Session, Write};
+use clyde::commands;
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::{announce, jetstream, lockdown, logging, notes, polls, purge, reminders, reports, sticky, warns, welcome};
+use clyde::message_cache;
 use clyde::settings;
-use clyde::{bluesky, colibri, config, duration, feeds, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
+use clyde::{
+    announce, jetstream, lockdown, logging, notes, polls, purge, reminders, reports, sticky, warns,
+    welcome,
+};
+use clyde::{
+    bluesky, colibri, config, duration, feeds, levels, profile, reaction_roles, repeaters,
+    richtext, schedule, starboard, suggestions, utility,
+};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -41,7 +47,10 @@ fn log(message: &str) {
 }
 
 fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
-    Ok(clyde::tls::http_builder(reqwest::Client::builder().user_agent("clyde"), ca_file)?.build()?)
+    Ok(
+        clyde::tls::http_builder(reqwest::Client::builder().user_agent("clyde"), ca_file)?
+            .build()?,
+    )
 }
 
 #[tokio::main]
@@ -94,18 +103,29 @@ async fn main() -> Result<()> {
 async fn jetstream_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let cursor_path = std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
+        std::env::var("COLIBRI_BOT_JETSTREAM_CURSOR_FILE")
+            .unwrap_or_else(|_| ".clyde-jetstream-cursor".into()),
     );
     let posts_cursor_path = std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_POSTS_CURSOR_FILE").unwrap_or_else(|_| ".clyde-jetstream-posts-cursor".into()),
+        std::env::var("COLIBRI_BOT_POSTS_CURSOR_FILE")
+            .unwrap_or_else(|_| ".clyde-jetstream-posts-cursor".into()),
     );
     let announced_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_ANNOUNCED_FILE").unwrap_or_else(|_| ".clyde-announced".into()),
     );
     let feeds_file = feeds_path();
-    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
+    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST")
+        .unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let mut announced = clyde::announced::Announced::load(&announced_path)?;
@@ -140,7 +160,11 @@ async fn jetstream_listen() -> Result<()> {
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     if post_dids.is_empty() {
-        log(&format!("listening for {} on Jetstream at {host}; cursor in {}", jetstream::LIVESTREAM_COLLECTION, cursor_path.display()));
+        log(&format!(
+            "listening for {} on Jetstream at {host}; cursor in {}",
+            jetstream::LIVESTREAM_COLLECTION,
+            cursor_path.display()
+        ));
     } else {
         log(&format!(
             "listening for {} and {} Bluesky feed account(s) on Jetstream at {host}; cursors in {} and {}",
@@ -159,8 +183,19 @@ async fn jetstream_listen() -> Result<()> {
         let mut seen = jetstream::Seen::new(10_000);
         let mut backoff = Duration::from_secs(5);
         loop {
-            if let Err(e) = jetstream::listen(&host_for_listener, &cursor_path, &mut seen, &listener_tx, ca_file.as_deref()).await {
-                log(&format!("jetstream connection lost: {e}; retrying in {}s", backoff.as_secs()));
+            if let Err(e) = jetstream::listen(
+                &host_for_listener,
+                &cursor_path,
+                &mut seen,
+                &listener_tx,
+                ca_file.as_deref(),
+            )
+            .await
+            {
+                log(&format!(
+                    "jetstream connection lost: {e}; retrying in {}s",
+                    backoff.as_secs()
+                ));
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(300));
             }
@@ -176,8 +211,20 @@ async fn jetstream_listen() -> Result<()> {
             let mut seen = jetstream::Seen::new(10_000);
             let mut backoff = Duration::from_secs(5);
             loop {
-                if let Err(e) = jetstream::listen_posts(&host_for_posts, &posts_cursor_path, &post_dids, &mut seen, &post_tx, ca_file.as_deref()).await {
-                    log(&format!("jetstream post connection lost: {e}; retrying in {}s", backoff.as_secs()));
+                if let Err(e) = jetstream::listen_posts(
+                    &host_for_posts,
+                    &posts_cursor_path,
+                    &post_dids,
+                    &mut seen,
+                    &post_tx,
+                    ca_file.as_deref(),
+                )
+                .await
+                {
+                    log(&format!(
+                        "jetstream post connection lost: {e}; retrying in {}s",
+                        backoff.as_secs()
+                    ));
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(300));
                 }
@@ -232,42 +279,75 @@ async fn handle_feed_post(
     if post.is_reply || post.text.trim().is_empty() {
         return;
     }
-    for (feed, _) in post_feeds.iter().filter(|(feed, did)| feed.enabled && did == &post.did) {
+    for (feed, _) in post_feeds
+        .iter()
+        .filter(|(feed, did)| feed.enabled && did == &post.did)
+    {
         if feed_state.is_seen(&cfg.space_did, &feed.name, &post.uri) {
-            log(&format!("already posted feed item {} for {}", post.uri, feed.name));
+            log(&format!(
+                "already posted feed item {} for {}",
+                post.uri, feed.name
+            ));
             continue;
         }
         let mention = feeds::mention_prefix(feed);
-        let body = feeds::format_bluesky_post(&post.did, &post.rkey, &post.text, mention.as_deref());
+        let body =
+            feeds::format_bluesky_post(&post.did, &post.rkey, &post.text, mention.as_deref());
         match colibri::post_message(client, session, &feed.channel, &body).await {
-            Ok(Write::Applied) => match feed_state.mark_seen(&cfg.space_did, &feed.name, &post.uri, true) {
-                Ok(_) => log(&format!("posted feed item {} from {} in {}", post.uri, feed.name, feed.channel)),
-                Err(e) => log(&format!(
-                    "posted feed item {} from {} but could not save feed state: {e}",
-                    post.uri, feed.name
-                )),
-            },
+            Ok(Write::Applied) => {
+                match feed_state.mark_seen(&cfg.space_did, &feed.name, &post.uri, true) {
+                    Ok(_) => log(&format!(
+                        "posted feed item {} from {} in {}",
+                        post.uri, feed.name, feed.channel
+                    )),
+                    Err(e) => log(&format!(
+                        "posted feed item {} from {} but could not save feed state: {e}",
+                        post.uri, feed.name
+                    )),
+                }
+            }
             Ok(Write::DryRun) => {
                 if let Err(e) = feed_state.mark_seen(&cfg.space_did, &feed.name, &post.uri, false) {
-                    log(&format!("could not update feed state for {}: {e}", feed.name));
+                    log(&format!(
+                        "could not update feed state for {}: {e}",
+                        feed.name
+                    ));
                 }
-                log(&format!("[dry run] would post feed item {} from {} in {}", post.uri, feed.name, feed.channel));
+                log(&format!(
+                    "[dry run] would post feed item {} from {} in {}",
+                    post.uri, feed.name, feed.channel
+                ));
             }
-            Err(e) => log(&format!("could not post feed item {} from {}: {e}", post.uri, feed.name)),
+            Err(e) => log(&format!(
+                "could not post feed item {} from {}: {e}",
+                post.uri, feed.name
+            )),
         }
     }
 }
 
 /// Posts a log entry using the space's current logging settings. Failures are logged, not fatal.
-async fn log_to_channel(client: &reqwest::Client, session: &Session, space: &str, entry: logging::LogEntry<'_>) {
+async fn log_to_channel(
+    client: &reqwest::Client,
+    session: &Session,
+    space: &str,
+    entry: logging::LogEntry<'_>,
+) {
     match settings::get(client, session, space).await {
         Ok(Some(stored)) => {
             let config = logging::LogConfig::from_settings(&stored);
             match logging::log_event(client, session, &config, entry).await {
                 Ok(Some(Write::Applied)) => {}
-                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log {}: {}", entry.category.as_str(), entry.line)),
+                Ok(Some(Write::DryRun)) => log(&format!(
+                    "[dry run] would log {}: {}",
+                    entry.category.as_str(),
+                    entry.line
+                )),
                 Ok(None) => {}
-                Err(e) => log(&format!("could not write to the {} log channel: {e}", entry.category.as_str())),
+                Err(e) => log(&format!(
+                    "could not write to the {} log channel: {e}",
+                    entry.category.as_str()
+                )),
             }
         }
         Ok(None) => {}
@@ -291,14 +371,19 @@ async fn welcome_member(bot: &Bot, did: &str) {
 
 /// Posts the ban message, once per ban. The ban map makes a second signal for the same ban a no-op.
 async fn announce_ban(bot: &mut Bot, did: &str) {
-    bot.banned_recently.insert(did.to_string(), std::time::Instant::now());
+    bot.banned_recently
+        .insert(did.to_string(), std::time::Instant::now());
     match settings::get(&bot.client, &bot.session, &bot.space).await {
-        Ok(Some(stored)) => match welcome::announce_ban(&bot.client, &bot.session, &stored, did).await {
-            Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would post the ban message for {did}")),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not post the ban message for {did}: {e}")),
-        },
+        Ok(Some(stored)) => {
+            match welcome::announce_ban(&bot.client, &bot.session, &stored, did).await {
+                Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
+                Ok(Some(Write::DryRun)) => {
+                    log(&format!("[dry run] would post the ban message for {did}"))
+                }
+                Ok(None) => {}
+                Err(e) => log(&format!("could not post the ban message for {did}: {e}")),
+            }
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for the ban message: {e}")),
     }
@@ -307,12 +392,14 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
 /// Posts a farewell message if the space has a farewell channel set.
 async fn farewell_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
-        Ok(Some(stored)) => match welcome::farewell(&bot.client, &bot.session, &stored, did).await {
-            Ok(Some(Write::Applied)) => log(&format!("said goodbye to {did}")),
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would say goodbye to {did}")),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not say goodbye to {did}: {e}")),
-        },
+        Ok(Some(stored)) => {
+            match welcome::farewell(&bot.client, &bot.session, &stored, did).await {
+                Ok(Some(Write::Applied)) => log(&format!("said goodbye to {did}")),
+                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would say goodbye to {did}")),
+                Ok(None) => {}
+                Err(e) => log(&format!("could not say goodbye to {did}: {e}")),
+            }
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for the farewell: {e}")),
     }
@@ -327,17 +414,21 @@ async fn announce_livestream(
     announced: &mut clyde::announced::Announced,
 ) {
     match settings::get(client, session, &cfg.space_did).await {
-        Ok(Some(stored)) => match announce::announce(client, session, &stored, &cfg.bsky_api, livestream).await {
-            Ok(Some(Write::Applied)) => {
-                log(&format!("announced {}", livestream.uri));
-                if let Err(e) = announced.record(&livestream.uri) {
-                    log(&format!("could not save announced record: {e}"));
+        Ok(Some(stored)) => {
+            match announce::announce(client, session, &stored, &cfg.bsky_api, livestream).await {
+                Ok(Some(Write::Applied)) => {
+                    log(&format!("announced {}", livestream.uri));
+                    if let Err(e) = announced.record(&livestream.uri) {
+                        log(&format!("could not save announced record: {e}"));
+                    }
                 }
+                Ok(Some(Write::DryRun)) => {
+                    log(&format!("[dry run] would announce {}", livestream.uri))
+                }
+                Ok(None) => {}
+                Err(e) => log(&format!("could not announce {}: {e}", livestream.uri)),
             }
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would announce {}", livestream.uri)),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not announce {}: {e}", livestream.uri)),
-        },
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for announcements: {e}")),
     }
@@ -352,7 +443,15 @@ async fn mod_command(args: &[String]) -> Result<()> {
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--hide-messages").collect();
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let space = cfg.space_did.clone();
@@ -387,11 +486,17 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("addnote") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod addnote DID NOTE...") };
+            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod addnote DID NOTE...")
+            };
             if !did.starts_with("did:") {
                 bail!("the member must be given as a DID");
             }
-            let note_text = rest[2..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+            let note_text = rest[2..]
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             if note_text.trim().is_empty() {
                 bail!("usage: clyde mod addnote DID NOTE...");
             }
@@ -409,14 +514,22 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("removenote") => {
-            let Some(rkey) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod removenote RKEY") };
+            let Some(rkey) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod removenote RKEY")
+            };
             let all = notes::list(&client, &session).await?;
-            let Some(stored) = all.into_iter().find(|n| n.rkey == rkey && n.note.space == space) else {
+            let Some(stored) = all
+                .into_iter()
+                .find(|n| n.rkey == rkey && n.note.space == space)
+            else {
                 bail!("no note with record key {rkey} in this space");
             };
             match notes::delete(&client, &session, &stored.rkey).await? {
                 Write::Applied => log(&format!("removed note {rkey} for {}", stored.note.subject)),
-                Write::DryRun => log(&format!("[dry run] would remove note {rkey} for {}", stored.note.subject)),
+                Write::DryRun => log(&format!(
+                    "[dry run] would remove note {rkey} for {}",
+                    stored.note.subject
+                )),
             }
             return Ok(());
         }
@@ -429,12 +542,21 @@ async fn mod_command(args: &[String]) -> Result<()> {
             }
             let all = cases::list(&client, &session).await?;
             let mut found = false;
-            for stored in all.iter().filter(|c| c.case.space == space && c.case.action == cases::CaseAction::Warn) {
+            for stored in all
+                .iter()
+                .filter(|c| c.case.space == space && c.case.action == cases::CaseAction::Warn)
+            {
                 if subject.is_some_and(|did| did != stored.case.subject) {
                     continue;
                 }
                 found = true;
-                println!("{}  {}  {}  {}", stored.rkey, stored.case.subject, stored.case.created_at, stored.case.reason.as_deref().unwrap_or(""));
+                println!(
+                    "{}  {}  {}  {}",
+                    stored.rkey,
+                    stored.case.subject,
+                    stored.case.created_at,
+                    stored.case.reason.as_deref().unwrap_or("")
+                );
             }
             if !found {
                 log("no warnings found");
@@ -442,26 +564,42 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("removewarn") => {
-            let Some(rkey) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod removewarn RKEY") };
+            let Some(rkey) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod removewarn RKEY")
+            };
             let all = cases::list(&client, &session).await?;
-            let Some(stored) = all.into_iter().find(|c| c.rkey == rkey && c.case.space == space && c.case.action == cases::CaseAction::Warn) else {
+            let Some(stored) = all.into_iter().find(|c| {
+                c.rkey == rkey && c.case.space == space && c.case.action == cases::CaseAction::Warn
+            }) else {
                 bail!("no warning with record key {rkey} in this space");
             };
             match cases::delete(&client, &session, &stored.rkey).await? {
-                Write::Applied => log(&format!("removed warning {rkey} for {}", stored.case.subject)),
-                Write::DryRun => log(&format!("[dry run] would remove warning {rkey} for {}", stored.case.subject)),
+                Write::Applied => log(&format!(
+                    "removed warning {rkey} for {}",
+                    stored.case.subject
+                )),
+                Write::DryRun => log(&format!(
+                    "[dry run] would remove warning {rkey} for {}",
+                    stored.case.subject
+                )),
             }
             return Ok(());
         }
         Some("clearwarns") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod clearwarns DID") };
+            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod clearwarns DID")
+            };
             if !did.starts_with("did:") {
                 bail!("the member must be given as a DID");
             }
             let all = cases::list(&client, &session).await?;
             let targets: Vec<cases::StoredCase> = all
                 .into_iter()
-                .filter(|c| c.case.space == space && c.case.action == cases::CaseAction::Warn && c.case.subject == did)
+                .filter(|c| {
+                    c.case.space == space
+                        && c.case.action == cases::CaseAction::Warn
+                        && c.case.subject == did
+                })
                 .collect();
             if targets.is_empty() {
                 log(&format!("no warnings for {did}"));
@@ -471,11 +609,16 @@ async fn mod_command(args: &[String]) -> Result<()> {
             for stored in &targets {
                 match cases::delete(&client, &session, &stored.rkey).await? {
                     Write::Applied => removed += 1,
-                    Write::DryRun => log(&format!("[dry run] would remove warning {}", stored.rkey)),
+                    Write::DryRun => {
+                        log(&format!("[dry run] would remove warning {}", stored.rkey))
+                    }
                 }
             }
             if session.dry_run {
-                log(&format!("[dry run] would clear {} warning(s) for {did}", targets.len()));
+                log(&format!(
+                    "[dry run] would clear {} warning(s) for {did}",
+                    targets.len()
+                ));
             } else {
                 log(&format!("cleared {removed} warning(s) for {did}"));
             }
@@ -490,24 +633,39 @@ async fn mod_command(args: &[String]) -> Result<()> {
     }
     match rest.first().map(|s| s.as_str()) {
         Some("lockdown") => {
-            let Some(channel) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod lockdown CHANNEL") };
+            let Some(channel) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod lockdown CHANNEL")
+            };
             return channel_lockdown(&client, &session, &space, channel, true).await;
         }
         Some("unlockdown") => {
-            let Some(channel) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod unlockdown CHANNEL") };
+            let Some(channel) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod unlockdown CHANNEL")
+            };
             return channel_lockdown(&client, &session, &space, channel, false).await;
         }
         _ => {}
     }
 
     if rest.first().map(|s| s.as_str()) == Some("tempban") {
-        let Some(did) = rest.get(1).map(|s| s.as_str()) else { bail!("usage: clyde mod tempban DID DURATION [REASON...] [--hide-messages]") };
+        let Some(did) = rest.get(1).map(|s| s.as_str()) else {
+            bail!("usage: clyde mod tempban DID DURATION [REASON...] [--hide-messages]")
+        };
         if !did.starts_with("did:") {
             bail!("the member must be given as a DID");
         }
-        let Some(raw_duration) = rest.get(2).map(|s| s.as_str()) else { bail!("tempban needs a duration, like 2h30m or 7d") };
+        let Some(raw_duration) = rest.get(2).map(|s| s.as_str()) else {
+            bail!("tempban needs a duration, like 2h30m or 7d")
+        };
         let seconds = duration::parse_duration(raw_duration)?;
-        let reason = Some(rest[3..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
+        let reason = Some(
+            rest[3..]
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+        .filter(|r| !r.is_empty());
         let reason_ref = reason.as_deref();
         match colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await? {
             Write::Applied => log(&format!("tempban applied to {did} for {raw_duration}")),
@@ -526,13 +684,19 @@ async fn mod_command(args: &[String]) -> Result<()> {
                 log(&format!("case logged for tempban on {did}"));
                 let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
                 let line = format!("tempban {did} by {}{suffix}", session.did);
-                log_to_channel(&client, &session, &cfg.space_did, logging::LogEntry {
-                    category: logging::Category::Member,
-                    channel: None,
-                    member: Some(did),
-                    text: None,
-                    line: &line,
-                }).await;
+                log_to_channel(
+                    &client,
+                    &session,
+                    &cfg.space_did,
+                    logging::LogEntry {
+                        category: logging::Category::Member,
+                        channel: None,
+                        member: Some(did),
+                        text: None,
+                        line: &line,
+                    },
+                )
+                .await;
             }
             Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
         }
@@ -546,10 +710,13 @@ async fn mod_command(args: &[String]) -> Result<()> {
             created_at: now,
         };
         if session.dry_run {
-            log(&format!("[dry run] would schedule an unban for {did} in {raw_duration}"));
+            log(&format!(
+                "[dry run] would schedule an unban for {did} in {raw_duration}"
+            ));
         } else {
             let path = schedule_path();
-            let mut sched = schedule::Schedule::load(&path).with_context(|| format!("could not load schedule from {}", path.display()))?;
+            let mut sched = schedule::Schedule::load(&path)
+                .with_context(|| format!("could not load schedule from {}", path.display()))?;
             sched.upsert(task)?;
             log(&format!("scheduled an unban for {did} in {raw_duration}"));
         }
@@ -567,24 +734,52 @@ async fn mod_command(args: &[String]) -> Result<()> {
     if !subject.starts_with("did:") {
         bail!("the member must be given as a DID");
     }
-    let reason = Some(rest[2..].iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
+    let reason = Some(
+        rest[2..]
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+    .filter(|r| !r.is_empty());
     let reason_ref = reason.as_deref();
 
     let performed = match action {
         cases::CaseAction::Warn => Write::Applied,
-        cases::CaseAction::Kick => colibri::kick(&client, &session, &space, &subject, reason_ref).await?,
-        cases::CaseAction::Ban => colibri::ban(&client, &session, &space, &subject, reason_ref, hide_messages).await?,
-        cases::CaseAction::Unban => colibri::unban(&client, &session, &space, &subject, reason_ref).await?,
+        cases::CaseAction::Kick => {
+            colibri::kick(&client, &session, &space, &subject, reason_ref).await?
+        }
+        cases::CaseAction::Ban => {
+            colibri::ban(
+                &client,
+                &session,
+                &space,
+                &subject,
+                reason_ref,
+                hide_messages,
+            )
+            .await?
+        }
+        cases::CaseAction::Unban => {
+            colibri::unban(&client, &session, &space, &subject, reason_ref).await?
+        }
         cases::CaseAction::Softban => {
-            let banned = colibri::ban(&client, &session, &space, &subject, reason_ref, true).await?;
+            let banned =
+                colibri::ban(&client, &session, &space, &subject, reason_ref, true).await?;
             let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
-            if banned == Write::DryRun || unbanned == Write::DryRun { Write::DryRun } else { Write::Applied }
+            if banned == Write::DryRun || unbanned == Write::DryRun {
+                Write::DryRun
+            } else {
+                Write::Applied
+            }
         }
         cases::CaseAction::Tempban => bail!("tempban needs a duration"),
     };
     let verb = format!("{action:?}").to_lowercase();
     match (action, performed) {
-        (cases::CaseAction::Warn, _) => log(&format!("warning recorded for {subject} (no Colibri action)")),
+        (cases::CaseAction::Warn, _) => log(&format!(
+            "warning recorded for {subject} (no Colibri action)"
+        )),
         (_, Write::Applied) => log(&format!("{verb} applied to {subject}")),
         (_, Write::DryRun) => log(&format!("[dry run] would {verb} {subject}")),
     }
@@ -603,15 +798,23 @@ async fn mod_command(args: &[String]) -> Result<()> {
             let who = session.did.clone();
             let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
             let line = format!("{verb} {subject} by {who}{suffix}");
-            log_to_channel(&client, &session, &cfg.space_did, logging::LogEntry {
-                category: logging::Category::Member,
-                channel: None,
-                member: Some(&subject),
-                text: None,
-                line: &line,
-            }).await;
+            log_to_channel(
+                &client,
+                &session,
+                &cfg.space_did,
+                logging::LogEntry {
+                    category: logging::Category::Member,
+                    channel: None,
+                    member: Some(&subject),
+                    text: None,
+                    line: &line,
+                },
+            )
+            .await;
         }
-        Write::DryRun => log(&format!("[dry run] would log a case for {verb} on {subject}")),
+        Write::DryRun => log(&format!(
+            "[dry run] would log a case for {verb} on {subject}"
+        )),
     }
     if action == cases::CaseAction::Warn {
         enforce_warn_threshold(&client, &session, &cfg.space_did, &subject).await;
@@ -622,18 +825,39 @@ async fn mod_command(args: &[String]) -> Result<()> {
 /// After a warning is recorded, kick, ban or tempban the member if it was every Nth warning
 /// inside the window. Does nothing when no threshold is set. Failures are logged, never raised:
 /// the warning itself has already been recorded.
-async fn enforce_warn_threshold(client: &reqwest::Client, session: &Session, space: &str, subject: &str) {
+async fn enforce_warn_threshold(
+    client: &reqwest::Client,
+    session: &Session,
+    space: &str,
+    subject: &str,
+) {
     let stored = match settings::get(client, session, space).await {
         Ok(Some(stored)) => stored,
         Ok(None) => return,
-        Err(e) => return log(&format!("could not read the settings to check the warning threshold: {e:#}")),
+        Err(e) => {
+            return log(&format!(
+                "could not read the settings to check the warning threshold: {e:#}"
+            ))
+        }
     };
-    let Some(threshold) = warns::from_settings(&stored) else { return };
+    let Some(threshold) = warns::from_settings(&stored) else {
+        return;
+    };
     let all = match cases::list(client, session).await {
         Ok(all) => all,
-        Err(e) => return log(&format!("could not read the cases to check the warning threshold: {e:#}")),
+        Err(e) => {
+            return log(&format!(
+                "could not read the cases to check the warning threshold: {e:#}"
+            ))
+        }
     };
-    let mut count = warns::count_warnings(&all, space, subject, schedule::now_secs() as i64, threshold.window_secs);
+    let mut count = warns::count_warnings(
+        &all,
+        space,
+        subject,
+        schedule::now_secs() as i64,
+        threshold.window_secs,
+    );
     if session.dry_run {
         // A dry run did not store the warning it is checking, so count it here.
         count += 1;
@@ -643,15 +867,28 @@ async fn enforce_warn_threshold(client: &reqwest::Client, session: &Session, spa
     }
     let reason = format!("warning threshold reached ({count} warnings)");
     let (case_action, performed) = match threshold.punishment {
-        warns::Punishment::Kick => (cases::CaseAction::Kick, colibri::kick(client, session, space, subject, Some(&reason)).await),
-        warns::Punishment::Ban => (cases::CaseAction::Ban, colibri::ban(client, session, space, subject, Some(&reason), false).await),
-        warns::Punishment::Tempban { .. } => (cases::CaseAction::Tempban, colibri::ban(client, session, space, subject, Some(&reason), false).await),
+        warns::Punishment::Kick => (
+            cases::CaseAction::Kick,
+            colibri::kick(client, session, space, subject, Some(&reason)).await,
+        ),
+        warns::Punishment::Ban => (
+            cases::CaseAction::Ban,
+            colibri::ban(client, session, space, subject, Some(&reason), false).await,
+        ),
+        warns::Punishment::Tempban { .. } => (
+            cases::CaseAction::Tempban,
+            colibri::ban(client, session, space, subject, Some(&reason), false).await,
+        ),
     };
     let verb = threshold.punishment.describe();
     match performed {
         Ok(Write::Applied) => log(&format!("{verb} applied to {subject}: {reason}")),
         Ok(Write::DryRun) => log(&format!("[dry run] would {verb} {subject}: {reason}")),
-        Err(e) => return log(&format!("warning threshold {verb} failed for {subject}: {e:#}")),
+        Err(e) => {
+            return log(&format!(
+                "warning threshold {verb} failed for {subject}: {e:#}"
+            ))
+        }
     }
     let case = cases::Case {
         space: space.to_string(),
@@ -665,20 +902,32 @@ async fn enforce_warn_threshold(client: &reqwest::Client, session: &Session, spa
         Ok(Write::Applied) => {
             log(&format!("case logged for {verb} on {subject}"));
             let line = format!("{verb} {subject} by {}: {reason}", session.did);
-            log_to_channel(client, session, space, logging::LogEntry {
-                category: logging::Category::Member,
-                channel: None,
-                member: Some(subject),
-                text: None,
-                line: &line,
-            }).await;
+            log_to_channel(
+                client,
+                session,
+                space,
+                logging::LogEntry {
+                    category: logging::Category::Member,
+                    channel: None,
+                    member: Some(subject),
+                    text: None,
+                    line: &line,
+                },
+            )
+            .await;
         }
-        Ok(Write::DryRun) => log(&format!("[dry run] would log a case for {verb} on {subject}")),
-        Err(e) => log(&format!("could not log the {verb} case for {subject}: {e:#}")),
+        Ok(Write::DryRun) => log(&format!(
+            "[dry run] would log a case for {verb} on {subject}"
+        )),
+        Err(e) => log(&format!(
+            "could not log the {verb} case for {subject}: {e:#}"
+        )),
     }
     if let warns::Punishment::Tempban { seconds } = threshold.punishment {
         if session.dry_run {
-            log(&format!("[dry run] would schedule an unban for {subject} in {seconds} seconds"));
+            log(&format!(
+                "[dry run] would schedule an unban for {subject} in {seconds} seconds"
+            ));
             return;
         }
         let now = schedule::now_secs();
@@ -692,8 +941,12 @@ async fn enforce_warn_threshold(client: &reqwest::Client, session: &Session, spa
         };
         let path = schedule_path();
         match schedule::Schedule::load(&path).and_then(|mut sched| sched.upsert(task)) {
-            Ok(()) => log(&format!("scheduled an unban for {subject} in {seconds} seconds")),
-            Err(e) => log(&format!("could not schedule the unban for {subject}: {e:#}")),
+            Ok(()) => log(&format!(
+                "scheduled an unban for {subject} in {seconds} seconds"
+            )),
+            Err(e) => log(&format!(
+                "could not schedule the unban for {subject}: {e:#}"
+            )),
         }
     }
 }
@@ -719,7 +972,9 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
             "--links" => links_only = true,
             "--limit" => {
                 let value = it.next().ok_or_else(|| anyhow!("--limit needs a number"))?;
-                limit = value.parse().map_err(|_| anyhow!("--limit takes a whole number"))?;
+                limit = value
+                    .parse()
+                    .map_err(|_| anyhow!("--limit takes a whole number"))?;
                 if limit == 0 || limit > 100 {
                     bail!("--limit must be 1 to 100");
                 }
@@ -733,7 +988,9 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
             }
         }
     }
-    let Some(channel) = channel else { bail!("{usage}") };
+    let Some(channel) = channel else {
+        bail!("{usage}")
+    };
     if !channel.starts_with("at:space/") {
         bail!("channel must be a channel space-ref (at:space/...)");
     }
@@ -741,7 +998,9 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
     let filter = purge::Filter { author, links_only };
     let selected = purge::select(&messages, &filter);
     if selected.is_empty() {
-        log(&format!("no messages matched the purge filters in {channel}"));
+        log(&format!(
+            "no messages matched the purge filters in {channel}"
+        ));
         return Ok(());
     }
     let matched = selected.len();
@@ -753,19 +1012,40 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
             author: message.author.clone(),
             rkey: message.rkey.clone(),
         };
-        match colibri::hide_message(client, session, channel, &target, Some("purged by moderator")).await {
+        match colibri::hide_message(
+            client,
+            session,
+            channel,
+            &target,
+            Some("purged by moderator"),
+        )
+        .await
+        {
             Ok(Write::Applied) => {
                 hidden += 1;
-                log(&format!("hid message {} by {} in {channel}", message.rkey, message.author));
+                log(&format!(
+                    "hid message {} by {} in {channel}",
+                    message.rkey, message.author
+                ));
             }
-            Ok(Write::DryRun) => log(&format!("[dry run] would hide message {} by {} in {channel}", message.rkey, message.author)),
-            Err(e) => log(&format!("could not hide message {} by {}: {e}", message.rkey, message.author)),
+            Ok(Write::DryRun) => log(&format!(
+                "[dry run] would hide message {} by {} in {channel}",
+                message.rkey, message.author
+            )),
+            Err(e) => log(&format!(
+                "could not hide message {} by {}: {e}",
+                message.rkey, message.author
+            )),
         }
     }
     if session.dry_run {
-        log(&format!("[dry run] would hide {matched} matching message(s) in {channel}"));
+        log(&format!(
+            "[dry run] would hide {matched} matching message(s) in {channel}"
+        ));
     } else {
-        log(&format!("hid {hidden} of {matched} matching message(s) in {channel}"));
+        log(&format!(
+            "hid {hidden} of {matched} matching message(s) in {channel}"
+        ));
     }
     Ok(())
 }
@@ -792,12 +1072,22 @@ async fn channel_lockdown(
         lockdown::unlock(&info.overrides, &default_role.rkey)
     };
     if next == info.overrides {
-        log(if lock { "channel is already locked down" } else { "channel is not locked down" });
+        log(if lock {
+            "channel is already locked down"
+        } else {
+            "channel is not locked down"
+        });
         return Ok(());
     }
     match colibri::update_channel_overrides(client, session, channel, &next).await? {
-        Write::Applied => log(&format!("{} {channel}", if lock { "locked down" } else { "unlocked" })),
-        Write::DryRun => log(&format!("[dry run] would {} {channel}", if lock { "lock down" } else { "unlock" })),
+        Write::Applied => log(&format!(
+            "{} {channel}",
+            if lock { "locked down" } else { "unlocked" }
+        )),
+        Write::DryRun => log(&format!(
+            "[dry run] would {} {channel}",
+            if lock { "lock down" } else { "unlock" }
+        )),
     }
     Ok(())
 }
@@ -807,7 +1097,15 @@ async fn channel_lockdown(
 async fn automod_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let stored = settings::get(&client, &session, &cfg.space_did).await?;
@@ -825,9 +1123,18 @@ async fn automod_listen() -> Result<()> {
             }
         }
     }
-    let action = stored.as_ref().and_then(|s| s.automod_action).unwrap_or(settings::AutomodAction::Log);
-    let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
-    let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
+    let action = stored
+        .as_ref()
+        .and_then(|s| s.automod_action)
+        .unwrap_or(settings::AutomodAction::Log);
+    let commands = stored
+        .as_ref()
+        .map(|s| s.commands.clone())
+        .unwrap_or_default();
+    let triggers = stored
+        .as_ref()
+        .map(|s| s.triggers.clone())
+        .unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
     let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
     let levels_file = levels_path();
@@ -835,22 +1142,44 @@ async fn automod_listen() -> Result<()> {
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let rules = automod::Rules {
         words,
-        max_messages: stored.as_ref().and_then(|s| s.automod_spam_max).unwrap_or(5),
-        window_ms: stored.as_ref().and_then(|s| s.automod_spam_window_secs).unwrap_or(10) as i64 * 1000,
+        max_messages: stored
+            .as_ref()
+            .and_then(|s| s.automod_spam_max)
+            .unwrap_or(5),
+        window_ms: stored
+            .as_ref()
+            .and_then(|s| s.automod_spam_window_secs)
+            .unwrap_or(10) as i64
+            * 1000,
         caps: stored.as_ref().is_some_and(|s| s.automod_caps),
         links: stored.as_ref().is_some_and(|s| s.automod_links),
         duplicates: stored.as_ref().and_then(|s| s.automod_duplicates),
         mentions: stored.as_ref().and_then(|s| s.automod_mentions),
     };
     let exemptions = automod::Exemptions {
-        channels: stored.as_ref().map(|s| s.automod_ignore_channels.clone()).unwrap_or_default(),
-        members: stored.as_ref().map(|s| s.automod_ignore_members.clone()).unwrap_or_default(),
-        roles: stored.as_ref().map(|s| s.automod_ignore_roles.clone()).unwrap_or_default(),
+        channels: stored
+            .as_ref()
+            .map(|s| s.automod_ignore_channels.clone())
+            .unwrap_or_default(),
+        members: stored
+            .as_ref()
+            .map(|s| s.automod_ignore_members.clone())
+            .unwrap_or_default(),
+        roles: stored
+            .as_ref()
+            .map(|s| s.automod_ignore_roles.clone())
+            .unwrap_or_default(),
         moderators: stored.as_ref().is_some_and(|s| s.automod_ignore_moderators),
     };
     let mut role_cache = RoleCache::default();
-    let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
-    log(&format!("automod ({}) watching {} text channel(s), {} word(s)", action.as_str(), channels.len(), rules.words.len()));
+    let (channels, channel_names) =
+        colibri::text_channels_with_names(&client, &session, &cfg.space_did).await?;
+    log(&format!(
+        "automod ({}) watching {} text channel(s), {} word(s)",
+        action.as_str(),
+        channels.len(),
+        rules.words.len()
+    ));
 
     let token = colibri::events_token(&client, &session).await?;
     let socket = events::connect(&cfg.events_host, &token, cfg.ca_file.as_deref()).await?;
@@ -918,24 +1247,43 @@ impl RoleCache {
     /// How soon an author missing from the cache (a new member) may trigger another refresh.
     const MIN_RETRY: Duration = Duration::from_secs(5);
 
-    async fn roles_of(&mut self, client: &reqwest::Client, session: &Session, space: &str, did: &str) -> (Vec<String>, Vec<colibri::Role>) {
+    async fn roles_of(
+        &mut self,
+        client: &reqwest::Client,
+        session: &Session,
+        space: &str,
+        did: &str,
+    ) -> (Vec<String>, Vec<colibri::Role>) {
         let age = self.fetched.map(|at| at.elapsed());
         let stale = age.is_none_or(|age| age > Self::MAX_AGE);
-        let unknown_and_due = !self.members.contains_key(did) && age.is_none_or(|age| age > Self::MIN_RETRY);
+        let unknown_and_due =
+            !self.members.contains_key(did) && age.is_none_or(|age| age > Self::MIN_RETRY);
         if stale || unknown_and_due {
-            match (colibri::list_members(client, session, space).await, colibri::list_roles(client, session, space).await) {
+            match (
+                colibri::list_members(client, session, space).await,
+                colibri::list_roles(client, session, space).await,
+            ) {
                 (Ok(members), Ok(roles)) => {
                     self.members = members.into_iter().map(|m| (m.did, m.roles)).collect();
                     self.roles = roles;
                 }
                 (members, roles) => {
-                    let e = members.err().or(roles.err()).map(|e| format!("{e:#}")).unwrap_or_default();
-                    log(&format!("[automod] could not refresh member roles, using the last known: {e}"));
+                    let e = members
+                        .err()
+                        .or(roles.err())
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_default();
+                    log(&format!(
+                        "[automod] could not refresh member roles, using the last known: {e}"
+                    ));
                 }
             }
             self.fetched = Some(std::time::Instant::now());
         }
-        (self.members.get(did).cloned().unwrap_or_default(), self.roles.clone())
+        (
+            self.members.get(did).cloned().unwrap_or_default(),
+            self.roles.clone(),
+        )
     }
 }
 
@@ -959,17 +1307,39 @@ async fn automod_act(
     if action == settings::AutomodAction::Log {
         return;
     }
-    let AutomodMessage { did, channel, uri, hits } = *message;
+    let AutomodMessage {
+        did,
+        channel,
+        uri,
+        hits,
+    } = *message;
     let reason = format!("automod: {}", automod::describe_hits(hits));
     let result: Result<(String, Write)> = match action {
         settings::AutomodAction::Log => return,
         settings::AutomodAction::Hide => match colibri::parse_message_uri(uri) {
-            Some(target) => colibri::hide_message(client, session, channel, &target, Some(&reason)).await.map(|w| ("hide message".to_string(), w)),
+            Some(target) => colibri::hide_message(client, session, channel, &target, Some(&reason))
+                .await
+                .map(|w| ("hide message".to_string(), w)),
             None => Err(anyhow!("message URI {uri} is not a Colibri message at-uri")),
         },
-        settings::AutomodAction::Kick => colibri::kick(client, session, &cfg.space_did, did, Some(&reason)).await.map(|w| ("kick".to_string(), w)),
-        settings::AutomodAction::Ban => colibri::ban(client, session, &cfg.space_did, did, Some(&reason), false).await.map(|w| ("ban".to_string(), w)),
-        settings::AutomodAction::Warn => Ok(("warn".to_string(), if session.dry_run { Write::DryRun } else { Write::Applied })),
+        settings::AutomodAction::Kick => {
+            colibri::kick(client, session, &cfg.space_did, did, Some(&reason))
+                .await
+                .map(|w| ("kick".to_string(), w))
+        }
+        settings::AutomodAction::Ban => {
+            colibri::ban(client, session, &cfg.space_did, did, Some(&reason), false)
+                .await
+                .map(|w| ("ban".to_string(), w))
+        }
+        settings::AutomodAction::Warn => Ok((
+            "warn".to_string(),
+            if session.dry_run {
+                Write::DryRun
+            } else {
+                Write::Applied
+            },
+        )),
     };
     match result {
         Ok((what, Write::DryRun)) => log(&format!("[dry run] would {what} {did} ({reason})")),
@@ -992,7 +1362,9 @@ async fn automod_act(
                 };
                 match cases::record(client, session, &case, &cases::rkey_now()).await {
                     Ok(Write::Applied) => log(&format!("automod case logged for {did}")),
-                    Ok(Write::DryRun) => log(&format!("[dry run] would log an automod case for {did}")),
+                    Ok(Write::DryRun) => {
+                        log(&format!("[dry run] would log an automod case for {did}"))
+                    }
                     Err(e) => log(&format!("could not log automod case for {did}: {e}")),
                 }
                 if case_action == cases::CaseAction::Warn {
@@ -1001,15 +1373,24 @@ async fn automod_act(
             }
             let where_ = channel.rsplit('/').next().unwrap_or(channel);
             let line = format!("automod {what}: {did} in {where_} ({reason})");
-            log_to_channel(client, session, &cfg.space_did, logging::LogEntry {
-                category: logging::Category::Member,
-                channel: Some(channel),
-                member: Some(did),
-                text: None,
-                line: &line,
-            }).await;
+            log_to_channel(
+                client,
+                session,
+                &cfg.space_did,
+                logging::LogEntry {
+                    category: logging::Category::Member,
+                    channel: Some(channel),
+                    member: Some(did),
+                    text: None,
+                    line: &line,
+                },
+            )
+            .await;
         }
-        Err(e) => log(&format!("automod {} failed for {did}: {e}", action.as_str())),
+        Err(e) => log(&format!(
+            "automod {} failed for {did}: {e}",
+            action.as_str()
+        )),
     }
 }
 
@@ -1018,7 +1399,15 @@ async fn automod_act(
 async fn command_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde command list | add NAME REPLY... [--rich] | remove NAME";
@@ -1038,14 +1427,23 @@ async fn command_command(args: &[String]) -> Result<()> {
     let saved = match rest_refs.as_slice() {
         ["list"] => {
             for c in &stored.commands {
-                println!("!{}  {}{}", c.name, if c.rich { "[rich] " } else { "" }, c.reply);
+                println!(
+                    "!{}  {}{}",
+                    c.name,
+                    if c.rich { "[rich] " } else { "" },
+                    c.reply
+                );
             }
             return Ok(());
         }
         ["add", name, reply @ ..] if !reply.is_empty() => {
             let name = name.trim_start_matches('!').to_lowercase();
             stored.commands.retain(|c| c.name != name);
-            stored.commands.push(settings::Command { name: name.clone(), reply: reply.join(" "), rich });
+            stored.commands.push(settings::Command {
+                name: name.clone(),
+                reply: reply.join(" "),
+                rich,
+            });
             stored.commands.sort_by(|a, b| a.name.cmp(&b.name));
             settings::put(&client, &session, &stored).await?;
             format!("command !{name}")
@@ -1075,7 +1473,15 @@ async fn command_command(args: &[String]) -> Result<()> {
 async fn trigger_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde trigger list | add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHANNEL]... [--role ROLE]... [--rich] | remove PHRASE";
@@ -1092,14 +1498,19 @@ async fn trigger_command(args: &[String]) -> Result<()> {
         match arg.as_str() {
             "--mode" => {
                 let value = it.next().ok_or_else(|| anyhow!("--mode needs a value"))?;
-                mode = settings::TriggerMode::parse(value).ok_or_else(|| anyhow!("--mode takes contains, exact or prefix"))?;
+                mode = settings::TriggerMode::parse(value)
+                    .ok_or_else(|| anyhow!("--mode takes contains, exact or prefix"))?;
             }
             "--channel" => {
-                let value = it.next().ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?;
+                let value = it
+                    .next()
+                    .ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?;
                 channels.push(value.clone());
             }
             "--role" => {
-                let value = it.next().ok_or_else(|| anyhow!("--role needs a role name or key"))?;
+                let value = it
+                    .next()
+                    .ok_or_else(|| anyhow!("--role needs a role name or key"))?;
                 roles.push(value.clone());
             }
             "--rich" => rich = true,
@@ -1126,7 +1537,9 @@ async fn trigger_command(args: &[String]) -> Result<()> {
         }
         ["add", phrase, reply @ ..] if !reply.is_empty() => {
             let phrase = phrase.trim().to_string();
-            stored.triggers.retain(|t| !t.contains.eq_ignore_ascii_case(&phrase));
+            stored
+                .triggers
+                .retain(|t| !t.contains.eq_ignore_ascii_case(&phrase));
             stored.triggers.push(settings::Trigger {
                 contains: phrase.clone(),
                 reply: reply.join(" "),
@@ -1141,7 +1554,9 @@ async fn trigger_command(args: &[String]) -> Result<()> {
         }
         ["remove", phrase] => {
             let before = stored.triggers.len();
-            stored.triggers.retain(|t| !t.contains.eq_ignore_ascii_case(phrase.trim()));
+            stored
+                .triggers
+                .retain(|t| !t.contains.eq_ignore_ascii_case(phrase.trim()));
             if stored.triggers.len() == before {
                 bail!("no trigger containing \"{}\"", phrase.trim());
             }
@@ -1164,7 +1579,15 @@ async fn trigger_command(args: &[String]) -> Result<()> {
 async fn reaction_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde rr list | add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding] | panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...] | remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]";
@@ -1177,7 +1600,9 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
     while let Some(arg) = it.next() {
         if arg == "--mode" {
             let value = it.next().ok_or_else(|| anyhow!("--mode needs a value"))?;
-            mode = settings::ReactionRoleMode::parse(value).ok_or_else(|| anyhow!("--mode takes normal, reversed, verify, unique or binding"))?;
+            mode = settings::ReactionRoleMode::parse(value).ok_or_else(|| {
+                anyhow!("--mode takes normal, reversed, verify, unique or binding")
+            })?;
         } else {
             rest.push(arg.clone());
         }
@@ -1186,13 +1611,26 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
     let saved = match rest_refs.as_slice() {
         ["list"] => {
             for rr in &stored.reaction_roles {
-                println!("{}  {}  {}  {}  {}", rr.channel, rr.message, rr.emoji, rr.role, rr.mode.as_str());
+                println!(
+                    "{}  {}  {}  {}  {}",
+                    rr.channel,
+                    rr.message,
+                    rr.emoji,
+                    rr.role,
+                    rr.mode.as_str()
+                );
             }
             return Ok(());
         }
         ["add", message_uri, emoji, role] => {
-            let target = colibri::parse_message_uri(message_uri).ok_or_else(|| anyhow!("message must be a Colibri message at-uri"))?;
-            stored.reaction_roles.retain(|rr| !(rr.channel == target.channel && rr.message == target.rkey && rr.emoji == *emoji && rr.role == *role));
+            let target = colibri::parse_message_uri(message_uri)
+                .ok_or_else(|| anyhow!("message must be a Colibri message at-uri"))?;
+            stored.reaction_roles.retain(|rr| {
+                !(rr.channel == target.channel
+                    && rr.message == target.rkey
+                    && rr.emoji == *emoji
+                    && rr.role == *role)
+            });
             stored.reaction_roles.push(settings::ReactionRole {
                 channel: target.channel,
                 message: target.rkey,
@@ -1200,7 +1638,10 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
                 role: (*role).to_string(),
                 mode,
             });
-            stored.reaction_roles.sort_by(|a, b| (&a.channel, &a.message, &a.emoji, &a.role).cmp(&(&b.channel, &b.message, &b.emoji, &b.role)));
+            stored.reaction_roles.sort_by(|a, b| {
+                (&a.channel, &a.message, &a.emoji, &a.role)
+                    .cmp(&(&b.channel, &b.message, &b.emoji, &b.role))
+            });
             settings::put(&client, &session, &stored).await?;
             format!("reaction role {emoji} -> {role}")
         }
@@ -1246,13 +1687,18 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
             };
             let before = stored.reaction_roles.len();
             stored.reaction_roles.retain(|rr| {
-                !(rr.message == rkey && rr.emoji == *emoji && channel_filter.as_ref().is_none_or(|c| c == &rr.channel))
+                !(rr.message == rkey
+                    && rr.emoji == *emoji
+                    && channel_filter.as_ref().is_none_or(|c| c == &rr.channel))
             });
             if stored.reaction_roles.len() == before {
                 bail!("no reaction role for {emoji} on {rkey}");
             }
             settings::put(&client, &session, &stored).await?;
-            format!("removed {} reaction role binding(s) for {emoji} on {rkey}", before - stored.reaction_roles.len())
+            format!(
+                "removed {} reaction role binding(s) for {emoji} on {rkey}",
+                before - stored.reaction_roles.len()
+            )
         }
         ["remove", message, emoji, role] => {
             let (channel_filter, rkey) = match colibri::parse_message_uri(message) {
@@ -1270,7 +1716,10 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
                 bail!("no reaction role for {role} with {emoji} on {rkey}");
             }
             settings::put(&client, &session, &stored).await?;
-            format!("removed {} reaction role binding(s) for {role} on {rkey}", before - stored.reaction_roles.len())
+            format!(
+                "removed {} reaction role binding(s) for {role} on {rkey}",
+                before - stored.reaction_roles.len()
+            )
         }
         _ => bail!("{usage}"),
     };
@@ -1286,7 +1735,15 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
 async fn timed_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde timedrole list | add DELAY ROLE... | remove ROLE...";
@@ -1307,7 +1764,10 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
                 bail!("role name must be 1 to 100 characters");
             }
             stored.timed_roles.retain(|t| t.role != role);
-            stored.timed_roles.push(settings::TimedRole { role: role.clone(), delay_seconds: seconds });
+            stored.timed_roles.push(settings::TimedRole {
+                role: role.clone(),
+                delay_seconds: seconds,
+            });
             stored.timed_roles.sort_by(|a, b| a.role.cmp(&b.role));
             settings::put(&client, &session, &stored).await?;
             format!("timed role {role} after {seconds}s")
@@ -1358,7 +1818,9 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
             "--has" => has = Some(iter.next().context("--has needs a role name")?.clone()),
             "--limit" => {
                 let raw = iter.next().context("--limit needs a number")?;
-                let n: usize = raw.parse().with_context(|| format!("--limit must be a whole number, got {raw}"))?;
+                let n: usize = raw
+                    .parse()
+                    .with_context(|| format!("--limit must be a whole number, got {raw}"))?;
                 if n == 0 {
                     bail!("--limit must be at least 1");
                 }
@@ -1374,13 +1836,25 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
 
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
 
     let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
     let role_key = grant::find_role_key(&roles, &role_name)?;
-    let role = roles.iter().find(|r| r.rkey == role_key).cloned().context("role vanished while reading roles")?;
+    let role = roles
+        .iter()
+        .find(|r| r.rkey == role_key)
+        .cloned()
+        .context("role vanished while reading roles")?;
     let has_key = match &has {
         Some(name) => Some(grant::find_role_key(&roles, name)?),
         None => None,
@@ -1402,9 +1876,24 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
         bail!("the role \"{role_name}\" is held by every member and cannot be removed");
     }
 
-    let plan = grant::plan_bulk(&members, &roles, &bot_roles, &role, action, has_key.as_deref(), limit);
-    let verb = if action == grant::BulkAction::Add { "give" } else { "remove" };
-    let filter = has.as_ref().map(|h| format!(" who hold {h}")).unwrap_or_default();
+    let plan = grant::plan_bulk(
+        &members,
+        &roles,
+        &bot_roles,
+        &role,
+        action,
+        has_key.as_deref(),
+        limit,
+    );
+    let verb = if action == grant::BulkAction::Add {
+        "give"
+    } else {
+        "remove"
+    };
+    let filter = has
+        .as_ref()
+        .map(|h| format!(" who hold {h}"))
+        .unwrap_or_default();
     log(&format!(
         "plan: {verb} {role_name} for {} member(s){filter}; {} already in that state, {} skipped by role rules, {} past --limit",
         plan.changes.len(),
@@ -1428,18 +1917,25 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
 
     let (mut done, mut failed) = (0usize, 0usize);
     for (member, next) in &plan.changes {
-        match colibri::set_member_roles(&client, &session, &cfg.space_did, &member.did, next).await {
+        match colibri::set_member_roles(&client, &session, &cfg.space_did, &member.did, next).await
+        {
             Ok(Write::Applied) => {
                 done += 1;
                 log(&format!("{verb} {role_name} for {}", member.did));
             }
             Ok(Write::DryRun) => {
                 done += 1;
-                log(&format!("[dry run] would {verb} {role_name} for {}", member.did));
+                log(&format!(
+                    "[dry run] would {verb} {role_name} for {}",
+                    member.did
+                ));
             }
             Err(e) => {
                 failed += 1;
-                log(&format!("could not change {} for {}: {e}", role_name, member.did));
+                log(&format!(
+                    "could not change {} for {}: {e}",
+                    role_name, member.did
+                ));
             }
         }
     }
@@ -1450,31 +1946,59 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
 async fn temp_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde temprole add DID DURATION ROLE... | list | cancel ID";
     let path = schedule_path();
-    let mut sched = schedule::Schedule::load(&path).with_context(|| format!("could not load schedule from {}", path.display()))?;
+    let mut sched = schedule::Schedule::load(&path)
+        .with_context(|| format!("could not load schedule from {}", path.display()))?;
     match args {
         [sub] if sub == "list" => {
             for task in sched.all().iter().filter(|t| {
                 t.space == cfg.space_did
-                    && matches!(t.action, schedule::TaskAction::AddRole { .. } | schedule::TaskAction::RemoveRole { .. })
+                    && matches!(
+                        t.action,
+                        schedule::TaskAction::AddRole { .. }
+                            | schedule::TaskAction::RemoveRole { .. }
+                    )
             }) {
-                println!("{}  due {}  {}  {}", task.id, task.due_at, task.subject, task.action.label());
+                println!(
+                    "{}  due {}  {}  {}",
+                    task.id,
+                    task.due_at,
+                    task.subject,
+                    task.action.label()
+                );
             }
             Ok(())
         }
         [sub, id] if sub == "cancel" => {
-            let Some(task) = sched.all().iter().find(|t| t.id == *id && t.space == cfg.space_did).cloned() else {
+            let Some(task) = sched
+                .all()
+                .iter()
+                .find(|t| t.id == *id && t.space == cfg.space_did)
+                .cloned()
+            else {
                 bail!("no scheduled task with id {id}");
             };
             if session.dry_run {
                 log(&format!("[dry run] would cancel scheduled task {id}"));
             } else {
                 sched.remove(id)?;
-                log(&format!("cancelled {} for {}", task.action.label(), task.subject));
+                log(&format!(
+                    "cancelled {} for {}",
+                    task.action.label(),
+                    task.subject
+                ));
             }
             Ok(())
         }
@@ -1490,10 +2014,16 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
             let Some(member) = members.into_iter().find(|m| m.did == *did) else {
                 bail!("{did} is not a member of this space");
             };
-            if let Some(next) = grant::roles_after_join(&member.roles, std::slice::from_ref(&role_key)) {
-                match colibri::set_member_roles(&client, &session, &cfg.space_did, did, &next).await? {
+            if let Some(next) =
+                grant::roles_after_join(&member.roles, std::slice::from_ref(&role_key))
+            {
+                match colibri::set_member_roles(&client, &session, &cfg.space_did, did, &next)
+                    .await?
+                {
                     Write::Applied => log(&format!("gave role {role_name} to {did}")),
-                    Write::DryRun => log(&format!("[dry run] would give role {role_name} to {did}")),
+                    Write::DryRun => {
+                        log(&format!("[dry run] would give role {role_name} to {did}"))
+                    }
                 }
             }
             let now = schedule::now_secs();
@@ -1506,10 +2036,14 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
                 created_at: now,
             };
             if session.dry_run {
-                log(&format!("[dry run] would schedule removal of {role_name} from {did} in {raw_duration}"));
+                log(&format!(
+                    "[dry run] would schedule removal of {role_name} from {did} in {raw_duration}"
+                ));
             } else {
                 sched.upsert(task)?;
-                log(&format!("scheduled removal of {role_name} from {did} in {raw_duration}"));
+                log(&format!(
+                    "scheduled removal of {role_name} from {did} in {raw_duration}"
+                ));
             }
             Ok(())
         }
@@ -1523,7 +2057,15 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
 async fn repeater_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde repeater list | add NAME CHANNEL INTERVAL TEXT... [--rich] [--disabled] | edit NAME [--channel CHANNEL] [--interval INTERVAL] [--text TEXT...] [--rich|--plain] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
@@ -1540,8 +2082,15 @@ async fn repeater_command(args: &[String]) -> Result<()> {
                 if r.rich {
                     markers.push("rich");
                 }
-                let marker = if markers.is_empty() { String::new() } else { format!("[{}] ", markers.join(" ")) };
-                println!("{}  {}  every {}s  {}{}", r.name, r.channel, r.interval_seconds, marker, r.text);
+                let marker = if markers.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}] ", markers.join(" "))
+                };
+                println!(
+                    "{}  {}  every {}s  {}{}",
+                    r.name, r.channel, r.interval_seconds, marker, r.text
+                );
             }
             return Ok(());
         }
@@ -1557,7 +2106,9 @@ async fn repeater_command(args: &[String]) -> Result<()> {
                 }
             }
             let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let [name, channel, raw_interval, text @ ..] = rest_refs.as_slice() else { bail!("{usage}") };
+            let [name, channel, raw_interval, text @ ..] = rest_refs.as_slice() else {
+                bail!("{usage}")
+            };
             if text.is_empty() {
                 bail!("{usage}");
             }
@@ -1578,7 +2129,9 @@ async fn repeater_command(args: &[String]) -> Result<()> {
             format!("repeater {name}")
         }
         Some("edit") => {
-            let Some(raw_name) = args.get(1) else { bail!("{usage}") };
+            let Some(raw_name) = args.get(1) else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let mut channel: Option<String> = None;
             let mut interval: Option<u64> = None;
@@ -1590,12 +2143,18 @@ async fn repeater_command(args: &[String]) -> Result<()> {
                 match args[i].as_str() {
                     "--channel" => {
                         i += 1;
-                        channel = Some(args.get(i).ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?.clone());
+                        channel = Some(
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?
+                                .clone(),
+                        );
                         i += 1;
                     }
                     "--interval" => {
                         i += 1;
-                        let raw = args.get(i).ok_or_else(|| anyhow!("--interval needs a duration"))?;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("--interval needs a duration"))?;
                         interval = Some(duration::parse_duration(raw)?);
                         i += 1;
                     }
@@ -1605,7 +2164,13 @@ async fn repeater_command(args: &[String]) -> Result<()> {
                         while i < args.len()
                             && !matches!(
                                 args[i].as_str(),
-                                "--channel" | "--interval" | "--text" | "--rich" | "--plain" | "--enable" | "--disable"
+                                "--channel"
+                                    | "--interval"
+                                    | "--text"
+                                    | "--rich"
+                                    | "--plain"
+                                    | "--enable"
+                                    | "--disable"
                             )
                         {
                             parts.push(args[i].clone());
@@ -1635,7 +2200,12 @@ async fn repeater_command(args: &[String]) -> Result<()> {
                     other => bail!("unknown repeater edit option \"{other}\"; {usage}"),
                 }
             }
-            if channel.is_none() && interval.is_none() && text.is_none() && rich.is_none() && enabled.is_none() {
+            if channel.is_none()
+                && interval.is_none()
+                && text.is_none()
+                && rich.is_none()
+                && enabled.is_none()
+            {
                 bail!("no changes given; {usage}");
             }
             let Some(repeater) = stored.repeaters.iter_mut().find(|r| r.name == name) else {
@@ -1660,7 +2230,9 @@ async fn repeater_command(args: &[String]) -> Result<()> {
             format!("repeater {name}")
         }
         Some(sub) if sub == "enable" || sub == "disable" => {
-            let [_, raw_name] = args else { bail!("{usage}") };
+            let [_, raw_name] = args else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let turn_on = sub == "enable";
             let Some(repeater) = stored.repeaters.iter_mut().find(|r| r.name == name) else {
@@ -1668,10 +2240,15 @@ async fn repeater_command(args: &[String]) -> Result<()> {
             };
             repeater.enabled = turn_on;
             settings::put(&client, &session, &stored).await?;
-            format!("{} repeater {name}", if turn_on { "enabled" } else { "disabled" })
+            format!(
+                "{} repeater {name}",
+                if turn_on { "enabled" } else { "disabled" }
+            )
         }
         Some("remove") => {
-            let [_, raw_name] = args else { bail!("{usage}") };
+            let [_, raw_name] = args else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let before = stored.repeaters.len();
             stored.repeaters.retain(|r| r.name != name);
@@ -1698,7 +2275,15 @@ async fn repeater_command(args: &[String]) -> Result<()> {
 async fn feed_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde feed list | add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] [--disabled] | edit NAME [--channel CHANNEL] [--kind rss|bluesky] [--source SOURCE] [--mention TEXT|--clear-mention] [--role ROLE|--clear-role] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
@@ -1715,8 +2300,16 @@ async fn feed_command(args: &[String]) -> Result<()> {
                 if let Some(role) = &feed.role {
                     extras.push(format!("role: {role}"));
                 }
-                let suffix = if extras.is_empty() { String::new() } else { format!("  {}", extras.join("  ")) };
-                let marker = if feed.enabled { String::new() } else { "[disabled] ".to_string() };
+                let suffix = if extras.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {}", extras.join("  "))
+                };
+                let marker = if feed.enabled {
+                    String::new()
+                } else {
+                    "[disabled] ".to_string()
+                };
                 println!(
                     "{}  {}  {}  {}{}{}",
                     feed.name,
@@ -1740,7 +2333,9 @@ async fn feed_command(args: &[String]) -> Result<()> {
                 match args[i].as_str() {
                     "--kind" => {
                         i += 1;
-                        let value = args.get(i).ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
+                        let value = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
                         kind = Some(
                             settings::FeedKind::parse(value)
                                 .ok_or_else(|| anyhow!("--kind takes rss or bluesky"))?,
@@ -1749,12 +2344,20 @@ async fn feed_command(args: &[String]) -> Result<()> {
                     }
                     "--mention" => {
                         i += 1;
-                        mention = Some(args.get(i).ok_or_else(|| anyhow!("--mention needs a value"))?.clone());
+                        mention = Some(
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--mention needs a value"))?
+                                .clone(),
+                        );
                         i += 1;
                     }
                     "--role" => {
                         i += 1;
-                        role = Some(args.get(i).ok_or_else(|| anyhow!("--role needs a role name"))?.clone());
+                        role = Some(
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--role needs a role name"))?
+                                .clone(),
+                        );
                         i += 1;
                     }
                     "--disabled" => {
@@ -1768,13 +2371,17 @@ async fn feed_command(args: &[String]) -> Result<()> {
                 }
             }
             let rest_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let [raw_name, channel, source] = rest_refs.as_slice() else { bail!("{usage}") };
+            let [raw_name, channel, source] = rest_refs.as_slice() else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
-            let kind = kind.unwrap_or(if source.starts_with("http://") || source.starts_with("https://") {
-                settings::FeedKind::Rss
-            } else {
-                settings::FeedKind::Bluesky
-            });
+            let kind = kind.unwrap_or(
+                if source.starts_with("http://") || source.starts_with("https://") {
+                    settings::FeedKind::Rss
+                } else {
+                    settings::FeedKind::Bluesky
+                },
+            );
             stored.feeds.retain(|feed| feed.name != name);
             stored.feeds.push(settings::Feed {
                 name: name.clone(),
@@ -1790,7 +2397,9 @@ async fn feed_command(args: &[String]) -> Result<()> {
             format!("feed {name}")
         }
         Some("edit") => {
-            let Some(raw_name) = args.get(1) else { bail!("{usage}") };
+            let Some(raw_name) = args.get(1) else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let mut channel: Option<String> = None;
             let mut kind: Option<settings::FeedKind> = None;
@@ -1803,12 +2412,18 @@ async fn feed_command(args: &[String]) -> Result<()> {
                 match args[i].as_str() {
                     "--channel" => {
                         i += 1;
-                        channel = Some(args.get(i).ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?.clone());
+                        channel = Some(
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--channel needs a channel space-ref"))?
+                                .clone(),
+                        );
                         i += 1;
                     }
                     "--kind" => {
                         i += 1;
-                        let value = args.get(i).ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
+                        let value = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("--kind needs rss or bluesky"))?;
                         kind = Some(
                             settings::FeedKind::parse(value)
                                 .ok_or_else(|| anyhow!("--kind takes rss or bluesky"))?,
@@ -1817,13 +2432,19 @@ async fn feed_command(args: &[String]) -> Result<()> {
                     }
                     "--source" => {
                         i += 1;
-                        source = Some(args.get(i).ok_or_else(|| anyhow!("--source needs a URL, handle or DID"))?.clone());
+                        source = Some(
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--source needs a URL, handle or DID"))?
+                                .clone(),
+                        );
                         i += 1;
                     }
                     "--mention" => {
                         i += 1;
                         mention = Some(Some(
-                            args.get(i).ok_or_else(|| anyhow!("--mention needs a value"))?.clone(),
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--mention needs a value"))?
+                                .clone(),
                         ));
                         i += 1;
                     }
@@ -1834,7 +2455,9 @@ async fn feed_command(args: &[String]) -> Result<()> {
                     "--role" => {
                         i += 1;
                         role = Some(Some(
-                            args.get(i).ok_or_else(|| anyhow!("--role needs a role name"))?.clone(),
+                            args.get(i)
+                                .ok_or_else(|| anyhow!("--role needs a role name"))?
+                                .clone(),
                         ));
                         i += 1;
                     }
@@ -1887,7 +2510,9 @@ async fn feed_command(args: &[String]) -> Result<()> {
             format!("feed {name}")
         }
         Some(sub) if sub == "enable" || sub == "disable" => {
-            let [_, raw_name] = args else { bail!("{usage}") };
+            let [_, raw_name] = args else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let turn_on = sub == "enable";
             let Some(feed) = stored.feeds.iter_mut().find(|f| f.name == name) else {
@@ -1895,10 +2520,15 @@ async fn feed_command(args: &[String]) -> Result<()> {
             };
             feed.enabled = turn_on;
             settings::put(&client, &session, &stored).await?;
-            format!("{} feed {name}", if turn_on { "enabled" } else { "disabled" })
+            format!(
+                "{} feed {name}",
+                if turn_on { "enabled" } else { "disabled" }
+            )
         }
         Some("remove") => {
-            let [_, raw_name] = args else { bail!("{usage}") };
+            let [_, raw_name] = args else {
+                bail!("{usage}")
+            };
             let name = raw_name.trim().trim_start_matches('!').to_lowercase();
             let before = stored.feeds.len();
             stored.feeds.retain(|feed| feed.name != name);
@@ -1923,7 +2553,15 @@ async fn feed_command(args: &[String]) -> Result<()> {
 async fn levels_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [DID] --yes";
@@ -1933,7 +2571,14 @@ async fn levels_command(args: &[String]) -> Result<()> {
     let saved = match args {
         [sub] if sub == "list" => {
             let rules = stored.levels_rules();
-            println!("levels: {}", if stored.levels_enabled { "enabled" } else { "disabled" });
+            println!(
+                "levels: {}",
+                if stored.levels_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            );
             println!(
                 "xp per message: {}..={} every {}s",
                 rules.xp_min, rules.xp_max, rules.cooldown_seconds
@@ -1960,8 +2605,12 @@ async fn levels_command(args: &[String]) -> Result<()> {
             }
             return Ok(());
         }
-        [sub, action, raw_level, role @ ..] if sub == "reward" && action == "add" && !role.is_empty() => {
-            let level: u64 = raw_level.parse().map_err(|_| anyhow!("reward level must be a whole number"))?;
+        [sub, action, raw_level, role @ ..]
+            if sub == "reward" && action == "add" && !role.is_empty() =>
+        {
+            let level: u64 = raw_level
+                .parse()
+                .map_err(|_| anyhow!("reward level must be a whole number"))?;
             if level == 0 {
                 bail!("reward level must be at least 1");
             }
@@ -1972,13 +2621,18 @@ async fn levels_command(args: &[String]) -> Result<()> {
             let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
             grant::find_role_key(&roles, &role)?;
             stored.levels_rewards.retain(|r| r.level != level);
-            stored.levels_rewards.push(settings::LevelReward { level, role: role.clone() });
+            stored.levels_rewards.push(settings::LevelReward {
+                level,
+                role: role.clone(),
+            });
             stored.levels_rewards.sort_by_key(|r| r.level);
             settings::put(&client, &session, &stored).await?;
             format!("level {level} reward {role}")
         }
         [sub, action, raw_level] if sub == "reward" && action == "remove" => {
-            let level: u64 = raw_level.parse().map_err(|_| anyhow!("reward level must be a whole number"))?;
+            let level: u64 = raw_level
+                .parse()
+                .map_err(|_| anyhow!("reward level must be a whole number"))?;
             let before = stored.levels_rewards.len();
             stored.levels_rewards.retain(|r| r.level != level);
             if stored.levels_rewards.len() == before {
@@ -1995,18 +2649,29 @@ async fn levels_command(args: &[String]) -> Result<()> {
             }
             let did = targets.first().map(|d| d.as_str());
             if did.is_some_and(|d| !d.starts_with("did:")) {
-                bail!("levels reset takes a member DID, got \"{}\"", did.unwrap_or_default());
+                bail!(
+                    "levels reset takes a member DID, got \"{}\"",
+                    did.unwrap_or_default()
+                );
             }
-            let who = did.map(|d| d.to_string()).unwrap_or_else(|| "every member".to_string());
+            let who = did
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "every member".to_string());
             if !confirmed {
                 bail!("this removes the saved XP of {who}; run it again with --yes to confirm");
             }
             let mut store = levels::Store::load(&levels_path())?;
             let removed = store.reset(&cfg.space_did, did, !session.dry_run)?;
             if session.dry_run {
-                log(&format!("[dry run] would reset XP for {who} ({removed} entr{})", if removed == 1 { "y" } else { "ies" }));
+                log(&format!(
+                    "[dry run] would reset XP for {who} ({removed} entr{})",
+                    if removed == 1 { "y" } else { "ies" }
+                ));
             } else {
-                log(&format!("reset XP for {who} ({removed} entr{})", if removed == 1 { "y" } else { "ies" }));
+                log(&format!(
+                    "reset XP for {who} ({removed} entr{})",
+                    if removed == 1 { "y" } else { "ies" }
+                ));
             }
             return Ok(());
         }
@@ -2024,7 +2689,15 @@ async fn levels_command(args: &[String]) -> Result<()> {
 async fn suggest_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde suggest list | show ID | decide ID STATUS [REASON...]";
@@ -2032,7 +2705,10 @@ async fn suggest_command(args: &[String]) -> Result<()> {
         [sub] if sub == "list" => {
             let all = suggestions::list(&client, &session).await?;
             let mut found = false;
-            for stored in all.into_iter().filter(|s| s.suggestion.space == cfg.space_did) {
+            for stored in all
+                .into_iter()
+                .filter(|s| s.suggestion.space == cfg.space_did)
+            {
                 found = true;
                 let (up, down) = suggestion_votes(&client, &session, &stored.suggestion).await;
                 println!(
@@ -2058,8 +2734,9 @@ async fn suggest_command(args: &[String]) -> Result<()> {
             Ok(())
         }
         [sub, id, status, reason @ ..] if sub == "decide" => {
-            let status = suggestions::SuggestionStatus::parse(status)
-                .ok_or_else(|| anyhow!("status must be open, approved, denied, considered or implemented"))?;
+            let status = suggestions::SuggestionStatus::parse(status).ok_or_else(|| {
+                anyhow!("status must be open, approved, denied, considered or implemented")
+            })?;
             let Some(mut suggestion) = suggestions::get(&client, &session, id).await? else {
                 bail!("no suggestion with record key {id}");
             };
@@ -2068,17 +2745,32 @@ async fn suggest_command(args: &[String]) -> Result<()> {
             match suggestions::record(&client, &session, &suggestion, id).await? {
                 Write::Applied => {
                     log(&format!("suggestion {id} marked {}", status.as_str()));
-                    if let Ok(Some(space_settings)) = settings::get(&client, &session, &suggestion.space).await {
+                    if let Ok(Some(space_settings)) =
+                        settings::get(&client, &session, &suggestion.space).await
+                    {
                         if let Some(log_channel) = space_settings.suggestions_log_channel.as_ref() {
-                            let reason_text = suggestion.reason.as_ref().map(|r| format!(": {r}")).unwrap_or_default();
-                            let line = format!("suggestion {id} ({}) {}{reason_text}", suggestion.author, status.as_str());
-                            if let Err(e) = colibri::post_message(&client, &session, log_channel, &line).await {
+                            let reason_text = suggestion
+                                .reason
+                                .as_ref()
+                                .map(|r| format!(": {r}"))
+                                .unwrap_or_default();
+                            let line = format!(
+                                "suggestion {id} ({}) {}{reason_text}",
+                                suggestion.author,
+                                status.as_str()
+                            );
+                            if let Err(e) =
+                                colibri::post_message(&client, &session, log_channel, &line).await
+                            {
                                 log(&format!("could not post the suggestion decision to the log channel: {e}"));
                             }
                         }
                     }
                 }
-                Write::DryRun => log(&format!("[dry run] would mark suggestion {id} as {}", status.as_str())),
+                Write::DryRun => log(&format!(
+                    "[dry run] would mark suggestion {id} as {}",
+                    status.as_str()
+                )),
             }
             Ok(())
         }
@@ -2087,7 +2779,11 @@ async fn suggest_command(args: &[String]) -> Result<()> {
 }
 
 /// Current 👍 and 👎 votes on a suggestion's message. Reads fail to 0 with a log line, so listing still works.
-async fn suggestion_votes(client: &reqwest::Client, session: &Session, suggestion: &suggestions::Suggestion) -> (u64, u64) {
+async fn suggestion_votes(
+    client: &reqwest::Client,
+    session: &Session,
+    suggestion: &suggestions::Suggestion,
+) -> (u64, u64) {
     let target = colibri::MessageTarget {
         channel: suggestion.channel.clone(),
         uri: String::new(),
@@ -2098,7 +2794,10 @@ async fn suggestion_votes(client: &reqwest::Client, session: &Session, suggestio
     for (i, emoji) in ["👍", "👎"].iter().enumerate() {
         match colibri::reaction_votes(client, session, &target, emoji, &session.did).await {
             Ok(n) => counts[i] = n,
-            Err(e) => log(&format!("could not read votes on suggestion {}: {e}", suggestion.message)),
+            Err(e) => log(&format!(
+                "could not read votes on suggestion {}: {e}",
+                suggestion.message
+            )),
         }
     }
     (counts[0], counts[1])
@@ -2112,17 +2811,35 @@ async fn doctor_command() -> Result<()> {
     let cfg: Config = match config::from_env() {
         Ok(cfg) => cfg,
         Err(e) => {
-            println!("{}", doctor::format_report(&[Check::fail("configuration", format!("{e:#}"))]));
+            println!(
+                "{}",
+                doctor::format_report(&[Check::fail("configuration", format!("{e:#}"))])
+            );
             std::process::exit(1);
         }
     };
-    checks.push(Check::pass("configuration", format!("space {}", cfg.space_did)));
+    checks.push(Check::pass(
+        "configuration",
+        format!("space {}", cfg.space_did),
+    ));
     let client = http(cfg.ca_file.as_deref())?;
-    let session = match colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await {
+    let session = match colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await
+    {
         Ok(mut session) => {
             session.appview_did = cfg.appview_did.clone();
             session.dry_run = cfg.dry_run;
-            checks.push(Check::pass("sign-in", format!("{} on {}", session.did, session.pds)));
+            checks.push(Check::pass(
+                "sign-in",
+                format!("{} on {}", session.did, session.pds),
+            ));
             Some(session)
         }
         Err(e) => {
@@ -2150,29 +2867,64 @@ async fn doctor_command() -> Result<()> {
                                 checks.extend(doctor::check_roles(stored, &roles, bot_roles));
                             }
                             match colibri::text_channels(&client, session, &cfg.space_did).await {
-                                Ok(channels) => checks.extend(doctor::check_channels(stored, &channels)),
-                                Err(e) => checks.push(Check::fail("channels", format!("could not list the space's channels: {e:#}"))),
+                                Ok(channels) => {
+                                    checks.extend(doctor::check_channels(stored, &channels))
+                                }
+                                Err(e) => checks.push(Check::fail(
+                                    "channels",
+                                    format!("could not list the space's channels: {e:#}"),
+                                )),
                             }
                         }
                     }
-                    Err(e) => checks.push(Check::fail("settings", format!("could not read the stored settings: {e:#}"))),
+                    Err(e) => checks.push(Check::fail(
+                        "settings",
+                        format!("could not read the stored settings: {e:#}"),
+                    )),
                 }
             }
             (members, roles) => {
-                let e = members.err().or(roles.err()).map(|e| format!("{e:#}")).unwrap_or_default();
-                checks.push(Check::fail("space", format!("could not read the space's members and roles: {e}")));
+                let e = members
+                    .err()
+                    .or(roles.err())
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_default();
+                checks.push(Check::fail(
+                    "space",
+                    format!("could not read the space's members and roles: {e}"),
+                ));
             }
         }
         match colibri::events_token(&client, session).await {
             Ok(token) => {
                 let url = format!("wss://{}/xrpc/{}", cfg.events_host, events::EVENTS_NSID);
-                checks.push(doctor::probe_socket("events socket", &url, Some(&token), cfg.ca_file.as_deref()).await);
+                checks.push(
+                    doctor::probe_socket(
+                        "events socket",
+                        &url,
+                        Some(&token),
+                        cfg.ca_file.as_deref(),
+                    )
+                    .await,
+                );
             }
-            Err(e) => checks.push(Check::fail("events socket", format!("could not get an events token: {e:#}"))),
+            Err(e) => checks.push(Check::fail(
+                "events socket",
+                format!("could not get an events token: {e:#}"),
+            )),
         }
     }
-    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST").unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
-    checks.push(doctor::probe_socket("jetstream", &jetstream::subscribe_url(&host, None), None, cfg.ca_file.as_deref()).await);
+    let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST")
+        .unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
+    checks.push(
+        doctor::probe_socket(
+            "jetstream",
+            &jetstream::subscribe_url(&host, None),
+            None,
+            cfg.ca_file.as_deref(),
+        )
+        .await,
+    );
 
     println!("{}", doctor::format_report(&checks));
     if doctor::any_failed(&checks) {
@@ -2184,7 +2936,15 @@ async fn doctor_command() -> Result<()> {
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     match args.first().map(String::as_str) {
@@ -2194,69 +2954,73 @@ async fn settings_command(args: &[String]) -> Result<()> {
         },
         Some("set") => {
             let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
-            let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
+            let [_, role, list, flags @ ..] = args else {
+                bail!("{usage}")
+            };
             // Flags replace one field each. Anything not given keeps its stored value.
-            let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
-                space: cfg.space_did.clone(),
-                role_name: String::new(),
-                list: String::new(),
-                dids: vec![],
-                announce_channel: None,
-                welcome_channel: None,
-                farewell_channel: None,
-                log_channel: None,
-                log_message_channel: None,
-                log_member_channel: None,
-                log_join_channel: None,
-                log_server_channel: None,
-                log_ignore_channels: vec![],
-                log_ignore_members: vec![],
-                log_ignore_prefixes: vec![],
-                join_roles: vec![],
-                log_messages: false,
-                warn_threshold: None,
-                warn_action: None,
-                warn_tempban_secs: None,
-                warn_window_secs: None,
-                automod_ignore_channels: vec![],
-                automod_ignore_members: vec![],
-                automod_ignore_roles: vec![],
-                automod_ignore_moderators: false,
-                automod_caps: false,
-                automod_links: false,
-                automod_spam_max: None,
-                automod_duplicates: None,
-                automod_mentions: None,
-                automod_spam_window_secs: None,
-                commands: vec![],
-                welcome_message: None,
-                farewell_message: None,
-                ban_message: None,
-                sticky_roles: false,
-                sticky_role_blacklist: vec![],
-                automod_words: vec![],
-                automod_action: None,
-                triggers: vec![],
-                reaction_roles: vec![],
-                timed_roles: vec![],
-                repeaters: vec![],
-                feeds: vec![],
-                levels_enabled: false,
-                levels_xp_min: None,
-                levels_xp_max: None,
-                levels_cooldown_seconds: None,
-                levels_rewards: vec![],
-                levels_ignore_channels: vec![],
-                levels_ignore_roles: vec![],
-                levels_multipliers: vec![],
-                suggestions_channel: None,
-                suggestions_log_channel: None,
-                suggestions_anonymous: false,
-                reports_channel: None,
-                starboard_channel: None,
-                starboard_emoji: None,
-                starboard_threshold: None,
-            });
+            let mut stored = settings::get(&client, &session, &cfg.space_did)
+                .await?
+                .unwrap_or_else(|| settings::SpaceSettings {
+                    space: cfg.space_did.clone(),
+                    role_name: String::new(),
+                    list: String::new(),
+                    dids: vec![],
+                    announce_channel: None,
+                    welcome_channel: None,
+                    farewell_channel: None,
+                    log_channel: None,
+                    log_message_channel: None,
+                    log_member_channel: None,
+                    log_join_channel: None,
+                    log_server_channel: None,
+                    log_ignore_channels: vec![],
+                    log_ignore_members: vec![],
+                    log_ignore_prefixes: vec![],
+                    join_roles: vec![],
+                    log_messages: false,
+                    warn_threshold: None,
+                    warn_action: None,
+                    warn_tempban_secs: None,
+                    warn_window_secs: None,
+                    automod_ignore_channels: vec![],
+                    automod_ignore_members: vec![],
+                    automod_ignore_roles: vec![],
+                    automod_ignore_moderators: false,
+                    automod_caps: false,
+                    automod_links: false,
+                    automod_spam_max: None,
+                    automod_duplicates: None,
+                    automod_mentions: None,
+                    automod_spam_window_secs: None,
+                    commands: vec![],
+                    welcome_message: None,
+                    farewell_message: None,
+                    ban_message: None,
+                    sticky_roles: false,
+                    sticky_role_blacklist: vec![],
+                    automod_words: vec![],
+                    automod_action: None,
+                    triggers: vec![],
+                    reaction_roles: vec![],
+                    timed_roles: vec![],
+                    repeaters: vec![],
+                    feeds: vec![],
+                    levels_enabled: false,
+                    levels_xp_min: None,
+                    levels_xp_max: None,
+                    levels_cooldown_seconds: None,
+                    levels_rewards: vec![],
+                    levels_ignore_channels: vec![],
+                    levels_ignore_roles: vec![],
+                    levels_multipliers: vec![],
+                    suggestions_channel: None,
+                    suggestions_log_channel: None,
+                    suggestions_anonymous: false,
+                    reports_channel: None,
+                    starboard_channel: None,
+                    starboard_emoji: None,
+                    starboard_threshold: None,
+                });
             let mut rest = flags.iter();
             while let Some(flag) = rest.next() {
                 let value = rest.next().cloned();
@@ -2265,13 +3029,23 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     ("--welcome", Some(channel)) => stored.welcome_channel = Some(channel),
                     ("--welcome-message", Some(message)) => stored.welcome_message = Some(message),
                     ("--farewell", Some(channel)) => stored.farewell_channel = Some(channel),
-                    ("--farewell-message", Some(message)) => stored.farewell_message = Some(message),
+                    ("--farewell-message", Some(message)) => {
+                        stored.farewell_message = Some(message)
+                    }
                     ("--ban-message", Some(message)) => stored.ban_message = Some(message),
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
-                    ("--log-message-channel", Some(channel)) => stored.log_message_channel = Some(channel),
-                    ("--log-member-channel", Some(channel)) => stored.log_member_channel = Some(channel),
-                    ("--log-join-channel", Some(channel)) => stored.log_join_channel = Some(channel),
-                    ("--log-server-channel", Some(channel)) => stored.log_server_channel = Some(channel),
+                    ("--log-message-channel", Some(channel)) => {
+                        stored.log_message_channel = Some(channel)
+                    }
+                    ("--log-member-channel", Some(channel)) => {
+                        stored.log_member_channel = Some(channel)
+                    }
+                    ("--log-join-channel", Some(channel)) => {
+                        stored.log_join_channel = Some(channel)
+                    }
+                    ("--log-server-channel", Some(channel)) => {
+                        stored.log_server_channel = Some(channel)
+                    }
                     ("--automod-ignore-channel", Some(channel)) => {
                         if !stored.automod_ignore_channels.contains(&channel) {
                             stored.automod_ignore_channels.push(channel);
@@ -2287,7 +3061,11 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.automod_ignore_roles.push(role);
                         }
                     }
-                    ("--automod-ignore-moderators", Some(value)) => stored.automod_ignore_moderators = value.parse::<bool>().map_err(|_| anyhow!("--automod-ignore-moderators takes true or false"))?,
+                    ("--automod-ignore-moderators", Some(value)) => {
+                        stored.automod_ignore_moderators = value.parse::<bool>().map_err(|_| {
+                            anyhow!("--automod-ignore-moderators takes true or false")
+                        })?
+                    }
                     ("--log-ignore-channel", Some(channel)) => {
                         if !stored.log_ignore_channels.contains(&channel) {
                             stored.log_ignore_channels.push(channel);
@@ -2303,35 +3081,72 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.log_ignore_prefixes.push(prefix);
                         }
                     }
-                    ("--spam-max", Some(value)) => stored.automod_spam_max = Some(value.parse::<usize>().map_err(|_| anyhow!("--spam-max takes a number"))?),
+                    ("--spam-max", Some(value)) => {
+                        stored.automod_spam_max = Some(
+                            value
+                                .parse::<usize>()
+                                .map_err(|_| anyhow!("--spam-max takes a number"))?,
+                        )
+                    }
                     ("--automod-duplicates", Some(value)) => {
-                        let max: usize = value.parse().map_err(|_| anyhow!("--automod-duplicates takes a number (0 turns the rule off)"))?;
+                        let max: usize = value.parse().map_err(|_| {
+                            anyhow!("--automod-duplicates takes a number (0 turns the rule off)")
+                        })?;
                         stored.automod_duplicates = (max != 0).then_some(max);
                     }
                     ("--automod-mentions", Some(value)) => {
-                        let max: usize = value.parse().map_err(|_| anyhow!("--automod-mentions takes a number (0 turns the rule off)"))?;
+                        let max: usize = value.parse().map_err(|_| {
+                            anyhow!("--automod-mentions takes a number (0 turns the rule off)")
+                        })?;
                         stored.automod_mentions = (max != 0).then_some(max);
                     }
-                    ("--spam-window-secs", Some(value)) => stored.automod_spam_window_secs = Some(value.parse::<u64>().map_err(|_| anyhow!("--spam-window-secs takes a number"))?),
-                    ("--automod-caps", Some(value)) => stored.automod_caps = value.parse::<bool>().map_err(|_| anyhow!("--automod-caps takes true or false"))?,
-                    ("--automod-links", Some(value)) => stored.automod_links = value.parse::<bool>().map_err(|_| anyhow!("--automod-links takes true or false"))?,
-                    ("--log-messages", Some(value)) => stored.log_messages = value.parse::<bool>().map_err(|_| anyhow!("--log-messages takes true or false"))?,
+                    ("--spam-window-secs", Some(value)) => {
+                        stored.automod_spam_window_secs = Some(
+                            value
+                                .parse::<u64>()
+                                .map_err(|_| anyhow!("--spam-window-secs takes a number"))?,
+                        )
+                    }
+                    ("--automod-caps", Some(value)) => {
+                        stored.automod_caps = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--automod-caps takes true or false"))?
+                    }
+                    ("--automod-links", Some(value)) => {
+                        stored.automod_links = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--automod-links takes true or false"))?
+                    }
+                    ("--log-messages", Some(value)) => {
+                        stored.log_messages = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--log-messages takes true or false"))?
+                    }
                     ("--join-role", Some(name)) => {
                         if !stored.join_roles.contains(&name) {
                             stored.join_roles.push(name);
                         }
                     }
-                    ("--sticky-roles", Some(value)) => stored.sticky_roles = value.parse::<bool>().map_err(|_| anyhow!("--sticky-roles takes true or false"))?,
+                    ("--sticky-roles", Some(value)) => {
+                        stored.sticky_roles = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--sticky-roles takes true or false"))?
+                    }
                     ("--sticky-blacklist", Some(name)) => {
                         if !stored.sticky_role_blacklist.contains(&name) {
                             stored.sticky_role_blacklist.push(name);
                         }
                     }
                     ("--automod-action", Some(value)) => {
-                        stored.automod_action = Some(settings::AutomodAction::parse(&value).ok_or_else(|| anyhow!("--automod-action takes log, hide, warn, kick or ban"))?);
+                        stored.automod_action =
+                            Some(settings::AutomodAction::parse(&value).ok_or_else(|| {
+                                anyhow!("--automod-action takes log, hide, warn, kick or ban")
+                            })?);
                     }
                     ("--warn-threshold", Some(value)) => {
-                        let count = value.parse::<u32>().map_err(|_| anyhow!("--warn-threshold takes a number, or 0 to turn it off"))?;
+                        let count = value.parse::<u32>().map_err(|_| {
+                            anyhow!("--warn-threshold takes a number, or 0 to turn it off")
+                        })?;
                         if count == 0 {
                             stored.warn_threshold = None;
                             stored.warn_action = None;
@@ -2341,11 +3156,20 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         }
                     }
                     ("--warn-action", Some(value)) => {
-                        stored.warn_action = Some(settings::WarnAction::parse(&value).ok_or_else(|| anyhow!("--warn-action takes kick, ban or tempban"))?);
+                        stored.warn_action =
+                            Some(settings::WarnAction::parse(&value).ok_or_else(|| {
+                                anyhow!("--warn-action takes kick, ban or tempban")
+                            })?);
                     }
-                    ("--warn-tempban", Some(value)) => stored.warn_tempban_secs = Some(duration::parse_duration(&value)?),
+                    ("--warn-tempban", Some(value)) => {
+                        stored.warn_tempban_secs = Some(duration::parse_duration(&value)?)
+                    }
                     ("--warn-window", Some(value)) => {
-                        stored.warn_window_secs = if value == "0" { None } else { Some(duration::parse_duration(&value)?) };
+                        stored.warn_window_secs = if value == "0" {
+                            None
+                        } else {
+                            Some(duration::parse_duration(&value)?)
+                        };
                     }
                     ("--automod-word", Some(word)) => {
                         let word = word.trim().to_lowercase();
@@ -2354,32 +3178,44 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         }
                     }
                     ("--suggestions", Some(channel)) => stored.suggestions_channel = Some(channel),
-                    ("--suggestions-log", Some(channel)) => stored.suggestions_log_channel = Some(channel),
+                    ("--suggestions-log", Some(channel)) => {
+                        stored.suggestions_log_channel = Some(channel)
+                    }
                     ("--suggestions-anonymous", Some(value)) => {
-                        stored.suggestions_anonymous = value.parse::<bool>().map_err(|_| anyhow!("--suggestions-anonymous takes true or false"))?;
+                        stored.suggestions_anonymous = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--suggestions-anonymous takes true or false"))?;
                     }
                     ("--reports", Some(channel)) => stored.reports_channel = Some(channel),
                     ("--starboard", Some(channel)) => stored.starboard_channel = Some(channel),
                     ("--starboard-emoji", Some(emoji)) => stored.starboard_emoji = Some(emoji),
                     ("--starboard-threshold", Some(value)) => {
-                        let threshold: u64 = value.parse().map_err(|_| anyhow!("--starboard-threshold takes a whole number"))?;
+                        let threshold: u64 = value
+                            .parse()
+                            .map_err(|_| anyhow!("--starboard-threshold takes a whole number"))?;
                         if threshold == 0 {
                             bail!("--starboard-threshold must be at least 1");
                         }
                         stored.starboard_threshold = Some(threshold);
                     }
                     ("--levels", Some(value)) => {
-                        stored.levels_enabled = value.parse::<bool>().map_err(|_| anyhow!("--levels takes true or false"))?;
+                        stored.levels_enabled = value
+                            .parse::<bool>()
+                            .map_err(|_| anyhow!("--levels takes true or false"))?;
                     }
                     ("--levels-xp-min", Some(value)) => {
-                        let xp: u64 = value.parse().map_err(|_| anyhow!("--levels-xp-min takes a whole number"))?;
+                        let xp: u64 = value
+                            .parse()
+                            .map_err(|_| anyhow!("--levels-xp-min takes a whole number"))?;
                         if xp == 0 {
                             bail!("--levels-xp-min must be at least 1");
                         }
                         stored.levels_xp_min = Some(xp);
                     }
                     ("--levels-xp-max", Some(value)) => {
-                        let xp: u64 = value.parse().map_err(|_| anyhow!("--levels-xp-max takes a whole number"))?;
+                        let xp: u64 = value
+                            .parse()
+                            .map_err(|_| anyhow!("--levels-xp-max takes a whole number"))?;
                         if xp == 0 {
                             bail!("--levels-xp-max must be at least 1");
                         }
@@ -2395,13 +3231,23 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.levels_ignore_roles.push(role);
                         }
                     }
-                    ("--levels-multiplier-channel", Some(value)) | ("--levels-multiplier-role", Some(value)) => {
-                        let (target, raw) = value
-                            .rsplit_once('=')
-                            .ok_or_else(|| anyhow!("{flag} takes TARGET=PERCENT, for example {flag} Regulars=150"))?;
-                        let percent: u64 = raw.trim().parse().map_err(|_| anyhow!("{flag} percent must be a whole number from 10 to 500"))?;
+                    ("--levels-multiplier-channel", Some(value))
+                    | ("--levels-multiplier-role", Some(value)) => {
+                        let (target, raw) = value.rsplit_once('=').ok_or_else(|| {
+                            anyhow!("{flag} takes TARGET=PERCENT, for example {flag} Regulars=150")
+                        })?;
+                        let percent: u64 = raw.trim().parse().map_err(|_| {
+                            anyhow!("{flag} percent must be a whole number from 10 to 500")
+                        })?;
                         let by_channel = flag == "--levels-multiplier-channel";
-                        stored.levels_multipliers.retain(|m| if by_channel { m.channel.as_deref() != Some(target) } else { m.role.as_deref().map(str::to_lowercase) != Some(target.to_lowercase()) });
+                        stored.levels_multipliers.retain(|m| {
+                            if by_channel {
+                                m.channel.as_deref() != Some(target)
+                            } else {
+                                m.role.as_deref().map(str::to_lowercase)
+                                    != Some(target.to_lowercase())
+                            }
+                        });
                         stored.levels_multipliers.push(settings::LevelMultiplier {
                             channel: by_channel.then(|| target.to_string()),
                             role: (!by_channel).then(|| target.to_string()),
@@ -2409,7 +3255,9 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         });
                     }
                     ("--levels-cooldown", Some(value)) => {
-                        let seconds: u64 = value.parse().map_err(|_| anyhow!("--levels-cooldown takes a whole number of seconds"))?;
+                        let seconds: u64 = value.parse().map_err(|_| {
+                            anyhow!("--levels-cooldown takes a whole number of seconds")
+                        })?;
                         if seconds == 0 {
                             bail!("--levels-cooldown must be at least 1 second");
                         }
@@ -2418,8 +3266,16 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     _ => bail!("{usage}"),
                 }
             }
-            let list = if list.starts_with("at://") { list.clone() } else { bluesky::resolve_list_uri(&client, &cfg.bsky_api, list).await? };
-            let record = settings::SpaceSettings { role_name: role.clone(), list, ..stored };
+            let list = if list.starts_with("at://") {
+                list.clone()
+            } else {
+                bluesky::resolve_list_uri(&client, &cfg.bsky_api, list).await?
+            };
+            let record = settings::SpaceSettings {
+                role_name: role.clone(),
+                list,
+                ..stored
+            };
             match settings::put(&client, &session, &record).await? {
                 Write::Applied => log("stored settings for this space"),
                 Write::DryRun => log("[dry run] would store settings for this space"),
@@ -2526,24 +3382,29 @@ struct LevelRewardBinding {
 
 fn schedule_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_SCHEDULE_FILE").unwrap_or_else(|_| ".clyde-schedule.json".into()),
+        std::env::var("COLIBRI_BOT_SCHEDULE_FILE")
+            .unwrap_or_else(|_| ".clyde-schedule.json".into()),
     )
 }
 
 fn starboard_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_STARBOARD_FILE").unwrap_or_else(|_| ".clyde-starboard.json".into()),
+        std::env::var("COLIBRI_BOT_STARBOARD_FILE")
+            .unwrap_or_else(|_| ".clyde-starboard.json".into()),
     )
 }
 
 fn repeaters_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_REPEATERS_FILE").unwrap_or_else(|_| ".clyde-repeaters.json".into()),
+        std::env::var("COLIBRI_BOT_REPEATERS_FILE")
+            .unwrap_or_else(|_| ".clyde-repeaters.json".into()),
     )
 }
 
 fn feeds_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("COLIBRI_BOT_FEEDS_FILE").unwrap_or_else(|_| ".clyde-feeds.json".into()))
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_FEEDS_FILE").unwrap_or_else(|_| ".clyde-feeds.json".into()),
+    )
 }
 
 fn levels_path() -> std::path::PathBuf {
@@ -2557,29 +3418,52 @@ const BAN_GOODBYE_WINDOW: std::time::Duration = std::time::Duration::from_secs(6
 
 fn messages_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_MESSAGES_FILE").unwrap_or_else(|_| ".clyde-messages.json".into()),
+        std::env::var("COLIBRI_BOT_MESSAGES_FILE")
+            .unwrap_or_else(|_| ".clyde-messages.json".into()),
     )
 }
 
 impl Bot {
     fn role_label(&self, rkey: &str) -> String {
-        self.role_names.get(rkey).cloned().unwrap_or_else(|| rkey.to_string())
+        self.role_names
+            .get(rkey)
+            .cloned()
+            .unwrap_or_else(|| rkey.to_string())
     }
 
     /// Writes a log entry using the start-up logging config. Failures are logged, not fatal.
     async fn log_event(&self, entry: logging::LogEntry<'_>) {
         match logging::log_event(&self.client, &self.session, &self.logging, entry).await {
             Ok(Some(Write::Applied)) | Ok(None) => {}
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would log {}: {}", entry.category.as_str(), entry.line)),
-            Err(e) => log(&format!("could not write to the {} log channel: {e}", entry.category.as_str())),
+            Ok(Some(Write::DryRun)) => log(&format!(
+                "[dry run] would log {}: {}",
+                entry.category.as_str(),
+                entry.line
+            )),
+            Err(e) => log(&format!(
+                "could not write to the {} log channel: {e}",
+                entry.category.as_str()
+            )),
         }
     }
 
     /// Reads the list afresh and grants the role to every listed member who lacks it.
     async fn reconcile(&mut self) -> Result<Outcome> {
-        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
+        let listed: HashSet<String> =
+            bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri)
+                .await?
+                .into_iter()
+                .collect();
         log(&format!("listed {} member(s)", listed.len()));
-        let (outcome, members) = grant::reconcile_members(&self.client, &self.session, &self.space, &listed, &self.role_key, &log).await?;
+        let (outcome, members) = grant::reconcile_members(
+            &self.client,
+            &self.session,
+            &self.space,
+            &listed,
+            &self.role_key,
+            &log,
+        )
+        .await?;
         for member in members {
             self.member_roles.insert(member.did, member.roles);
         }
@@ -2589,13 +3473,19 @@ impl Bot {
 
     /// Grants join roles, the list role and remembered sticky roles to a member who has just joined.
     async fn on_join(&mut self, did: &str, roles: &[String]) -> Result<()> {
-        let listed: HashSet<String> = bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri).await?.into_iter().collect();
+        let listed: HashSet<String> =
+            bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri)
+                .await?
+                .into_iter()
+                .collect();
         let mut grants = self.join_role_keys.clone();
         if listed.contains(did) {
             grants.push(self.role_key.clone());
         }
         if self.sticky_enabled {
-            let saved = self.sticky.roles_for(&self.space, did, sticky::now_secs(), &self.sticky_blacklist);
+            let saved =
+                self.sticky
+                    .roles_for(&self.space, did, sticky::now_secs(), &self.sticky_blacklist);
             for key in saved {
                 if self.role_keys.contains(&key) && !grants.contains(&key) {
                     grants.push(key);
@@ -2603,7 +3493,15 @@ impl Bot {
             }
         }
         match grant::roles_after_join(roles, &grants) {
-            Some(next) => match colibri::set_member_roles(&self.client, &self.session, &self.space, did, &next).await? {
+            Some(next) => match colibri::set_member_roles(
+                &self.client,
+                &self.session,
+                &self.space,
+                did,
+                &next,
+            )
+            .await?
+            {
                 colibri::Write::Applied => {
                     log(&format!("role applied on join for {did}"));
                     self.member_roles.insert(did.to_string(), next);
@@ -2613,7 +3511,9 @@ impl Bot {
                         }
                     }
                 }
-                colibri::Write::DryRun => log(&format!("[dry run] would apply role on join for {did}")),
+                colibri::Write::DryRun => {
+                    log(&format!("[dry run] would apply role on join for {did}"))
+                }
             },
             None => {
                 self.member_roles.insert(did.to_string(), roles.to_vec());
@@ -2624,7 +3524,11 @@ impl Bot {
                 }
             }
         }
-        let effective = self.member_roles.get(did).cloned().unwrap_or_else(|| roles.to_vec());
+        let effective = self
+            .member_roles
+            .get(did)
+            .cloned()
+            .unwrap_or_else(|| roles.to_vec());
         let timed_roles = self.timed_roles.clone();
         let now = schedule::now_secs();
         for tr in timed_roles {
@@ -2632,7 +3536,10 @@ impl Bot {
                 continue;
             }
             if self.session.dry_run {
-                log(&format!("[dry run] would schedule role {} for {did} in {}s", tr.role_key, tr.delay_seconds));
+                log(&format!(
+                    "[dry run] would schedule role {} for {did} in {}s",
+                    tr.role_key, tr.delay_seconds
+                ));
                 continue;
             }
             let task = schedule::Task {
@@ -2640,12 +3547,20 @@ impl Bot {
                 due_at: now.saturating_add(tr.delay_seconds),
                 space: self.space.clone(),
                 subject: did.to_string(),
-                action: schedule::TaskAction::AddRole { role_key: tr.role_key.clone() },
+                action: schedule::TaskAction::AddRole {
+                    role_key: tr.role_key.clone(),
+                },
                 created_at: now,
             };
             match self.schedule.upsert(task) {
-                Ok(()) => log(&format!("scheduled role {} for {did} in {}s", tr.role_key, tr.delay_seconds)),
-                Err(e) => log(&format!("could not schedule role {} for {did}: {e}", tr.role_key)),
+                Ok(()) => log(&format!(
+                    "scheduled role {} for {did} in {}s",
+                    tr.role_key, tr.delay_seconds
+                )),
+                Err(e) => log(&format!(
+                    "could not schedule role {} for {did}: {e}",
+                    tr.role_key
+                )),
             }
         }
         Ok(())
@@ -2667,7 +3582,14 @@ async fn handle_reaction(
 }
 
 /// Applies reaction-role changes for a reaction event, preserving the full role set.
-async fn handle_reaction_role(bot: &mut Bot, channel: &str, actor: &str, emoji: &str, target_rkey: &str, added: bool) {
+async fn handle_reaction_role(
+    bot: &mut Bot,
+    channel: &str,
+    actor: &str,
+    emoji: &str,
+    target_rkey: &str,
+    added: bool,
+) {
     let matches = bot
         .reaction_bindings
         .iter()
@@ -2685,7 +3607,14 @@ async fn handle_reaction_role(bot: &mut Bot, channel: &str, actor: &str, emoji: 
     let Some(member) = members.into_iter().find(|m| m.did == actor) else {
         return;
     };
-    let Some(next) = reaction_roles::plan(&bot.reaction_bindings, channel, target_rkey, emoji, added, &member.roles) else {
+    let Some(next) = reaction_roles::plan(
+        &bot.reaction_bindings,
+        channel,
+        target_rkey,
+        emoji,
+        added,
+        &member.roles,
+    ) else {
         return;
     };
     match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, actor, &next).await {
@@ -2693,13 +3622,19 @@ async fn handle_reaction_role(bot: &mut Bot, channel: &str, actor: &str, emoji: 
             log(&format!("reaction role updated for {actor} in {channel}"));
             bot.member_roles.insert(actor.to_string(), next);
         }
-        Ok(Write::DryRun) => log(&format!("[dry run] would update reaction roles for {actor} in {channel}")),
+        Ok(Write::DryRun) => log(&format!(
+            "[dry run] would update reaction roles for {actor} in {channel}"
+        )),
         Err(e) => log(&format!("could not update reaction roles for {actor}: {e}")),
     }
 }
 
 /// Reads the source text of a starred message from cache, falling back to its record.
-async fn starboard_source_text(bot: &Bot, target: &colibri::MessageTarget, uri: &str) -> Option<String> {
+async fn starboard_source_text(
+    bot: &Bot,
+    target: &colibri::MessageTarget,
+    uri: &str,
+) -> Option<String> {
     if let Some(text) = bot.messages.get(uri).map(|m| m.text.clone()) {
         return Some(text);
     }
@@ -2713,7 +3648,13 @@ async fn starboard_source_text(bot: &Bot, target: &colibri::MessageTarget, uri: 
 }
 
 /// Adds, updates or removes a starboard entry after a star reaction changes.
-async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, target_did: &str, target_rkey: &str) {
+async fn handle_starboard_reaction(
+    bot: &mut Bot,
+    channel: &str,
+    emoji: &str,
+    target_did: &str,
+    target_rkey: &str,
+) {
     let Some(starboard_channel) = bot.starboard_channel.clone() else {
         return;
     };
@@ -2732,21 +3673,36 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
         author: target_did.to_string(),
         rkey: target_rkey.to_string(),
     };
-    let count = match colibri::reaction_count(&bot.client, &bot.session, &target, &bot.starboard_emoji).await {
-        Ok(count) => count,
-        Err(e) => {
-            log(&format!("could not count stars on {uri}: {e}"));
-            return;
-        }
-    };
-    match starboard::decide(count, bot.starboard_threshold, existing.as_ref().map(|e| e.count)) {
+    let count =
+        match colibri::reaction_count(&bot.client, &bot.session, &target, &bot.starboard_emoji)
+            .await
+        {
+            Ok(count) => count,
+            Err(e) => {
+                log(&format!("could not count stars on {uri}: {e}"));
+                return;
+            }
+        };
+    match starboard::decide(
+        count,
+        bot.starboard_threshold,
+        existing.as_ref().map(|e| e.count),
+    ) {
         starboard::Decision::None => {}
         starboard::Decision::Post { count } => {
             let Some(text) = starboard_source_text(bot, &target, &uri).await else {
                 return;
             };
-            let body = starboard::entry_text(&bot.starboard_emoji, count, target_did, channel, &text);
-            let posted = match colibri::post_message_ref(&bot.client, &bot.session, &starboard_channel, &body).await {
+            let body =
+                starboard::entry_text(&bot.starboard_emoji, count, target_did, channel, &text);
+            let posted = match colibri::post_message_ref(
+                &bot.client,
+                &bot.session,
+                &starboard_channel,
+                &body,
+            )
+            .await
+            {
                 Ok(posted) => posted,
                 Err(e) => {
                     log(&format!("could not post {uri} to the starboard: {e}"));
@@ -2754,7 +3710,10 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
                 }
             };
             match posted.write {
-                Write::DryRun => log(&format!("[dry run] would add a starboard entry for {uri} ({count} {})", bot.starboard_emoji)),
+                Write::DryRun => log(&format!(
+                    "[dry run] would add a starboard entry for {uri} ({count} {})",
+                    bot.starboard_emoji
+                )),
                 Write::Applied => {
                     let entry = starboard::Entry {
                         space: bot.space.clone(),
@@ -2768,7 +3727,10 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
                         count,
                     };
                     match bot.starboard.upsert(entry) {
-                        Ok(()) => log(&format!("starboard entry added for {uri} ({count} {})", bot.starboard_emoji)),
+                        Ok(()) => log(&format!(
+                            "starboard entry added for {uri} ({count} {})",
+                            bot.starboard_emoji
+                        )),
                         Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
                     }
                 }
@@ -2781,7 +3743,13 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
             let Some(text) = starboard_source_text(bot, &target, &uri).await else {
                 return;
             };
-            let body = starboard::entry_text(&bot.starboard_emoji, count, &entry.source_author, &entry.source_channel, &text);
+            let body = starboard::entry_text(
+                &bot.starboard_emoji,
+                count,
+                &entry.source_author,
+                &entry.source_channel,
+                &text,
+            );
             match colibri::update_message(
                 &bot.client,
                 &bot.session,
@@ -2796,12 +3764,20 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
                     let mut updated = entry;
                     updated.count = count;
                     match bot.starboard.upsert(updated) {
-                        Ok(()) => log(&format!("starboard entry updated for {uri} ({count} {})", bot.starboard_emoji)),
+                        Ok(()) => log(&format!(
+                            "starboard entry updated for {uri} ({count} {})",
+                            bot.starboard_emoji
+                        )),
                         Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
                     }
                 }
-                Ok(Write::DryRun) => log(&format!("[dry run] would update the starboard entry for {uri} ({count} {})", bot.starboard_emoji)),
-                Err(e) => log(&format!("could not update the starboard entry for {uri}: {e}")),
+                Ok(Write::DryRun) => log(&format!(
+                    "[dry run] would update the starboard entry for {uri} ({count} {})",
+                    bot.starboard_emoji
+                )),
+                Err(e) => log(&format!(
+                    "could not update the starboard entry for {uri}: {e}"
+                )),
             }
         }
         starboard::Decision::Remove => {
@@ -2815,17 +3791,39 @@ async fn handle_starboard_reaction(bot: &mut Bot, channel: &str, emoji: &str, ta
 
 /// Deletes the echoed message and drops its persistent mapping.
 async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) {
-    match colibri::delete_message(&bot.client, &bot.session, &entry.starboard_channel, &entry.starboard_rkey).await {
+    match colibri::delete_message(
+        &bot.client,
+        &bot.session,
+        &entry.starboard_channel,
+        &entry.starboard_rkey,
+    )
+    .await
+    {
         Ok(Write::Applied) => match bot.starboard.remove(&bot.space, &entry.source_uri) {
-            Ok(_) => log(&format!("starboard entry removed for {} ({reason})", entry.source_uri)),
-            Err(e) => log(&format!("could not remove starboard mapping for {}: {e}", entry.source_uri)),
+            Ok(_) => log(&format!(
+                "starboard entry removed for {} ({reason})",
+                entry.source_uri
+            )),
+            Err(e) => log(&format!(
+                "could not remove starboard mapping for {}: {e}",
+                entry.source_uri
+            )),
         },
-        Ok(Write::DryRun) => log(&format!("[dry run] would remove the starboard entry for {} ({reason})", entry.source_uri)),
+        Ok(Write::DryRun) => log(&format!(
+            "[dry run] would remove the starboard entry for {} ({reason})",
+            entry.source_uri
+        )),
         Err(e) if e.to_string().contains("RecordNotFound") => {
             let _ = bot.starboard.remove(&bot.space, &entry.source_uri);
-            log(&format!("starboard message for {} was already gone; mapping removed ({reason})", entry.source_uri));
+            log(&format!(
+                "starboard message for {} was already gone; mapping removed ({reason})",
+                entry.source_uri
+            ));
         }
-        Err(e) => log(&format!("could not remove the starboard entry for {}: {e}", entry.source_uri)),
+        Err(e) => log(&format!(
+            "could not remove the starboard entry for {}: {e}",
+            entry.source_uri
+        )),
     }
 }
 
@@ -2837,7 +3835,9 @@ async fn handle_suggestion(bot: &Bot, author: &str, idea: &str) {
     };
     let idea = idea.trim();
     if idea.is_empty() || idea.chars().count() > 1000 {
-        log(&format!("!suggest from {author} ignored: suggestion must be 1 to 1000 characters"));
+        log(&format!(
+            "!suggest from {author} ignored: suggestion must be 1 to 1000 characters"
+        ));
         return;
     }
     let body = if bot.suggestions_anonymous {
@@ -2860,12 +3860,20 @@ async fn handle_suggestion(bot: &Bot, author: &str, idea: &str) {
     };
     for emoji in ["👍", "👎"] {
         if let Err(e) = colibri::add_reaction(&bot.client, &bot.session, &target, emoji).await {
-            log(&format!("could not add a vote reaction to suggestion {}: {e}", posted.rkey));
+            log(&format!(
+                "could not add a vote reaction to suggestion {}: {e}",
+                posted.rkey
+            ));
         }
     }
     match posted.write {
-        Write::Applied => log(&format!("posted suggestion {} from {author} in {channel}", posted.rkey)),
-        Write::DryRun => log(&format!("[dry run] would post suggestion from {author} in {channel}")),
+        Write::Applied => log(&format!(
+            "posted suggestion {} from {author} in {channel}",
+            posted.rkey
+        )),
+        Write::DryRun => log(&format!(
+            "[dry run] would post suggestion from {author} in {channel}"
+        )),
     }
     let suggestion = suggestions::Suggestion {
         space: bot.space.clone(),
@@ -2883,7 +3891,11 @@ async fn handle_suggestion(bot: &Bot, author: &str, idea: &str) {
         Ok(Write::DryRun) => log(&format!("[dry run] would store suggestion {rkey}")),
         Err(e) => log(&format!("could not store suggestion for {author}: {e}")),
     }
-    if let Some(log_channel) = bot.suggestions_log_channel.as_ref().filter(|c| *c != channel) {
+    if let Some(log_channel) = bot
+        .suggestions_log_channel
+        .as_ref()
+        .filter(|c| *c != channel)
+    {
         let line = format!("suggestion {} from {author}: {idea}", posted.rkey);
         if let Err(e) = colibri::post_message(&bot.client, &bot.session, log_channel, &line).await {
             log(&format!("could not log suggestion {}: {e}", posted.rkey));
@@ -2913,13 +3925,22 @@ fn pending_reminders<'a>(bot: &'a Bot, did: &str) -> Vec<&'a schedule::Task> {
     bot.schedule
         .all()
         .iter()
-        .filter(|t| t.space == bot.space && t.subject == did && matches!(t.action, schedule::TaskAction::Remind { .. }))
+        .filter(|t| {
+            t.space == bot.space
+                && t.subject == did
+                && matches!(t.action, schedule::TaskAction::Remind { .. })
+        })
         .collect()
 }
 
 /// Handles `!remind`, `!reminders` and `!remind cancel`. Replies are public, so
 /// the listing shows IDs and times, not reminder text.
-async fn handle_reminder(bot: &mut Bot, channel: &str, author: &str, command: reminders::RemindCommand) {
+async fn handle_reminder(
+    bot: &mut Bot,
+    channel: &str,
+    author: &str,
+    command: reminders::RemindCommand,
+) {
     use reminders::RemindCommand as Cmd;
     let reply = match command {
         Cmd::Usage => reminders::REMIND_USAGE.to_string(),
@@ -2987,23 +4008,39 @@ async fn handle_reminder(bot: &mut Bot, channel: &str, author: &str, command: re
         }
     };
     if let Err(e) = colibri::post_message(&bot.client, &bot.session, channel, &reply).await {
-        log(&format!("could not reply to a reminder command from {author}: {e}"));
+        log(&format!(
+            "could not reply to a reminder command from {author}: {e}"
+        ));
     }
 }
 
 /// Handles `!poll`: posts the question with numbered reactions, and schedules
 /// the result when the poll has a duration.
-async fn handle_poll(bot: &mut Bot, channel: &str, author: &str, poll: Result<polls::Poll, String>) {
+async fn handle_poll(
+    bot: &mut Bot,
+    channel: &str,
+    author: &str,
+    poll: Result<polls::Poll, String>,
+) {
     let poll = match poll {
         Ok(poll) => poll,
         Err(e) => {
-            if let Err(post) = colibri::post_message(&bot.client, &bot.session, channel, &e.to_string()).await {
+            if let Err(post) =
+                colibri::post_message(&bot.client, &bot.session, channel, &e.to_string()).await
+            {
                 log(&format!("could not reply to a poll from {author}: {post}"));
             }
             return;
         }
     };
-    let posted = match colibri::post_message_ref(&bot.client, &bot.session, channel, &polls::poll_message(&poll)).await {
+    let posted = match colibri::post_message_ref(
+        &bot.client,
+        &bot.session,
+        channel,
+        &polls::poll_message(&poll),
+    )
+    .await
+    {
         Ok(posted) => posted,
         Err(e) => {
             log(&format!("could not post a poll from {author}: {e}"));
@@ -3017,18 +4054,33 @@ async fn handle_poll(bot: &mut Bot, channel: &str, author: &str, poll: Result<po
         rkey: posted.rkey.clone(),
     };
     for i in 0..poll.options.len() {
-        let Some(emoji) = polls::emoji_for(i) else { break };
+        let Some(emoji) = polls::emoji_for(i) else {
+            break;
+        };
         if let Err(e) = colibri::add_reaction(&bot.client, &bot.session, &target, emoji).await {
-            log(&format!("could not add poll reaction {emoji} to {}: {e}", posted.rkey));
+            log(&format!(
+                "could not add poll reaction {emoji} to {}: {e}",
+                posted.rkey
+            ));
         }
     }
     match posted.write {
-        Write::Applied => log(&format!("posted poll {} from {author} in {channel}", posted.rkey)),
-        Write::DryRun => log(&format!("[dry run] would post poll from {author} in {channel}")),
+        Write::Applied => log(&format!(
+            "posted poll {} from {author} in {channel}",
+            posted.rkey
+        )),
+        Write::DryRun => log(&format!(
+            "[dry run] would post poll from {author} in {channel}"
+        )),
     }
-    let Some(seconds) = poll.duration_secs else { return };
+    let Some(seconds) = poll.duration_secs else {
+        return;
+    };
     if bot.session.dry_run {
-        log(&format!("[dry run] would schedule the result of poll {}", posted.rkey));
+        log(&format!(
+            "[dry run] would schedule the result of poll {}",
+            posted.rkey
+        ));
         return;
     }
     let now = schedule::now_secs();
@@ -3047,7 +4099,10 @@ async fn handle_poll(bot: &mut Bot, channel: &str, author: &str, poll: Result<po
         created_at: now,
     };
     if let Err(e) = bot.schedule.upsert(task) {
-        log(&format!("could not schedule the result of poll {}: {e}", posted.rkey));
+        log(&format!(
+            "could not schedule the result of poll {}: {e}",
+            posted.rkey
+        ));
     }
 }
 
@@ -3060,7 +4115,14 @@ async fn fire_reminder(bot: &Bot, did: &str, channel: &str, text: &str) -> Resul
 }
 
 /// Counts the votes on a poll and posts the result in its channel.
-async fn finish_poll(bot: &Bot, channel: &str, rkey: &str, uri: &str, question: &str, options: &[String]) -> Result<()> {
+async fn finish_poll(
+    bot: &Bot,
+    channel: &str,
+    rkey: &str,
+    uri: &str,
+    question: &str,
+    options: &[String],
+) -> Result<()> {
     let target = colibri::MessageTarget {
         channel: channel.to_string(),
         uri: uri.to_string(),
@@ -3070,9 +4132,18 @@ async fn finish_poll(bot: &Bot, channel: &str, rkey: &str, uri: &str, question: 
     let mut counts = Vec::with_capacity(options.len());
     for i in 0..options.len() {
         let emoji = polls::emoji_for(i).context("a poll has more options than reactions")?;
-        counts.push(colibri::reaction_votes(&bot.client, &bot.session, &target, emoji, &bot.session.did).await?);
+        counts.push(
+            colibri::reaction_votes(&bot.client, &bot.session, &target, emoji, &bot.session.did)
+                .await?,
+        );
     }
-    colibri::post_message(&bot.client, &bot.session, channel, &polls::result_message(question, options, &counts)).await?;
+    colibri::post_message(
+        &bot.client,
+        &bot.session,
+        channel,
+        &polls::result_message(question, options, &counts),
+    )
+    .await?;
     log(&format!("posted the result of poll {rkey} in {channel}"));
     Ok(())
 }
@@ -3080,7 +4151,9 @@ async fn finish_poll(bot: &Bot, channel: &str, rkey: &str, uri: &str, question: 
 /// Handles `!report`: posts the report to the space's reports channel.
 async fn handle_report(bot: &Bot, author: &str, report: &reports::Report) {
     let Some(channel) = bot.reports_channel.as_ref() else {
-        log(&format!("!report from {author} ignored: no reports channel configured (use --reports CHANNEL)"));
+        log(&format!(
+            "!report from {author} ignored: no reports channel configured (use --reports CHANNEL)"
+        ));
         return;
     };
     if let Err(e) = report.validate() {
@@ -3090,7 +4163,9 @@ async fn handle_report(bot: &Bot, author: &str, report: &reports::Report) {
     let line = reports::report_line(author, report);
     match colibri::post_message(&bot.client, &bot.session, channel, &line).await {
         Ok(Write::Applied) => log(&format!("report from {author} posted in {channel}")),
-        Ok(Write::DryRun) => log(&format!("[dry run] would post a report from {author} in {channel}")),
+        Ok(Write::DryRun) => log(&format!(
+            "[dry run] would post a report from {author} in {channel}"
+        )),
         Err(e) => log(&format!("could not post a report from {author}: {e}")),
     }
 }
@@ -3103,7 +4178,10 @@ async fn award_message_xp(bot: &mut Bot, channel: &str, did: &str, text: &str) {
         return;
     }
     let roles = if bot.levels_controls.needs_roles() {
-        let (keys, all) = bot.role_cache.roles_of(&bot.client, &bot.session, &bot.space, did).await;
+        let (keys, all) = bot
+            .role_cache
+            .roles_of(&bot.client, &bot.session, &bot.space, did)
+            .await;
         commands::role_names_for(&keys, &all)
     } else {
         Vec::new()
@@ -3114,7 +4192,15 @@ async fn award_message_xp(bot: &mut Bot, channel: &str, did: &str, text: &str) {
     let now = schedule::now_secs();
     let seed = levels::seed(&bot.space, did, now);
     let persist = !bot.session.dry_run;
-    let award = match bot.levels_store.award_scaled(&bot.space, did, now, bot.levels_rules, seed, percent, persist) {
+    let award = match bot.levels_store.award_scaled(
+        &bot.space,
+        did,
+        now,
+        bot.levels_rules,
+        seed,
+        percent,
+        persist,
+    ) {
         Ok(Some(award)) => award,
         Ok(None) => return,
         Err(e) => {
@@ -3146,12 +4232,16 @@ async fn grant_level_rewards(bot: &mut Bot, did: &str, rewards: &[LevelRewardBin
     let members = match colibri::list_members(&bot.client, &bot.session, &bot.space).await {
         Ok(members) => members,
         Err(e) => {
-            log(&format!("could not read members to grant a level reward to {did}: {e}"));
+            log(&format!(
+                "could not read members to grant a level reward to {did}: {e}"
+            ));
             return;
         }
     };
     let Some(member) = members.into_iter().find(|m| m.did == did) else {
-        log(&format!("{did} is no longer in the space; skipping level {level} reward"));
+        log(&format!(
+            "{did} is no longer in the space; skipping level {level} reward"
+        ));
         return;
     };
     let missing: Vec<String> = rewards
@@ -3176,12 +4266,16 @@ async fn grant_level_rewards(bot: &mut Bot, did: &str, rewards: &[LevelRewardBin
     match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, did, &next).await {
         Ok(Write::Applied) => {
             bot.member_roles.insert(did.to_string(), next);
-            log(&format!("granted level {level} reward role(s) {role_list} to {did}"));
+            log(&format!(
+                "granted level {level} reward role(s) {role_list} to {did}"
+            ));
         }
         Ok(Write::DryRun) => log(&format!(
             "[dry run] would grant level {level} reward role(s) {role_list} to {did}"
         )),
-        Err(e) => log(&format!("could not grant level {level} reward role(s) {role_list} to {did}: {e}")),
+        Err(e) => log(&format!(
+            "could not grant level {level} reward role(s) {role_list} to {did}: {e}"
+        )),
     }
 }
 
@@ -3193,29 +4287,61 @@ async fn run_due_tasks(bot: &mut Bot) {
             continue;
         }
         if bot.session.dry_run {
-            log(&format!("[dry run] would run scheduled task {}: {} for {}", task.id, task.action.label(), task.subject));
+            log(&format!(
+                "[dry run] would run scheduled task {}: {} for {}",
+                task.id,
+                task.action.label(),
+                task.subject
+            ));
             continue;
         }
         let outcome: Result<()> = match task.action.clone() {
-            schedule::TaskAction::Unban => colibri::unban(&bot.client, &bot.session, &bot.space, &task.subject, Some("temporary ban expired"))
-                .await
-                .map(|_| ()),
-            schedule::TaskAction::AddRole { role_key } => apply_scheduled_role(bot, &task, &role_key, true).await,
-            schedule::TaskAction::RemoveRole { role_key } => apply_scheduled_role(bot, &task, &role_key, false).await,
-            schedule::TaskAction::Remind { channel, text, .. } => fire_reminder(bot, &task.subject, &channel, &text).await,
-            schedule::TaskAction::PollResult { channel, rkey, uri, question, options } => {
-                finish_poll(bot, &channel, &rkey, &uri, &question, &options).await
+            schedule::TaskAction::Unban => colibri::unban(
+                &bot.client,
+                &bot.session,
+                &bot.space,
+                &task.subject,
+                Some("temporary ban expired"),
+            )
+            .await
+            .map(|_| ()),
+            schedule::TaskAction::AddRole { role_key } => {
+                apply_scheduled_role(bot, &task, &role_key, true).await
             }
+            schedule::TaskAction::RemoveRole { role_key } => {
+                apply_scheduled_role(bot, &task, &role_key, false).await
+            }
+            schedule::TaskAction::Remind { channel, text, .. } => {
+                fire_reminder(bot, &task.subject, &channel, &text).await
+            }
+            schedule::TaskAction::PollResult {
+                channel,
+                rkey,
+                uri,
+                question,
+                options,
+            } => finish_poll(bot, &channel, &rkey, &uri, &question, &options).await,
         };
         match outcome {
             Ok(()) => {
                 if let Err(e) = bot.schedule.remove(&task.id) {
-                    log(&format!("could not remove finished scheduled task {}: {e}", task.id));
+                    log(&format!(
+                        "could not remove finished scheduled task {}: {e}",
+                        task.id
+                    ));
                 } else {
-                    log(&format!("ran scheduled task {}: {} for {}", task.id, task.action.label(), task.subject));
+                    log(&format!(
+                        "ran scheduled task {}: {} for {}",
+                        task.id,
+                        task.action.label(),
+                        task.subject
+                    ));
                 }
             }
-            Err(e) => log(&format!("scheduled task {} failed for {}: {e}", task.id, task.subject)),
+            Err(e) => log(&format!(
+                "scheduled task {} failed for {}: {e}",
+                task.id, task.subject
+            )),
         }
     }
 }
@@ -3233,8 +4359,14 @@ async fn run_due_repeaters(bot: &mut Bot) {
         let now = schedule::now_secs();
         if !repeater.enabled {
             if !bot.session.dry_run {
-                if let Err(e) = bot.repeater_state.advance(&bot.space, &repeater.name, now, true) {
-                    log(&format!("could not advance disabled repeater {}: {e}", repeater.name));
+                if let Err(e) = bot
+                    .repeater_state
+                    .advance(&bot.space, &repeater.name, now, true)
+                {
+                    log(&format!(
+                        "could not advance disabled repeater {}: {e}",
+                        repeater.name
+                    ));
                 }
             }
             continue;
@@ -3255,18 +4387,45 @@ async fn run_due_repeaters(bot: &mut Bot) {
         let result = if facets.is_empty() {
             colibri::post_message(&bot.client, &bot.session, &repeater.channel, &text).await
         } else {
-            colibri::post_message_with_facets(&bot.client, &bot.session, &repeater.channel, &text, &facets).await
+            colibri::post_message_with_facets(
+                &bot.client,
+                &bot.session,
+                &repeater.channel,
+                &text,
+                &facets,
+            )
+            .await
         };
         match result {
-            Ok(Write::Applied) => match bot.repeater_state.mark_posted(&bot.space, &repeater.name, now, true) {
-                Ok(()) => log(&format!("posted repeater {} in {}", repeater.name, repeater.channel)),
-                Err(e) => log(&format!("posted repeater {} but could not save its next run: {e}", repeater.name)),
-            },
-            Ok(Write::DryRun) => {
-                if let Err(e) = bot.repeater_state.mark_posted(&bot.space, &repeater.name, now, false) {
-                    log(&format!("could not advance repeater {} state: {e}", repeater.name));
+            Ok(Write::Applied) => {
+                match bot
+                    .repeater_state
+                    .mark_posted(&bot.space, &repeater.name, now, true)
+                {
+                    Ok(()) => log(&format!(
+                        "posted repeater {} in {}",
+                        repeater.name, repeater.channel
+                    )),
+                    Err(e) => log(&format!(
+                        "posted repeater {} but could not save its next run: {e}",
+                        repeater.name
+                    )),
                 }
-                log(&format!("[dry run] would post repeater {} in {}", repeater.name, repeater.channel));
+            }
+            Ok(Write::DryRun) => {
+                if let Err(e) =
+                    bot.repeater_state
+                        .mark_posted(&bot.space, &repeater.name, now, false)
+                {
+                    log(&format!(
+                        "could not advance repeater {} state: {e}",
+                        repeater.name
+                    ));
+                }
+                log(&format!(
+                    "[dry run] would post repeater {} in {}",
+                    repeater.name, repeater.channel
+                ));
             }
             Err(e) => log(&format!("could not post repeater {}: {e}", repeater.name)),
         }
@@ -3295,32 +4454,48 @@ async fn poll_rss_feed(bot: &mut Bot, feed: &settings::Feed) {
         Ok(response) => match response.error_for_status() {
             Ok(response) => response,
             Err(e) => {
-                log(&format!("could not fetch feed {} from {}: {e}", feed.name, feed.source));
+                log(&format!(
+                    "could not fetch feed {} from {}: {e}",
+                    feed.name, feed.source
+                ));
                 return;
             }
         },
         Err(e) => {
-            log(&format!("could not fetch feed {} from {}: {e}", feed.name, feed.source));
+            log(&format!(
+                "could not fetch feed {} from {}: {e}",
+                feed.name, feed.source
+            ));
             return;
         }
     };
     let body = match response.text().await {
         Ok(body) => body,
         Err(e) => {
-            log(&format!("could not read feed {} from {}: {e}", feed.name, feed.source));
+            log(&format!(
+                "could not read feed {} from {}: {e}",
+                feed.name, feed.source
+            ));
             return;
         }
     };
     let parsed = match feeds::parse_feed(&body) {
         Ok(parsed) => parsed,
         Err(e) => {
-            log(&format!("could not parse feed {} from {}: {e}", feed.name, feed.source));
+            log(&format!(
+                "could not parse feed {} from {}: {e}",
+                feed.name, feed.source
+            ));
             return;
         }
     };
     let persist = !bot.session.dry_run;
     if bot.feed_state.get(&bot.space, &feed.name).is_none() {
-        let ids: Vec<String> = parsed.entries.iter().map(|entry| entry.id.clone()).collect();
+        let ids: Vec<String> = parsed
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
         match bot.feed_state.seed(&bot.space, &feed.name, &ids, persist) {
             Ok(()) => log(&format!(
                 "seeded {} existing item(s) for feed {} from {}",
@@ -3339,44 +4514,82 @@ async fn poll_rss_feed(bot: &mut Bot, feed: &settings::Feed) {
         }
         let text = feeds::format_entry(entry, mention.as_deref());
         match colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await {
-            Ok(Write::Applied) => match bot.feed_state.mark_seen(&bot.space, &feed.name, &entry.id, true) {
-                Ok(_) => log(&format!("posted feed item {} from {} in {}", entry.id, feed.name, feed.channel)),
+            Ok(Write::Applied) => match bot
+                .feed_state
+                .mark_seen(&bot.space, &feed.name, &entry.id, true)
+            {
+                Ok(_) => log(&format!(
+                    "posted feed item {} from {} in {}",
+                    entry.id, feed.name, feed.channel
+                )),
                 Err(e) => log(&format!(
                     "posted feed item {} from {} but could not save feed state: {e}",
                     entry.id, feed.name
                 )),
             },
             Ok(Write::DryRun) => {
-                if let Err(e) = bot.feed_state.mark_seen(&bot.space, &feed.name, &entry.id, false) {
-                    log(&format!("could not update feed state for {}: {e}", feed.name));
+                if let Err(e) = bot
+                    .feed_state
+                    .mark_seen(&bot.space, &feed.name, &entry.id, false)
+                {
+                    log(&format!(
+                        "could not update feed state for {}: {e}",
+                        feed.name
+                    ));
                 }
-                log(&format!("[dry run] would post feed item {} from {} in {}", entry.id, feed.name, feed.channel));
+                log(&format!(
+                    "[dry run] would post feed item {} from {} in {}",
+                    entry.id, feed.name, feed.channel
+                ));
             }
-            Err(e) => log(&format!("could not post feed item {} from {}: {e}", entry.id, feed.name)),
+            Err(e) => log(&format!(
+                "could not post feed item {} from {}: {e}",
+                entry.id, feed.name
+            )),
         }
     }
 }
 
 /// Applies an add-role or remove-role task while preserving the member's other roles.
-async fn apply_scheduled_role(bot: &mut Bot, task: &schedule::Task, role_key: &str, grant_role: bool) -> Result<()> {
+async fn apply_scheduled_role(
+    bot: &mut Bot,
+    task: &schedule::Task,
+    role_key: &str,
+    grant_role: bool,
+) -> Result<()> {
     let members = colibri::list_members(&bot.client, &bot.session, &bot.space).await?;
     let Some(member) = members.into_iter().find(|m| m.did == task.subject) else {
-        log(&format!("{} is no longer in the space; dropping scheduled task {}", task.subject, task.id));
+        log(&format!(
+            "{} is no longer in the space; dropping scheduled task {}",
+            task.subject, task.id
+        ));
         return Ok(());
     };
     let next = if grant_role {
         grant::roles_after_join(&member.roles, &[role_key.to_string()])
     } else if member.roles.iter().any(|r| r == role_key) {
-        Some(member.roles.iter().filter(|r| r.as_str() != role_key).cloned().collect())
+        Some(
+            member
+                .roles
+                .iter()
+                .filter(|r| r.as_str() != role_key)
+                .cloned()
+                .collect(),
+        )
     } else {
         None
     };
     if let Some(next) = next {
-        match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, &task.subject, &next).await? {
+        match colibri::set_member_roles(&bot.client, &bot.session, &bot.space, &task.subject, &next)
+            .await?
+        {
             Write::Applied => {
                 bot.member_roles.insert(task.subject.clone(), next);
             }
-            Write::DryRun => log(&format!("[dry run] would apply scheduled task {} for {}", task.id, task.subject)),
+            Write::DryRun => log(&format!(
+                "[dry run] would apply scheduled task {} for {}",
+                task.id, task.subject
+            )),
         }
     }
     Ok(())
@@ -3415,7 +4628,14 @@ async fn post_command_reply(
     }
 }
 
-async fn post_rendered_reply(state: &CommandState<'_>, channel: &str, author: &str, what: &str, rendered: &str, rich: bool) {
+async fn post_rendered_reply(
+    state: &CommandState<'_>,
+    channel: &str,
+    author: &str,
+    what: &str,
+    rendered: &str,
+    rich: bool,
+) {
     if rich {
         let parsed = richtext::parse(rendered);
         let facets = parsed.facets_json();
@@ -3426,7 +4646,12 @@ async fn post_rendered_reply(state: &CommandState<'_>, channel: &str, author: &s
 }
 
 /// Fetches the extra data a reply template needs and renders it.
-async fn render_command_reply(state: &CommandState<'_>, channel: &str, author: &str, template: &str) -> String {
+async fn render_command_reply(
+    state: &CommandState<'_>,
+    channel: &str,
+    author: &str,
+    template: &str,
+) -> String {
     let needs = commands::reply_needs(template);
     let mut data = commands::ReplyData::default();
     let mut members: Option<Vec<colibri::Member>> = None;
@@ -3445,7 +4670,11 @@ async fn render_command_reply(state: &CommandState<'_>, channel: &str, author: &
     }
     if needs.author_roles {
         if let (Some(members), Some(roles)) = (&members, &roles) {
-            let keys = members.iter().find(|m| m.did == author).map(|m| m.roles.as_slice()).unwrap_or(&[]);
+            let keys = members
+                .iter()
+                .find(|m| m.did == author)
+                .map(|m| m.roles.as_slice())
+                .unwrap_or(&[]);
             data.author_roles = Some(commands::role_names_for(keys, roles));
         }
     }
@@ -3484,10 +4713,20 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
     }
     if let Some(command) = utility::parse(text) {
         match run_utility_command(state, author, command).await {
-            Ok(reply) => post_command_reply(state, channel, author, "a utility command", &reply, &[]).await,
+            Ok(reply) => {
+                post_command_reply(state, channel, author, "a utility command", &reply, &[]).await
+            }
             Err(e) => {
                 log(&format!("utility command from {author} failed: {e}"));
-                post_command_reply(state, channel, author, "a utility command", &format!("Command failed: {e}"), &[]).await;
+                post_command_reply(
+                    state,
+                    channel,
+                    author,
+                    "a utility command",
+                    &format!("Command failed: {e}"),
+                    &[],
+                )
+                .await;
             }
         }
         return;
@@ -3506,8 +4745,11 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
             let roles = colibri::list_roles(state.client, state.session, state.space).await;
             match (members, roles) {
                 (Ok(members), Ok(roles)) => {
-                    let author_roles =
-                        members.iter().find(|m| m.did == author).map(|m| m.roles.clone()).unwrap_or_default();
+                    let author_roles = members
+                        .iter()
+                        .find(|m| m.did == author)
+                        .map(|m| m.roles.clone())
+                        .unwrap_or_default();
                     role_info = Some((author_roles, roles));
                 }
                 (Err(e), _) | (_, Err(e)) => {
@@ -3529,15 +4771,25 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
     }
 }
 
-async fn run_utility_command(state: &CommandState<'_>, author: &str, command: utility::UtilityCommand) -> Result<String> {
+async fn run_utility_command(
+    state: &CommandState<'_>,
+    author: &str,
+    command: utility::UtilityCommand,
+) -> Result<String> {
     use utility::UtilityCommand as Cmd;
     match command {
         Cmd::Ping => Ok("Pong!".into()),
         Cmd::Help => Ok(utility::help_text(state.commands)),
-        Cmd::Source => Ok(utility::source_text(env!("CARGO_PKG_VERSION"), option_env!("CLYDE_COMMIT"))),
+        Cmd::Source => Ok(utility::source_text(
+            env!("CARGO_PKG_VERSION"),
+            option_env!("CLYDE_COMMIT"),
+        )),
         Cmd::TestGreet { target } => {
             let did = target.as_deref().unwrap_or(author);
-            Ok(format!("Test welcome: {}", welcome::preview(state.space, state.welcome_message, did)))
+            Ok(format!(
+                "Test welcome: {}",
+                welcome::preview(state.space, state.welcome_message, did)
+            ))
         }
         Cmd::Roles => {
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
@@ -3556,14 +4808,20 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
             let channels = colibri::text_channels(state.client, state.session, state.space).await?;
-            Ok(utility::format_space_info(state.space, members.len(), roles.len(), channels.len()))
+            Ok(utility::format_space_info(
+                state.space,
+                members.len(),
+                roles.len(),
+                channels.len(),
+            ))
         }
         Cmd::RoleList { target } => {
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             match target {
                 None => Ok(utility::format_roles(&roles)),
                 Some(did) => {
-                    let members = colibri::list_members(state.client, state.session, state.space).await?;
+                    let members =
+                        colibri::list_members(state.client, state.session, state.space).await?;
                     Ok(match members.iter().find(|m| m.did == did) {
                         Some(member) => utility::format_member_info(&did, &member.roles, &roles),
                         None => format!("{did} is not a member of this space."),
@@ -3571,7 +4829,11 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
                 }
             }
         }
-        Cmd::RoleChange { action, target, roles } => {
+        Cmd::RoleChange {
+            action,
+            target,
+            roles,
+        } => {
             let all_roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
             let Some(caller) = members.iter().find(|m| m.did == author) else {
@@ -3595,7 +4857,8 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
                 target_roles: &target_member.roles,
                 all_roles: &all_roles,
             };
-            let plan = match utility::apply_role_plan(&target_member.roles, &add, &remove, &context) {
+            let plan = match utility::apply_role_plan(&target_member.roles, &add, &remove, &context)
+            {
                 Ok(plan) => plan,
                 Err(e) => return Ok(e),
             };
@@ -3603,9 +4866,19 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
                 return Ok(format!("No role changes needed for {target}."));
             }
             let summary = utility::format_role_change(&plan);
-            match colibri::set_member_roles(state.client, state.session, state.space, &target, &plan.next).await {
+            match colibri::set_member_roles(
+                state.client,
+                state.session,
+                state.space,
+                &target,
+                &plan.next,
+            )
+            .await
+            {
                 Ok(Write::Applied) => Ok(format!("Updated roles for {target}: {summary}")),
-                Ok(Write::DryRun) => Ok(format!("[dry run] Would update roles for {target}: {summary}")),
+                Ok(Write::DryRun) => Ok(format!(
+                    "[dry run] Would update roles for {target}: {summary}"
+                )),
                 Err(e) => Ok(format!("Could not update roles for {target}: {e}")),
             }
         }
@@ -3624,7 +4897,11 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
             if !state.levels_enabled {
                 return Ok("Levels are disabled in this space.".into());
             }
-            Ok(levels::leaderboard_reply(state.levels_store, state.space, levels::LEADERBOARD_LIMIT))
+            Ok(levels::leaderboard_reply(
+                state.levels_store,
+                state.space,
+                levels::LEADERBOARD_LIMIT,
+            ))
         }
     }
 }
@@ -3632,7 +4909,15 @@ async fn run_utility_command(state: &CommandState<'_>, author: &str, command: ut
 async fn run() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    let mut session = colibri::login(
+        &client,
+        &cfg.bot_identifier,
+        &cfg.bot_password,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+    )
+    .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     if cfg.dry_run {
@@ -3648,23 +4933,45 @@ async fn run() -> Result<()> {
         match colibri::join(&client, &session, &space, &code).await {
             Ok(colibri::Write::Applied) => log("joined the space with the invite"),
             Ok(colibri::Write::DryRun) => log("[dry run] would join the space with the invite"),
-            Err(e) if e.to_string().contains("AlreadyMember") => log("already a member of the space"),
+            Err(e) if e.to_string().contains("AlreadyMember") => {
+                log("already a member of the space")
+            }
             Err(e) => return Err(e),
         }
     }
 
     // A stored per-space settings record overrides the environment's role and list.
     let stored = settings::get(&client, &session, &space).await?;
-    let reaction_binding_settings = stored.as_ref().map(|s| s.reaction_roles.clone()).unwrap_or_default();
-    let timed_role_settings = stored.as_ref().map(|s| s.timed_roles.clone()).unwrap_or_default();
-    let repeater_settings = stored.as_ref().map(|s| s.repeaters.clone()).unwrap_or_default();
+    let reaction_binding_settings = stored
+        .as_ref()
+        .map(|s| s.reaction_roles.clone())
+        .unwrap_or_default();
+    let timed_role_settings = stored
+        .as_ref()
+        .map(|s| s.timed_roles.clone())
+        .unwrap_or_default();
+    let repeater_settings = stored
+        .as_ref()
+        .map(|s| s.repeaters.clone())
+        .unwrap_or_default();
     let feed_settings = stored.as_ref().map(|s| s.feeds.clone()).unwrap_or_default();
     let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
-    let levels_rules = stored.as_ref().map(|s| s.levels_rules()).unwrap_or_default();
-    let levels_controls = stored.as_ref().map(|s| s.levels_controls()).unwrap_or_default();
-    let levels_reward_settings = stored.as_ref().map(|s| s.levels_rewards.clone()).unwrap_or_default();
+    let levels_rules = stored
+        .as_ref()
+        .map(|s| s.levels_rules())
+        .unwrap_or_default();
+    let levels_controls = stored
+        .as_ref()
+        .map(|s| s.levels_controls())
+        .unwrap_or_default();
+    let levels_reward_settings = stored
+        .as_ref()
+        .map(|s| s.levels_rewards.clone())
+        .unwrap_or_default();
     let suggestions_channel = stored.as_ref().and_then(|s| s.suggestions_channel.clone());
-    let suggestions_log_channel = stored.as_ref().and_then(|s| s.suggestions_log_channel.clone());
+    let suggestions_log_channel = stored
+        .as_ref()
+        .and_then(|s| s.suggestions_log_channel.clone());
     let suggestions_anonymous = stored.as_ref().is_some_and(|s| s.suggestions_anonymous);
     let reports_channel = stored.as_ref().and_then(|s| s.reports_channel.clone());
     let starboard_channel = stored.as_ref().and_then(|s| s.starboard_channel.clone());
@@ -3676,25 +4983,50 @@ async fn run() -> Result<()> {
         .as_ref()
         .map(|s| s.starboard_threshold())
         .unwrap_or(starboard::DEFAULT_THRESHOLD);
-    let commands = stored.as_ref().map(|s| s.commands.clone()).unwrap_or_default();
-    let triggers = stored.as_ref().map(|s| s.triggers.clone()).unwrap_or_default();
+    let commands = stored
+        .as_ref()
+        .map(|s| s.commands.clone())
+        .unwrap_or_default();
+    let triggers = stored
+        .as_ref()
+        .map(|s| s.triggers.clone())
+        .unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
-    let join_role_names = stored.as_ref().map(|s| s.join_roles.clone()).unwrap_or_default();
-    let log_config = stored.as_ref().map(logging::LogConfig::from_settings).unwrap_or_default();
+    let join_role_names = stored
+        .as_ref()
+        .map(|s| s.join_roles.clone())
+        .unwrap_or_default();
+    let log_config = stored
+        .as_ref()
+        .map(logging::LogConfig::from_settings)
+        .unwrap_or_default();
     let sticky_enabled = stored.as_ref().is_some_and(|s| s.sticky_roles);
-    let sticky_blacklist_names = stored.as_ref().map(|s| s.sticky_role_blacklist.clone()).unwrap_or_default();
+    let sticky_blacklist_names = stored
+        .as_ref()
+        .map(|s| s.sticky_role_blacklist.clone())
+        .unwrap_or_default();
     let (role_name, list) = match stored {
         Some(stored) => {
-            log(&format!("using stored settings for this space (role \"{}\")", stored.role_name));
+            log(&format!(
+                "using stored settings for this space (role \"{}\")",
+                stored.role_name
+            ));
             (stored.role_name, stored.list)
         }
         None => (cfg.role_name.clone(), cfg.list.clone()),
     };
-    let (channels, channel_names) = colibri::text_channels_with_names(&client, &session, &space).await?;
+    let (channels, channel_names) =
+        colibri::text_channels_with_names(&client, &session, &space).await?;
     let roles = colibri::list_roles(&client, &session, &space).await?;
-    let role_names: HashMap<String, String> = roles.iter().map(|r| (r.rkey.clone(), r.name.clone())).collect();
+    let role_names: HashMap<String, String> = roles
+        .iter()
+        .map(|r| (r.rkey.clone(), r.name.clone()))
+        .collect();
     let role_key = grant::find_role_key(&roles, &role_name)?;
-    let join_role_keys = join_role_names.iter().map(|n| grant::find_role_key(&roles, n)).collect::<Result<Vec<_>>>()?;
+    let join_role_keys = join_role_names
+        .iter()
+        .map(|n| grant::find_role_key(&roles, n))
+        .collect::<Result<Vec<_>>>()?;
     let role_keys: HashSet<String> = roles.iter().map(|r| r.rkey.clone()).collect();
     let mut sticky_blacklist = HashSet::new();
     for name in &sticky_blacklist_names {
@@ -3721,7 +5053,10 @@ async fn run() -> Result<()> {
     let mut timed_roles = Vec::new();
     for tr in &timed_role_settings {
         match grant::find_role_key(&roles, &tr.role) {
-            Ok(role_key) => timed_roles.push(TimedRoleBinding { role_key, delay_seconds: tr.delay_seconds }),
+            Ok(role_key) => timed_roles.push(TimedRoleBinding {
+                role_key,
+                delay_seconds: tr.delay_seconds,
+            }),
             Err(e) => log(&format!("timed role {} ignored: {e}", tr.role)),
         }
     }
@@ -3733,40 +5068,67 @@ async fn run() -> Result<()> {
                 role_key,
                 role_name: reward.role.clone(),
             }),
-            Err(e) => log(&format!("level {} reward role {} ignored: {e}", reward.level, reward.role)),
+            Err(e) => log(&format!(
+                "level {} reward role {} ignored: {e}",
+                reward.level, reward.role
+            )),
         }
     }
     level_rewards.sort_by_key(|reward| reward.level);
     let list_uri = bluesky::resolve_list_uri(&client, &cfg.bsky_api, &list).await?;
     if !reaction_bindings.is_empty() {
-        log(&format!("{} reaction role binding(s) loaded; restart clyde to pick up changes", reaction_bindings.len()));
+        log(&format!(
+            "{} reaction role binding(s) loaded; restart clyde to pick up changes",
+            reaction_bindings.len()
+        ));
     }
     if !timed_roles.is_empty() {
-        log(&format!("{} timed join role(s) loaded; restart clyde to pick up changes", timed_roles.len()));
+        log(&format!(
+            "{} timed join role(s) loaded; restart clyde to pick up changes",
+            timed_roles.len()
+        ));
     }
     if !repeater_settings.is_empty() {
-        log(&format!("{} repeater(s) loaded; restart clyde to pick up changes", repeater_settings.len()));
+        log(&format!(
+            "{} repeater(s) loaded; restart clyde to pick up changes",
+            repeater_settings.len()
+        ));
     }
     if !feed_settings.is_empty() {
-        log(&format!("{} feed subscription(s) loaded; restart clyde to pick up changes", feed_settings.len()));
+        log(&format!(
+            "{} feed subscription(s) loaded; restart clyde to pick up changes",
+            feed_settings.len()
+        ));
     }
     if levels_enabled {
         log(&format!(
             "levels enabled: {}..={} XP every {}s, {} reward(s); restart clyde to pick up changes",
-            levels_rules.xp_min, levels_rules.xp_max, levels_rules.cooldown_seconds, level_rewards.len()
+            levels_rules.xp_min,
+            levels_rules.xp_max,
+            levels_rules.cooldown_seconds,
+            level_rewards.len()
         ));
     }
     if let Some(channel) = &starboard_channel {
-        log(&format!("starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"));
+        log(&format!(
+            "starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"
+        ));
     }
     if !commands.is_empty() {
-        log(&format!("{} custom command(s) loaded; restart clyde to pick up changes", commands.len()));
+        log(&format!(
+            "{} custom command(s) loaded; restart clyde to pick up changes",
+            commands.len()
+        ));
     }
     if !triggers.is_empty() {
-        log(&format!("{} keyword trigger(s) loaded; restart clyde to pick up changes", triggers.len()));
+        log(&format!(
+            "{} keyword trigger(s) loaded; restart clyde to pick up changes",
+            triggers.len()
+        ));
     }
     let sticky_path = std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_STICKY_ROLES_FILE").unwrap_or_else(|_| ".clyde-sticky-roles.json".into()),
+        std::env::var("COLIBRI_BOT_STICKY_ROLES_FILE")
+            .unwrap_or_else(|_| ".clyde-sticky-roles.json".into()),
     );
     let sticky = sticky::StickyRoles::load(&sticky_path)
         .with_context(|| format!("could not load sticky roles from {}", sticky_path.display()))?;
@@ -3774,14 +5136,32 @@ async fn run() -> Result<()> {
     let schedule = schedule::Schedule::load(&schedule_file)
         .with_context(|| format!("could not load schedule from {}", schedule_file.display()))?;
     let starboard_file = starboard_path();
-    let starboard_store = starboard::Store::load(&starboard_file)
-        .with_context(|| format!("could not load starboard mappings from {}", starboard_file.display()))?;
+    let starboard_store = starboard::Store::load(&starboard_file).with_context(|| {
+        format!(
+            "could not load starboard mappings from {}",
+            starboard_file.display()
+        )
+    })?;
     let repeater_file = repeaters_path();
-    let mut repeater_state = repeaters::Store::load(&repeater_file)
-        .with_context(|| format!("could not load repeater state from {}", repeater_file.display()))?;
+    let mut repeater_state = repeaters::Store::load(&repeater_file).with_context(|| {
+        format!(
+            "could not load repeater state from {}",
+            repeater_file.display()
+        )
+    })?;
     repeater_state
-        .sync(&space, &repeater_settings, schedule::now_secs(), !session.dry_run)
-        .with_context(|| format!("could not save repeater state to {}", repeater_file.display()))?;
+        .sync(
+            &space,
+            &repeater_settings,
+            schedule::now_secs(),
+            !session.dry_run,
+        )
+        .with_context(|| {
+            format!(
+                "could not save repeater state to {}",
+                repeater_file.display()
+            )
+        })?;
     let feeds_file = feeds_path();
     let mut feed_state = feeds::Store::load(&feeds_file)
         .with_context(|| format!("could not load feed state from {}", feeds_file.display()))?;
@@ -3811,8 +5191,12 @@ async fn run() -> Result<()> {
         sticky,
         member_roles: std::collections::HashMap::new(),
         banned_recently: std::collections::HashMap::new(),
-        messages: message_cache::MessageCache::load(&messages_path())
-            .with_context(|| format!("could not load recent messages from {}", messages_path().display()))?,
+        messages: message_cache::MessageCache::load(&messages_path()).with_context(|| {
+            format!(
+                "could not load recent messages from {}",
+                messages_path().display()
+            )
+        })?,
         reaction_bindings,
         timed_roles,
         repeaters: repeater_settings,
@@ -3837,12 +5221,18 @@ async fn run() -> Result<()> {
         starboard: starboard_store,
     };
 
-    log(&format!("running; reconciling every {} minute(s)", cfg.reconcile_minutes));
+    log(&format!(
+        "running; reconciling every {} minute(s)",
+        cfg.reconcile_minutes
+    ));
     let mut backoff = Duration::from_secs(5);
     loop {
         match serve(&mut bot, &cfg).await {
             Ok(()) => return Ok(()), // stopped with Ctrl-C
-            Err(e) => log(&format!("events connection lost: {e}; retrying in {}s", backoff.as_secs())),
+            Err(e) => log(&format!(
+                "events connection lost: {e}; retrying in {}s",
+                backoff.as_secs()
+            )),
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(300));
@@ -3869,9 +5259,18 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
     run_due_tasks(bot).await;
     run_due_repeaters(bot).await;
     poll_feeds(bot).await;
-    let mut next_schedule_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(15), Duration::from_secs(15));
-    let mut next_repeater_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(5), Duration::from_secs(5));
-    let mut next_feed_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(300), Duration::from_secs(300));
+    let mut next_schedule_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(15),
+        Duration::from_secs(15),
+    );
+    let mut next_repeater_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let mut next_feed_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(300),
+        Duration::from_secs(300),
+    );
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     let mut reconcile = tokio::time::interval(Duration::from_secs(cfg.reconcile_minutes * 60));
     reconcile.tick().await; // the catch-up above already ran

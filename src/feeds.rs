@@ -69,7 +69,8 @@ fn find_open_tag<'a>(xml: &'a str, from: usize, local: &str) -> Option<OpenTag<'
         let name_start = lt + 1;
         let mut name_end = name_start;
         while name_end < bytes.len()
-            && (bytes[name_end].is_ascii_alphanumeric() || matches!(bytes[name_end], b':' | b'_' | b'-' | b'.'))
+            && (bytes[name_end].is_ascii_alphanumeric()
+                || matches!(bytes[name_end], b':' | b'_' | b'-' | b'.'))
         {
             name_end += 1;
         }
@@ -84,7 +85,11 @@ fn find_open_tag<'a>(xml: &'a str, from: usize, local: &str) -> Option<OpenTag<'
         let attrs = &xml[name_end..gt];
         let self_closing = attrs.trim_end().ends_with('/');
         if local_name.eq_ignore_ascii_case(local) {
-            return Some(OpenTag { attrs, inner_start: gt + 1, self_closing });
+            return Some(OpenTag {
+                attrs,
+                inner_start: gt + 1,
+                self_closing,
+            });
         }
         i = gt + 1;
     }
@@ -117,12 +122,16 @@ fn blocks<'a>(xml: &'a str, local: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut pos = 0;
     while out.len() < MAX_ENTRIES {
-        let Some(tag) = find_open_tag(xml, pos, local) else { break };
+        let Some(tag) = find_open_tag(xml, pos, local) else {
+            break;
+        };
         if tag.self_closing {
             pos = tag.inner_start;
             continue;
         }
-        let Some((close_start, after)) = find_close_tag(xml, tag.inner_start, local) else { break };
+        let Some((close_start, after)) = find_close_tag(xml, tag.inner_start, local) else {
+            break;
+        };
         out.push(&xml[tag.inner_start..close_start]);
         pos = after;
     }
@@ -148,9 +157,13 @@ fn unescape_xml(text: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
             }
-            _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
             _ => None,
         };
         match decoded {
@@ -271,7 +284,9 @@ fn entry_link(block: &str) -> Option<String> {
     let mut fallback = None;
     let mut pos = 0;
     while let Some(tag) = find_open_tag(block, pos, "link") {
-        let rel = attr(tag.attrs, "rel").unwrap_or_default().to_ascii_lowercase();
+        let rel = attr(tag.attrs, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let (value, next_pos) = if let Some(href) = attr(tag.attrs, "href") {
             let trimmed = href.trim().to_string();
             ((!trimmed.is_empty()).then_some(trimmed), tag.inner_start)
@@ -309,7 +324,11 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed> {
         bail!("not an RSS or Atom feed");
     }
     let items = blocks(xml, "item");
-    let raw_entries = if !items.is_empty() { items } else { blocks(xml, "entry") };
+    let raw_entries = if !items.is_empty() {
+        items
+    } else {
+        blocks(xml, "entry")
+    };
     let mut entries = Vec::new();
     for raw in raw_entries {
         let title = child_text(raw, "title");
@@ -324,25 +343,46 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed> {
             .or_else(|| child_text(raw, "id"))
             .or_else(|| link.clone())
             .or_else(|| match (&title, &published) {
-                (Some(title), published) => Some(format!("{title}|{}", published.as_deref().unwrap_or(""))),
+                (Some(title), published) => {
+                    Some(format!("{title}|{}", published.as_deref().unwrap_or("")))
+                }
                 _ => None,
             });
         let Some(id) = id else { continue };
-        entries.push(Entry { id, title, link, summary, published });
+        entries.push(Entry {
+            id,
+            title,
+            link,
+            summary,
+            published,
+        });
         if entries.len() >= MAX_ENTRIES {
             break;
         }
     }
-    Ok(ParsedFeed { title: child_text(xml, "title"), entries })
+    Ok(ParsedFeed {
+        title: child_text(xml, "title"),
+        entries,
+    })
 }
 
 /// A stable announcement header from a subscription's optional mention and role.
 pub fn mention_prefix(feed: &FeedSubscription) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(mention) = feed.mention.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+    if let Some(mention) = feed
+        .mention
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
         parts.push(mention.to_string());
     }
-    if let Some(role) = feed.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+    if let Some(role) = feed
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
         parts.push(format!("@{role}"));
     }
     if parts.is_empty() {
@@ -374,10 +414,20 @@ pub fn format_entry(entry: &Entry, mention: Option<&str>) -> String {
         .filter(|t| !t.is_empty())
         .unwrap_or("New feed item");
     lines.push(format!("📰 {title}"));
-    if let Some(link) = entry.link.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+    if let Some(link) = entry
+        .link
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
         lines.push(link.to_string());
     }
-    if let Some(summary) = entry.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(summary) = entry
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(truncate_chars(summary, SUMMARY_LIMIT));
     }
     lines.join("\n")
@@ -390,7 +440,11 @@ pub fn format_bluesky_post(did: &str, rkey: &str, text: &str, mention: Option<&s
         lines.push(mention.to_string());
     }
     let body = text.trim();
-    let body = if body.is_empty() { "New post".to_string() } else { truncate_chars(body, POST_LIMIT) };
+    let body = if body.is_empty() {
+        "New post".to_string()
+    } else {
+        truncate_chars(body, POST_LIMIT)
+    };
     lines.push(format!("🦋 {body}"));
     lines.push(format!("https://bsky.app/profile/{did}/post/{rkey}"));
     lines.join("\n")
@@ -424,7 +478,10 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
         };
-        Ok(Self { path: path.to_path_buf(), entries })
+        Ok(Self {
+            path: path.to_path_buf(),
+            entries,
+        })
     }
 
     pub fn all(&self) -> &[State] {
@@ -432,11 +489,14 @@ impl Store {
     }
 
     pub fn get(&self, space: &str, name: &str) -> Option<&State> {
-        self.entries.iter().find(|e| e.space == space && e.name == name)
+        self.entries
+            .iter()
+            .find(|e| e.space == space && e.name == name)
     }
 
     pub fn is_seen(&self, space: &str, name: &str, id: &str) -> bool {
-        self.get(space, name).is_some_and(|state| state.seen.iter().any(|seen| seen == id))
+        self.get(space, name)
+            .is_some_and(|state| state.seen.iter().any(|seen| seen == id))
     }
 
     /// Drops state for feed subscriptions that no longer exist in the space.
@@ -445,7 +505,8 @@ impl Store {
     pub fn sync(&mut self, space: &str, feeds: &[FeedSubscription], persist: bool) -> Result<()> {
         let names: HashSet<&str> = feeds.iter().map(|f| f.name.as_str()).collect();
         let before = self.entries.len();
-        self.entries.retain(|e| e.space != space || names.contains(e.name.as_str()));
+        self.entries
+            .retain(|e| e.space != space || names.contains(e.name.as_str()));
         if self.entries.len() != before && persist {
             self.save()?;
         }
@@ -490,10 +551,18 @@ impl Store {
     }
 
     fn ensure(&mut self, space: &str, name: &str) -> &mut State {
-        if let Some(idx) = self.entries.iter().position(|e| e.space == space && e.name == name) {
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|e| e.space == space && e.name == name)
+        {
             return &mut self.entries[idx];
         }
-        self.entries.push(State { space: space.to_string(), name: name.to_string(), seen: Vec::new() });
+        self.entries.push(State {
+            space: space.to_string(),
+            name: name.to_string(),
+            seen: Vec::new(),
+        });
         self.entries.last_mut().expect("just pushed")
     }
 
@@ -504,7 +573,8 @@ impl Store {
         let text = serde_json::to_string_pretty(&self.entries)?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         Ok(())
     }
 }
@@ -566,9 +636,18 @@ mod tests {
         assert_eq!(feed.entries.len(), 2);
         assert_eq!(feed.entries[0].id, "post-1");
         assert_eq!(feed.entries[0].title.as_deref(), Some("First & best"));
-        assert_eq!(feed.entries[0].link.as_deref(), Some("https://example.test/1"));
-        assert_eq!(feed.entries[0].summary.as_deref(), Some("Hello world & friends"));
-        assert_eq!(feed.entries[0].published.as_deref(), Some("Mon, 01 Dec 2025 10:00:00 GMT"));
+        assert_eq!(
+            feed.entries[0].link.as_deref(),
+            Some("https://example.test/1")
+        );
+        assert_eq!(
+            feed.entries[0].summary.as_deref(),
+            Some("Hello world & friends")
+        );
+        assert_eq!(
+            feed.entries[0].published.as_deref(),
+            Some("Mon, 01 Dec 2025 10:00:00 GMT")
+        );
         assert_eq!(feed.entries[1].id, "https://example.test/2");
         assert_eq!(feed.entries[1].summary.as_deref(), Some("Plain summary"));
     }
@@ -623,7 +702,12 @@ mod tests {
         assert!(lines[3].chars().count() <= SUMMARY_LIMIT);
         assert!(lines[3].ends_with('…'));
 
-        let post = format_bluesky_post("did:plc:alice", "3kpost", "Hello from Bluesky", Some("@team"));
+        let post = format_bluesky_post(
+            "did:plc:alice",
+            "3kpost",
+            "Hello from Bluesky",
+            Some("@team"),
+        );
         assert_eq!(
             post,
             "@team\n🦋 Hello from Bluesky\nhttps://bsky.app/profile/did:plc:alice/post/3kpost"
@@ -637,7 +721,10 @@ mod tests {
         feed.mention = Some(" @updates ".into());
         assert_eq!(mention_prefix(&feed).as_deref(), Some("@updates"));
         feed.role = Some("Supporter".into());
-        assert_eq!(mention_prefix(&feed).as_deref(), Some("@updates @Supporter"));
+        assert_eq!(
+            mention_prefix(&feed).as_deref(),
+            Some("@updates @Supporter")
+        );
         feed.mention = None;
         assert_eq!(mention_prefix(&feed).as_deref(), Some("@Supporter"));
     }
@@ -647,7 +734,9 @@ mod tests {
         let path = temp_path("store");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.seed("did:plc:s", "news", &["a".into(), "b".into()], true).unwrap();
+        store
+            .seed("did:plc:s", "news", &["a".into(), "b".into()], true)
+            .unwrap();
         assert!(store.is_seen("did:plc:s", "news", "a"));
         assert!(!store.is_seen("did:plc:s", "news", "c"));
         assert!(store.mark_seen("did:plc:s", "news", "c", true).unwrap());
@@ -669,7 +758,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
         for i in 0..SEEN_CAPACITY + 2 {
-            store.mark_seen("did:plc:s", "news", &format!("item-{i}"), true).unwrap();
+            store
+                .mark_seen("did:plc:s", "news", &format!("item-{i}"), true)
+                .unwrap();
         }
         let state = store.get("did:plc:s", "news").unwrap();
         assert_eq!(state.seen.len(), SEEN_CAPACITY);
@@ -677,7 +768,9 @@ mod tests {
         assert!(store.is_seen("did:plc:s", "news", &format!("item-{}", SEEN_CAPACITY + 1)));
 
         let before = std::fs::read_to_string(&path).unwrap();
-        assert!(store.mark_seen("did:plc:s", "news", "dry-run-item", false).unwrap());
+        assert!(store
+            .mark_seen("did:plc:s", "news", "dry-run-item", false)
+            .unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         assert!(store.is_seen("did:plc:s", "news", "dry-run-item"));
         let _ = std::fs::remove_file(&path);
