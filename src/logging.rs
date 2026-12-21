@@ -76,7 +76,9 @@ impl LogConfig {
     }
 
     pub fn is_ignored_channel(&self, channel: &str) -> bool {
-        self.ignore_channels.iter().any(|ignored| ignored == channel)
+        self.ignore_channels
+            .iter()
+            .any(|ignored| ignored == channel)
     }
 
     pub fn is_ignored_member(&self, member: &str) -> bool {
@@ -85,12 +87,20 @@ impl LogConfig {
 
     pub fn is_ignored_prefix(&self, text: &str) -> bool {
         let trimmed = text.trim_start();
-        self.ignore_prefixes.iter().any(|prefix| !prefix.is_empty() && trimmed.starts_with(prefix.as_str()))
+        self.ignore_prefixes
+            .iter()
+            .any(|prefix| !prefix.is_empty() && trimmed.starts_with(prefix.as_str()))
     }
 
     /// The channel this event should be written to, or `None` when the event is
     /// ignored or no channel is configured for its category.
-    pub fn target(&self, category: Category, channel: Option<&str>, member: Option<&str>, text: Option<&str>) -> Option<&str> {
+    pub fn target(
+        &self,
+        category: Category,
+        channel: Option<&str>,
+        member: Option<&str>,
+        text: Option<&str>,
+    ) -> Option<&str> {
         if channel.is_some_and(|channel| self.is_ignored_channel(channel)) {
             return None;
         }
@@ -129,15 +139,22 @@ pub async fn log_event(
     config: &LogConfig,
     entry: LogEntry<'_>,
 ) -> Result<Option<Write>> {
-    let Some(channel) = config.target(entry.category, entry.channel, entry.member, entry.text) else {
+    let Some(channel) = config.target(entry.category, entry.channel, entry.member, entry.text)
+    else {
         return Ok(None);
     };
-    Ok(Some(colibri::post_message(http, session, channel, &format!("📝 {}", entry.line)).await?))
+    Ok(Some(
+        colibri::post_message(http, session, channel, &format!("📝 {}", entry.line)).await?,
+    ))
 }
 
 fn clip(text: &str) -> String {
     let short: String = text.chars().take(200).collect();
-    let ellipsis = if text.chars().count() > 200 { "…" } else { "" };
+    let ellipsis = if text.chars().count() > 200 {
+        "…"
+    } else {
+        ""
+    };
     format!("{short}{ellipsis}")
 }
 
@@ -152,13 +169,22 @@ pub fn message_line(did: &str, channel: &str, text: &str) -> String {
 
 /// The log line for an edited message: the old text and the new text.
 pub fn edit_line(did: &str, channel: &str, before: &str, after: &str) -> String {
-    format!("✏️ {did} in {} edited: {} → {}", short_channel(channel), clip(before), clip(after))
+    format!(
+        "✏️ {did} in {} edited: {} → {}",
+        short_channel(channel),
+        clip(before),
+        clip(after)
+    )
 }
 
 /// The log line for a deleted message, with its last known text when available.
 pub fn delete_line(did: &str, channel: &str, text: Option<&str>) -> String {
     match text {
-        Some(text) => format!("🗑️ {did} in {} deleted: {}", short_channel(channel), clip(text)),
+        Some(text) => format!(
+            "🗑️ {did} in {} deleted: {}",
+            short_channel(channel),
+            clip(text)
+        ),
         None => format!("🗑️ {did} in {} deleted a message", short_channel(channel)),
     }
 }
@@ -194,8 +220,17 @@ pub fn role_change_line(did: &str, added: &[String], removed: &[String]) -> Stri
 }
 
 /// The log line for a moderation action (ban, unban, kick).
-pub fn moderation_line(action: &str, subject: &str, moderator: &str, reason: Option<&str>) -> String {
-    let by = if moderator.trim().is_empty() { String::new() } else { format!(" by {moderator}") };
+pub fn moderation_line(
+    action: &str,
+    subject: &str,
+    moderator: &str,
+    reason: Option<&str>,
+) -> String {
+    let by = if moderator.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" by {moderator}")
+    };
     let suffix = reason
         .map(str::trim)
         .filter(|reason| !reason.is_empty())
@@ -303,7 +338,12 @@ mod tests {
         let s = settings();
         let config = LogConfig::from_settings(&s);
         assert!(!config.has_channel());
-        for category in [Category::Message, Category::Member, Category::Join, Category::Server] {
+        for category in [
+            Category::Message,
+            Category::Member,
+            Category::Join,
+            Category::Server,
+        ] {
             assert_eq!(config.channel_for(category), None);
         }
     }
@@ -346,26 +386,106 @@ mod tests {
         s.log_ignore_prefixes = vec!["!".into(), "/".into()];
         let config = LogConfig::from_settings(&s);
 
-        assert_eq!(config.target(Category::Message, Some(IGNORED), Some("did:plc:a"), Some("hello")), None);
-        assert_eq!(config.target(Category::Message, Some(CHANNEL), Some("did:plc:noisy"), Some("hello")), None);
-        assert_eq!(config.target(Category::Message, Some(CHANNEL), Some("did:plc:a"), Some("!help")), None);
-        assert_eq!(config.target(Category::Message, Some(CHANNEL), Some("did:plc:a"), Some("  !help")), None);
-        assert_eq!(config.target(Category::Message, Some(CHANNEL), Some("did:plc:a"), Some("/rules")), None);
-        assert_eq!(config.target(Category::Message, Some(CHANNEL), Some("did:plc:a"), Some("hello !")), Some(MESSAGE));
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(IGNORED),
+                Some("did:plc:a"),
+                Some("hello")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(CHANNEL),
+                Some("did:plc:noisy"),
+                Some("hello")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(CHANNEL),
+                Some("did:plc:a"),
+                Some("!help")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(CHANNEL),
+                Some("did:plc:a"),
+                Some("  !help")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(CHANNEL),
+                Some("did:plc:a"),
+                Some("/rules")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(CHANNEL),
+                Some("did:plc:a"),
+                Some("hello !")
+            ),
+            Some(MESSAGE)
+        );
         // Never echo message logs into the channel the message came from.
-        assert_eq!(config.target(Category::Message, Some(MESSAGE), Some("did:plc:a"), Some("hello")), None);
-        assert_eq!(config.target(Category::Join, None, Some("did:plc:noisy"), None), None);
-        assert_eq!(config.target(Category::Join, None, Some("did:plc:a"), None), Some(DEFAULT));
-        assert_eq!(config.target(Category::Server, Some(IGNORED), None, None), None);
-        assert_eq!(config.target(Category::Server, Some(CHANNEL), None, None), Some(DEFAULT));
+        assert_eq!(
+            config.target(
+                Category::Message,
+                Some(MESSAGE),
+                Some("did:plc:a"),
+                Some("hello")
+            ),
+            None
+        );
+        assert_eq!(
+            config.target(Category::Join, None, Some("did:plc:noisy"), None),
+            None
+        );
+        assert_eq!(
+            config.target(Category::Join, None, Some("did:plc:a"), None),
+            Some(DEFAULT)
+        );
+        assert_eq!(
+            config.target(Category::Server, Some(IGNORED), None, None),
+            None
+        );
+        assert_eq!(
+            config.target(Category::Server, Some(CHANNEL), None, None),
+            Some(DEFAULT)
+        );
     }
 
     #[test]
     fn message_edit_and_delete_lines_name_the_author_channel_and_text() {
-        assert_eq!(message_line("did:plc:a", CHANNEL, "hello"), "💬 did:plc:a in 3n4a: hello");
-        assert_eq!(edit_line("did:plc:a", CHANNEL, "old", "new"), "✏️ did:plc:a in 3n4a edited: old → new");
-        assert_eq!(delete_line("did:plc:a", CHANNEL, Some("gone")), "🗑️ did:plc:a in 3n4a deleted: gone");
-        assert_eq!(delete_line("did:plc:a", CHANNEL, None), "🗑️ did:plc:a in 3n4a deleted a message");
+        assert_eq!(
+            message_line("did:plc:a", CHANNEL, "hello"),
+            "💬 did:plc:a in 3n4a: hello"
+        );
+        assert_eq!(
+            edit_line("did:plc:a", CHANNEL, "old", "new"),
+            "✏️ did:plc:a in 3n4a edited: old → new"
+        );
+        assert_eq!(
+            delete_line("did:plc:a", CHANNEL, Some("gone")),
+            "🗑️ did:plc:a in 3n4a deleted: gone"
+        );
+        assert_eq!(
+            delete_line("did:plc:a", CHANNEL, None),
+            "🗑️ did:plc:a in 3n4a deleted a message"
+        );
     }
 
     #[test]
@@ -377,9 +497,18 @@ mod tests {
             role_change_line("did:plc:a", &["Supporter".into()], &["Member".into()]),
             "roles changed for did:plc:a: +Supporter -Member"
         );
-        assert_eq!(role_change_line("did:plc:a", &["Supporter".into()], &[]), "roles changed for did:plc:a: +Supporter");
-        assert_eq!(role_change_line("did:plc:a", &[], &["Member".into()]), "roles changed for did:plc:a: -Member");
-        assert_eq!(role_change_line("did:plc:a", &[], &[]), "member updated: did:plc:a");
+        assert_eq!(
+            role_change_line("did:plc:a", &["Supporter".into()], &[]),
+            "roles changed for did:plc:a: +Supporter"
+        );
+        assert_eq!(
+            role_change_line("did:plc:a", &[], &["Member".into()]),
+            "roles changed for did:plc:a: -Member"
+        );
+        assert_eq!(
+            role_change_line("did:plc:a", &[], &[]),
+            "member updated: did:plc:a"
+        );
     }
 
     #[test]
@@ -388,14 +517,26 @@ mod tests {
             moderation_line("ban", "did:plc:a", "did:plc:m", Some("spam")),
             "ban did:plc:a by did:plc:m: spam"
         );
-        assert_eq!(moderation_line("unban", "did:plc:a", "did:plc:m", None), "unban did:plc:a by did:plc:m");
-        assert_eq!(moderation_line("kick", "did:plc:a", "did:plc:m", Some("  ")), "kick did:plc:a by did:plc:m");
+        assert_eq!(
+            moderation_line("unban", "did:plc:a", "did:plc:m", None),
+            "unban did:plc:a by did:plc:m"
+        );
+        assert_eq!(
+            moderation_line("kick", "did:plc:a", "did:plc:m", Some("  ")),
+            "kick did:plc:a by did:plc:m"
+        );
         assert_eq!(
             channel_event_line(Change::Create, CHANNEL, Some("general")),
             "channel created: general (3n4a)"
         );
-        assert_eq!(channel_event_line(Change::Update, CHANNEL, Some("")), "channel updated: 3n4a");
-        assert_eq!(channel_event_line(Change::Delete, CHANNEL, None), "channel deleted: 3n4a");
+        assert_eq!(
+            channel_event_line(Change::Update, CHANNEL, Some("")),
+            "channel updated: 3n4a"
+        );
+        assert_eq!(
+            channel_event_line(Change::Delete, CHANNEL, None),
+            "channel deleted: 3n4a"
+        );
         assert_eq!(
             role_event_line(Change::Create, "3role", Some("Moderator")),
             "role created: Moderator (3role)"
@@ -404,7 +545,10 @@ mod tests {
             role_event_line(Change::Update, "3role", Some("Moderator")),
             "role updated: Moderator (3role)"
         );
-        assert_eq!(role_event_line(Change::Delete, "3role", None), "role deleted: 3role");
+        assert_eq!(
+            role_event_line(Change::Delete, "3role", None),
+            "role deleted: 3role"
+        );
     }
 
     #[tokio::test]
@@ -429,9 +573,18 @@ mod tests {
             text: None,
             line: "ban did:plc:a by did:plc:m",
         };
-        assert_eq!(log_event(&http, &session, &config, entry).await.unwrap(), Some(Write::DryRun));
+        assert_eq!(
+            log_event(&http, &session, &config, entry).await.unwrap(),
+            Some(Write::DryRun)
+        );
 
-        let ignored = LogEntry { member: Some("did:plc:ignored"), ..entry };
-        assert_eq!(log_event(&http, &session, &config, ignored).await.unwrap(), None);
+        let ignored = LogEntry {
+            member: Some("did:plc:ignored"),
+            ..entry
+        };
+        assert_eq!(
+            log_event(&http, &session, &config, ignored).await.unwrap(),
+            None
+        );
     }
 }

@@ -20,7 +20,9 @@ impl Prng {
     }
 
     pub fn next_f64(&mut self) -> f64 {
-        self.0 = 1_664_525u32.wrapping_mul(self.0).wrapping_add(1_013_904_223);
+        self.0 = 1_664_525u32
+            .wrapping_mul(self.0)
+            .wrapping_add(1_013_904_223);
         f64::from(self.0) / 4_294_967_296.0
     }
 }
@@ -52,7 +54,11 @@ impl ValueNoise {
     fn new(grid_size: usize, rng: &mut Prng) -> Self {
         let stride = grid_size + 1;
         let grid = (0..stride * stride).map(|_| rng.next_f64()).collect();
-        ValueNoise { grid_size, stride, grid }
+        ValueNoise {
+            grid_size,
+            stride,
+            grid,
+        }
     }
 
     fn at(&self, gx: usize, gy: usize) -> f64 {
@@ -75,7 +81,13 @@ impl ValueNoise {
 /// Renders `width` x `height` RGBA pixels, row-major, with the same defaults as
 /// the TypeScript function: persistence 0.5, lacunarity 2, HSL colour mode with
 /// hue range 60, saturation 45-70 and lightness 40-70.
-pub fn generate_noise_pixels(width: usize, height: usize, seed: &str, grid_size: usize, octaves: usize) -> Vec<u8> {
+pub fn generate_noise_pixels(
+    width: usize,
+    height: usize,
+    seed: &str,
+    grid_size: usize,
+    octaves: usize,
+) -> Vec<u8> {
     let persistence = 0.5_f64;
     let base_hue = f64::from(hash32(seed) % 360);
     let samplers: Vec<ValueNoise> = (0..octaves)

@@ -46,13 +46,22 @@ pub fn parse(text: &str) -> Option<RemindCommand> {
                 return Some(if after.is_empty() {
                     RemindCommand::Usage
                 } else {
-                    RemindCommand::Cancel(after.split_whitespace().next().unwrap_or_default().to_string())
+                    RemindCommand::Cancel(
+                        after
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
                 });
             }
             if after.is_empty() {
                 return Some(RemindCommand::Usage);
             }
-            Some(RemindCommand::Set { delay: first.to_string(), text: after.to_string() })
+            Some(RemindCommand::Set {
+                delay: first.to_string(),
+                text: after.to_string(),
+            })
         }
         _ => None,
     }
@@ -69,10 +78,14 @@ pub fn validate_new(delay: &str, text: &str, pending_for_member: usize) -> Resul
         return Err("a reminder needs some text".into());
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!("reminder text must be {MAX_TEXT_CHARS} characters or fewer"));
+        return Err(format!(
+            "reminder text must be {MAX_TEXT_CHARS} characters or fewer"
+        ));
     }
     if pending_for_member >= MAX_PER_MEMBER {
-        return Err(format!("you already have {MAX_PER_MEMBER} pending reminders; cancel one first"));
+        return Err(format!(
+            "you already have {MAX_PER_MEMBER} pending reminders; cancel one first"
+        ));
     }
     Ok(seconds)
 }
@@ -100,10 +113,16 @@ mod tests {
     fn parses_set_list_cancel_and_usage() {
         assert_eq!(
             parse("!remind 2h check the oven"),
-            Some(RemindCommand::Set { delay: "2h".into(), text: "check the oven".into() })
+            Some(RemindCommand::Set {
+                delay: "2h".into(),
+                text: "check the oven".into()
+            })
         );
         assert_eq!(parse("!reminders"), Some(RemindCommand::List));
-        assert_eq!(parse("!remind cancel 3abc"), Some(RemindCommand::Cancel("3abc".into())));
+        assert_eq!(
+            parse("!remind cancel 3abc"),
+            Some(RemindCommand::Cancel("3abc".into()))
+        );
         assert_eq!(parse("!remind"), Some(RemindCommand::Usage));
         assert_eq!(parse("!remind 2h"), Some(RemindCommand::Usage));
         assert_eq!(parse("!remind cancel"), Some(RemindCommand::Usage));

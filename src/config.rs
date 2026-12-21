@@ -35,7 +35,9 @@ pub struct Config {
 }
 
 fn optional(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
-    get(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    get(name)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn required(get: &impl Fn(&str) -> Option<String>, name: &str) -> Result<String> {
@@ -48,12 +50,16 @@ pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
     if !is_did(&space_did) {
         bail!("COLIBRI_BOT_SPACE_DID must be a DID, got \"{space_did}\"");
     }
-    let minutes_raw = optional(&get, "COLIBRI_BOT_RECONCILE_MINUTES").unwrap_or_else(|| "15".into());
-    let reconcile_minutes: u64 = minutes_raw
-        .parse()
-        .ok()
-        .filter(|m| *m >= 1)
-        .with_context(|| format!("COLIBRI_BOT_RECONCILE_MINUTES must be at least 1, got \"{minutes_raw}\""))?;
+    let minutes_raw =
+        optional(&get, "COLIBRI_BOT_RECONCILE_MINUTES").unwrap_or_else(|| "15".into());
+    let reconcile_minutes: u64 =
+        minutes_raw
+            .parse()
+            .ok()
+            .filter(|m| *m >= 1)
+            .with_context(|| {
+                format!("COLIBRI_BOT_RECONCILE_MINUTES must be at least 1, got \"{minutes_raw}\"")
+            })?;
 
     Ok(Config {
         bot_identifier: required(&get, "COLIBRI_BOT_HANDLE")?,
@@ -64,12 +70,15 @@ pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
         invite: optional(&get, "COLIBRI_BOT_INVITE"),
         reconcile_minutes,
         pds_url: optional(&get, "COLIBRI_BOT_PDS_URL"),
-        appview_did: optional(&get, "COLIBRI_BOT_APPVIEW").unwrap_or_else(|| crate::colibri::DEFAULT_APPVIEW_DID.into()),
+        appview_did: optional(&get, "COLIBRI_BOT_APPVIEW")
+            .unwrap_or_else(|| crate::colibri::DEFAULT_APPVIEW_DID.into()),
         plc_url: optional(&get, "COLIBRI_BOT_PLC_URL").unwrap_or_else(|| crate::PLC_URL.into()),
-        events_host: optional(&get, "COLIBRI_BOT_EVENTS_HOST").unwrap_or_else(|| crate::events::EVENTS_HOST.into()),
+        events_host: optional(&get, "COLIBRI_BOT_EVENTS_HOST")
+            .unwrap_or_else(|| crate::events::EVENTS_HOST.into()),
         ca_file: optional(&get, "COLIBRI_BOT_CA_FILE"),
         dry_run: parse_dry_run(optional(&get, "COLIBRI_BOT_DRY_RUN"))?,
-        bsky_api: optional(&get, "COLIBRI_BOT_BSKY_API").unwrap_or_else(|| crate::bluesky::PUBLIC_APPVIEW.into()),
+        bsky_api: optional(&get, "COLIBRI_BOT_BSKY_API")
+            .unwrap_or_else(|| crate::bluesky::PUBLIC_APPVIEW.into()),
     })
 }
 
@@ -91,7 +100,9 @@ pub fn parse_dry_run(value: Option<String>) -> Result<bool> {
 fn is_did(s: &str) -> bool {
     let mut parts = s.splitn(3, ':');
     parts.next() == Some("did")
-        && parts.next().is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_lowercase()))
+        && parts
+            .next()
+            .is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_lowercase()))
         && parts.next().is_some_and(|id| !id.is_empty())
 }
 
@@ -133,14 +144,19 @@ mod tests {
         let sandbox = |k: &str| match k {
             "COLIBRI_BOT_PLC_URL" => Some("https://plc.atmosbox.test".to_string()),
             "COLIBRI_BOT_EVENTS_HOST" => Some("appview.atmosbox.test".to_string()),
-            "COLIBRI_BOT_APPVIEW" => Some("did:web:appview.atmosbox.test#colibri_appview".to_string()),
+            "COLIBRI_BOT_APPVIEW" => {
+                Some("did:web:appview.atmosbox.test#colibri_appview".to_string())
+            }
             "COLIBRI_BOT_CA_FILE" => Some("/ca/root.crt".to_string()),
             other => base(other),
         };
         let cfg = parse_config(sandbox).unwrap();
         assert_eq!(cfg.plc_url, "https://plc.atmosbox.test");
         assert_eq!(cfg.events_host, "appview.atmosbox.test");
-        assert_eq!(cfg.appview_did, "did:web:appview.atmosbox.test#colibri_appview");
+        assert_eq!(
+            cfg.appview_did,
+            "did:web:appview.atmosbox.test#colibri_appview"
+        );
         assert_eq!(cfg.ca_file.as_deref(), Some("/ca/root.crt"));
     }
 }

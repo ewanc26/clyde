@@ -16,7 +16,11 @@ pub struct Announced {
 impl Announced {
     /// Loads the file if it exists. A missing file is an empty set.
     pub fn load(path: &Path) -> Result<Self> {
-        let mut announced = Announced { path: path.to_path_buf(), order: VecDeque::new(), set: HashSet::new() };
+        let mut announced = Announced {
+            path: path.to_path_buf(),
+            order: VecDeque::new(),
+            set: HashSet::new(),
+        };
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -42,7 +46,8 @@ impl Announced {
         let text: String = self.order.iter().map(|u| format!("{u}\n")).collect();
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         Ok(())
     }
 
@@ -70,8 +75,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut a = Announced::load(&path).unwrap();
         assert!(!a.contains("at://did:plc:x/place.stream.livestream/1"));
-        a.record("at://did:plc:x/place.stream.livestream/1").unwrap();
-        a.record("at://did:plc:x/place.stream.livestream/1").unwrap();
+        a.record("at://did:plc:x/place.stream.livestream/1")
+            .unwrap();
+        a.record("at://did:plc:x/place.stream.livestream/1")
+            .unwrap();
         let b = Announced::load(&path).unwrap();
         assert!(b.contains("at://did:plc:x/place.stream.livestream/1"));
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
@@ -80,7 +87,11 @@ mod tests {
 
     #[test]
     fn the_oldest_entries_fall_off_past_capacity() {
-        let mut a = Announced { path: std::env::temp_dir().join("unused-announced"), order: VecDeque::new(), set: HashSet::new() };
+        let mut a = Announced {
+            path: std::env::temp_dir().join("unused-announced"),
+            order: VecDeque::new(),
+            set: HashSet::new(),
+        };
         for i in 0..CAPACITY + 2 {
             a.remember(format!("at://x/{i}"));
         }

@@ -45,26 +45,36 @@ pub fn trigger_matches_channel(trigger: &Trigger, channel: &str) -> bool {
 /// Whether a member holding `member_role_keys` may fire the trigger. An empty
 /// role list means everyone; otherwise the member needs at least one listed
 /// role, matched by name (case-insensitive) or record key.
-pub fn trigger_allows_roles(trigger: &Trigger, member_role_keys: &[String], all_roles: &[Role]) -> bool {
+pub fn trigger_allows_roles(
+    trigger: &Trigger,
+    member_role_keys: &[String],
+    all_roles: &[Role],
+) -> bool {
     if trigger.roles.is_empty() {
         return true;
     }
-    if member_role_keys.iter().any(|key| trigger.roles.iter().any(|allowed| allowed.trim() == key)) {
+    if member_role_keys
+        .iter()
+        .any(|key| trigger.roles.iter().any(|allowed| allowed.trim() == key))
+    {
         return true;
     }
     all_roles.iter().any(|role| {
         member_role_keys.contains(&role.rkey)
-            && trigger
-                .roles
-                .iter()
-                .any(|allowed| allowed.trim().eq_ignore_ascii_case(&role.name) || allowed.trim() == role.rkey)
+            && trigger.roles.iter().any(|allowed| {
+                allowed.trim().eq_ignore_ascii_case(&role.name) || allowed.trim() == role.rkey
+            })
     })
 }
 
 /// Triggers whose phrase matches `text` (in the trigger's mode) and whose
 /// channel restriction allows `channel`, in stored order. Role restrictions
 /// are checked separately with [`trigger_allows_roles`].
-pub fn matching_triggers<'a>(triggers: &'a [Trigger], text: &str, channel: &str) -> Vec<&'a Trigger> {
+pub fn matching_triggers<'a>(
+    triggers: &'a [Trigger],
+    text: &str,
+    channel: &str,
+) -> Vec<&'a Trigger> {
     triggers
         .iter()
         .filter(|t| trigger_matches_channel(t, channel) && trigger_matches_text(t, text))
@@ -75,7 +85,13 @@ pub fn matching_triggers<'a>(triggers: &'a [Trigger], text: &str, channel: &str)
 pub fn role_names_for(role_keys: &[String], roles: &[Role]) -> Vec<String> {
     let mut names: Vec<String> = role_keys
         .iter()
-        .map(|key| roles.iter().find(|r| &r.rkey == key).map(|r| r.name.clone()).unwrap_or_else(|| key.clone()))
+        .map(|key| {
+            roles
+                .iter()
+                .find(|r| &r.rkey == key)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| key.clone())
+        })
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
@@ -146,7 +162,11 @@ pub fn render_reply(template: &str, ctx: &ReplyContext<'_>) -> String {
         vars.push(("channel.name", name.to_string()));
     }
     if let Some(roles) = ctx.author_roles {
-        let joined = if roles.is_empty() { "none".to_string() } else { roles.join(", ") };
+        let joined = if roles.is_empty() {
+            "none".to_string()
+        } else {
+            roles.join(", ")
+        };
         vars.push(("user.roles", joined));
         vars.push(("user.role_count", roles.len().to_string()));
     }
@@ -159,7 +179,10 @@ pub fn render_reply(template: &str, ctx: &ReplyContext<'_>) -> String {
     if let Some(count) = ctx.channel_count {
         vars.push(("channel_count", count.to_string()));
     }
-    let refs: Vec<(&str, &str)> = vars.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    let refs: Vec<(&str, &str)> = vars
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
     template::render(template, &refs)
 }
 
@@ -169,7 +192,11 @@ mod tests {
     use crate::settings::TriggerMode;
 
     fn cmd(name: &str, reply: &str) -> Command {
-        Command { name: name.into(), reply: reply.into(), rich: false }
+        Command {
+            name: name.into(),
+            reply: reply.into(),
+            rich: false,
+        }
     }
 
     fn trigger(contains: &str, reply: &str) -> Trigger {
@@ -271,9 +298,18 @@ mod tests {
             role_count: Some(4),
             channel_count: Some(7),
         };
-        assert_eq!(render_reply("Hi {user} from {space} in {channel.name}", &ctx), "Hi did:plc:a from did:plc:s in general");
-        assert_eq!(render_reply("{user.roles} ({user.role_count})", &ctx), "Members, Supporter (2)");
-        assert_eq!(render_reply("{member_count}/{role_count}/{channel_count}", &ctx), "12/4/7");
+        assert_eq!(
+            render_reply("Hi {user} from {space} in {channel.name}", &ctx),
+            "Hi did:plc:a from did:plc:s in general"
+        );
+        assert_eq!(
+            render_reply("{user.roles} ({user.role_count})", &ctx),
+            "Members, Supporter (2)"
+        );
+        assert_eq!(
+            render_reply("{member_count}/{role_count}/{channel_count}", &ctx),
+            "12/4/7"
+        );
         assert_eq!(render_reply("{channel.id}", &ctx), "3n4a");
         assert_eq!(render_reply("Keep {unknown}", &ctx), "Keep {unknown}");
 
@@ -287,7 +323,10 @@ mod tests {
             role_count: None,
             channel_count: None,
         };
-        assert_eq!(render_reply("{user.roles} {channel.name}", &bare), "{user.roles} {channel.name}");
+        assert_eq!(
+            render_reply("{user.roles} {channel.name}", &bare),
+            "{user.roles} {channel.name}"
+        );
     }
 
     #[test]
@@ -305,7 +344,11 @@ mod tests {
         let roles = vec![role("mods", "Moderator"), role("members", "Members")];
         assert_eq!(
             role_names_for(&["mods".into(), "missing".into(), "members".into()], &roles),
-            vec!["Members".to_string(), "missing".to_string(), "Moderator".to_string()]
+            vec![
+                "Members".to_string(),
+                "missing".to_string(),
+                "Moderator".to_string()
+            ]
         );
     }
 }

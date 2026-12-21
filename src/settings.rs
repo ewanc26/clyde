@@ -494,7 +494,10 @@ impl SpaceSettings {
                         (None, Some(r)) => crate::levels::Target::Role(r.clone()),
                         _ => return None,
                     };
-                    Some(crate::levels::Multiplier { target, percent: m.percent })
+                    Some(crate::levels::Multiplier {
+                        target,
+                        percent: m.percent,
+                    })
                 })
                 .collect(),
         }
@@ -504,7 +507,9 @@ impl SpaceSettings {
         crate::levels::Rules {
             xp_min: self.levels_xp_min.unwrap_or(crate::levels::DEFAULT_XP_MIN),
             xp_max: self.levels_xp_max.unwrap_or(crate::levels::DEFAULT_XP_MAX),
-            cooldown_seconds: self.levels_cooldown_seconds.unwrap_or(crate::levels::DEFAULT_COOLDOWN_SECONDS),
+            cooldown_seconds: self
+                .levels_cooldown_seconds
+                .unwrap_or(crate::levels::DEFAULT_COOLDOWN_SECONDS),
         }
         .normalized()
     }
@@ -520,7 +525,9 @@ impl SpaceSettings {
 
     /// The starboard threshold, falling back to the default when unset.
     pub fn starboard_threshold(&self) -> u64 {
-        self.starboard_threshold.unwrap_or(crate::starboard::DEFAULT_THRESHOLD).max(1)
+        self.starboard_threshold
+            .unwrap_or(crate::starboard::DEFAULT_THRESHOLD)
+            .max(1)
     }
 
     /// Checks the fields before anything is written.
@@ -613,7 +620,9 @@ impl SpaceSettings {
         let mut exempt_channels = std::collections::BTreeSet::new();
         for channel in &self.automod_ignore_channels {
             if !channel.starts_with("at:space/") {
-                bail!("automodIgnoreChannels entries must be channel space-refs, got \"{channel}\"");
+                bail!(
+                    "automodIgnoreChannels entries must be channel space-refs, got \"{channel}\""
+                );
             }
             if !exempt_channels.insert(channel) {
                 bail!("automod-exempt channel \"{channel}\" is listed twice");
@@ -668,18 +677,30 @@ impl SpaceSettings {
         for c in &self.commands {
             let valid = !c.name.is_empty()
                 && c.name.chars().count() <= 32
-                && c.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+                && c.name.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
+                });
             if !valid {
-                bail!("command name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", c.name);
+                bail!(
+                    "command name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"",
+                    c.name
+                );
             }
             if !names.insert(&c.name) {
                 bail!("command \"{}\" is listed twice", c.name);
             }
             if c.reply.trim().is_empty() || c.reply.chars().count() > 500 {
-                bail!("the reply for command \"{}\" must be 1 to 500 characters", c.name);
+                bail!(
+                    "the reply for command \"{}\" must be 1 to 500 characters",
+                    c.name
+                );
             }
         }
-        for (field, message) in [("welcomeMessage", &self.welcome_message), ("farewellMessage", &self.farewell_message), ("banMessage", &self.ban_message)] {
+        for (field, message) in [
+            ("welcomeMessage", &self.welcome_message),
+            ("farewellMessage", &self.farewell_message),
+            ("banMessage", &self.ban_message),
+        ] {
             if let Some(m) = message {
                 if m.trim().is_empty() || m.chars().count() > 2000 {
                     bail!("{field} must be 1 to 2000 characters");
@@ -709,27 +730,42 @@ impl SpaceSettings {
         for t in &self.triggers {
             let phrase = t.contains.trim();
             if phrase.is_empty() || phrase.chars().count() > 100 {
-                bail!("trigger phrases must be 1 to 100 characters, got \"{}\"", t.contains);
+                bail!(
+                    "trigger phrases must be 1 to 100 characters, got \"{}\"",
+                    t.contains
+                );
             }
             if !phrases.insert(phrase.to_lowercase()) {
                 bail!("trigger \"{}\" is listed twice", t.contains);
             }
             if t.reply.trim().is_empty() || t.reply.chars().count() > 500 {
-                bail!("the reply for trigger \"{}\" must be 1 to 500 characters", t.contains);
+                bail!(
+                    "the reply for trigger \"{}\" must be 1 to 500 characters",
+                    t.contains
+                );
             }
             let mut trigger_channels = std::collections::BTreeSet::new();
             for channel in &t.channels {
                 if !channel.starts_with("at:space/") {
-                    bail!("trigger \"{}\" channels must be channel space-refs, got \"{channel}\"", t.contains);
+                    bail!(
+                        "trigger \"{}\" channels must be channel space-refs, got \"{channel}\"",
+                        t.contains
+                    );
                 }
                 if !trigger_channels.insert(channel) {
-                    bail!("trigger \"{}\" channel \"{channel}\" is listed twice", t.contains);
+                    bail!(
+                        "trigger \"{}\" channel \"{channel}\" is listed twice",
+                        t.contains
+                    );
                 }
             }
             let mut trigger_roles = std::collections::BTreeSet::new();
             for role in &t.roles {
                 if role.trim().is_empty() || role.chars().count() > 100 {
-                    bail!("trigger \"{}\" roles must be 1 to 100 characters, got \"{role}\"", t.contains);
+                    bail!(
+                        "trigger \"{}\" roles must be 1 to 100 characters, got \"{role}\"",
+                        t.contains
+                    );
                 }
                 if !trigger_roles.insert(role.to_lowercase()) {
                     bail!("trigger \"{}\" role \"{role}\" is listed twice", t.contains);
@@ -739,7 +775,10 @@ impl SpaceSettings {
         let mut timed_names = std::collections::BTreeSet::new();
         for tr in &self.timed_roles {
             if tr.role.trim().is_empty() || tr.role.chars().count() > 100 {
-                bail!("timedRoles role names must be 1 to 100 characters, got \"{}\"", tr.role);
+                bail!(
+                    "timedRoles role names must be 1 to 100 characters, got \"{}\"",
+                    tr.role
+                );
             }
             if tr.delay_seconds == 0 {
                 bail!("timed role \"{}\" delay must be at least 1 second", tr.role);
@@ -752,18 +791,30 @@ impl SpaceSettings {
         for r in &self.repeaters {
             let valid = !r.name.is_empty()
                 && r.name.chars().count() <= 32
-                && r.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+                && r.name.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
+                });
             if !valid {
-                bail!("repeater name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", r.name);
+                bail!(
+                    "repeater name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"",
+                    r.name
+                );
             }
             if !repeater_names.insert(&r.name) {
                 bail!("repeater \"{}\" is listed twice", r.name);
             }
             if !r.channel.starts_with("at:space/") {
-                bail!("repeater \"{}\" channel must be a channel space-ref, got \"{}\"", r.name, r.channel);
+                bail!(
+                    "repeater \"{}\" channel must be a channel space-ref, got \"{}\"",
+                    r.name,
+                    r.channel
+                );
             }
             if r.text.trim().is_empty() || r.text.chars().count() > 2000 {
-                bail!("the text for repeater \"{}\" must be 1 to 2000 characters", r.name);
+                bail!(
+                    "the text for repeater \"{}\" must be 1 to 2000 characters",
+                    r.name
+                );
             }
             if r.interval_seconds == 0 {
                 bail!("repeater \"{}\" interval must be at least 1 second", r.name);
@@ -776,15 +827,24 @@ impl SpaceSettings {
         for f in &self.feeds {
             let valid = !f.name.is_empty()
                 && f.name.chars().count() <= 32
-                && f.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+                && f.name.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
+                });
             if !valid {
-                bail!("feed name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"", f.name);
+                bail!(
+                    "feed name must be 1 to 32 lowercase letters, digits, - or _, got \"{}\"",
+                    f.name
+                );
             }
             if !feed_names.insert(&f.name) {
                 bail!("feed \"{}\" is listed twice", f.name);
             }
             if !f.channel.starts_with("at:space/") {
-                bail!("feed \"{}\" channel must be a channel space-ref, got \"{}\"", f.name, f.channel);
+                bail!(
+                    "feed \"{}\" channel must be a channel space-ref, got \"{}\"",
+                    f.name,
+                    f.channel
+                );
             }
             let source = f.source.trim();
             if source.is_empty() || source.chars().count() > 500 {
@@ -800,8 +860,14 @@ impl SpaceSettings {
                     }
                 }
                 FeedKind::Bluesky => {
-                    if source.starts_with("http://") || source.starts_with("https://") || source.contains('/') {
-                        bail!("Bluesky feed \"{}\" source must be an account handle or DID", f.name);
+                    if source.starts_with("http://")
+                        || source.starts_with("https://")
+                        || source.contains('/')
+                    {
+                        bail!(
+                            "Bluesky feed \"{}\" source must be an account handle or DID",
+                            f.name
+                        );
                     }
                 }
             }
@@ -854,12 +920,23 @@ impl SpaceSettings {
         let mut scaled = std::collections::BTreeSet::new();
         for m in &self.levels_multipliers {
             let key = match (&m.channel, &m.role) {
-                (Some(c), None) if !c.trim().is_empty() && c.chars().count() <= 300 => format!("c:{c}"),
-                (None, Some(r)) if !r.trim().is_empty() && r.chars().count() <= 100 => format!("r:{}", r.to_lowercase()),
-                _ => bail!("each levelsMultipliers entry needs exactly one non-empty channel or role"),
+                (Some(c), None) if !c.trim().is_empty() && c.chars().count() <= 300 => {
+                    format!("c:{c}")
+                }
+                (None, Some(r)) if !r.trim().is_empty() && r.chars().count() <= 100 => {
+                    format!("r:{}", r.to_lowercase())
+                }
+                _ => bail!(
+                    "each levelsMultipliers entry needs exactly one non-empty channel or role"
+                ),
             };
             if !(crate::levels::MIN_PERCENT..=crate::levels::MAX_PERCENT).contains(&m.percent) {
-                bail!("levelsMultipliers percent must be {} to {}, got {}", crate::levels::MIN_PERCENT, crate::levels::MAX_PERCENT, m.percent);
+                bail!(
+                    "levelsMultipliers percent must be {} to {}, got {}",
+                    crate::levels::MIN_PERCENT,
+                    crate::levels::MAX_PERCENT,
+                    m.percent
+                );
             }
             if !scaled.insert(key) {
                 bail!("a levelsMultipliers target is listed twice");
@@ -874,25 +951,53 @@ impl SpaceSettings {
                 bail!("level reward for level {} is listed twice", reward.level);
             }
             if reward.role.trim().is_empty() || reward.role.chars().count() > 100 {
-                bail!("level reward role names must be 1 to 100 characters, got \"{}\"", reward.role);
+                bail!(
+                    "level reward role names must be 1 to 100 characters, got \"{}\"",
+                    reward.role
+                );
             }
         }
         let mut seen_bindings = std::collections::BTreeSet::new();
         for rr in &self.reaction_roles {
             if !rr.channel.starts_with("at:space/") {
-                bail!("reactionRole channel must be a channel space-ref, got \"{}\"", rr.channel);
+                bail!(
+                    "reactionRole channel must be a channel space-ref, got \"{}\"",
+                    rr.channel
+                );
             }
-            if rr.message.trim().is_empty() || rr.message.contains('/') || rr.message.chars().count() > 200 {
-                bail!("reactionRole message must be a record key, got \"{}\"", rr.message);
+            if rr.message.trim().is_empty()
+                || rr.message.contains('/')
+                || rr.message.chars().count() > 200
+            {
+                bail!(
+                    "reactionRole message must be a record key, got \"{}\"",
+                    rr.message
+                );
             }
             if rr.emoji.trim().is_empty() || rr.emoji.chars().count() > 64 {
-                bail!("reactionRole emoji must be 1 to 64 characters, got \"{}\"", rr.emoji);
+                bail!(
+                    "reactionRole emoji must be 1 to 64 characters, got \"{}\"",
+                    rr.emoji
+                );
             }
             if rr.role.trim().is_empty() || rr.role.chars().count() > 100 {
-                bail!("reactionRole role names must be 1 to 100 characters, got \"{}\"", rr.role);
+                bail!(
+                    "reactionRole role names must be 1 to 100 characters, got \"{}\"",
+                    rr.role
+                );
             }
-            if !seen_bindings.insert((rr.channel.as_str(), rr.message.as_str(), rr.emoji.as_str(), rr.role.as_str())) {
-                bail!("reaction role for {} on {} with {} is listed twice", rr.role, rr.message, rr.emoji);
+            if !seen_bindings.insert((
+                rr.channel.as_str(),
+                rr.message.as_str(),
+                rr.emoji.as_str(),
+                rr.role.as_str(),
+            )) {
+                bail!(
+                    "reaction role for {} on {} with {} is listed twice",
+                    rr.role,
+                    rr.message,
+                    rr.emoji
+                );
             }
         }
         if let Some(emoji) = &self.starboard_emoji {
@@ -909,7 +1014,12 @@ impl SpaceSettings {
     /// The accounts this space follows: the list's members plus the explicit DIDs, without repeats.
     pub fn follow_set(&self, list_members: &[String]) -> Vec<String> {
         let mut seen = std::collections::BTreeSet::new();
-        list_members.iter().chain(self.dids.iter()).filter(|d| seen.insert((*d).clone())).cloned().collect()
+        list_members
+            .iter()
+            .chain(self.dids.iter())
+            .filter(|d| seen.insert((*d).clone()))
+            .cloned()
+            .collect()
     }
 
     /// The record body, with `$type` set.
@@ -927,7 +1037,11 @@ impl SpaceSettings {
 }
 
 /// Reads the settings for a space from the bot's repo. `None` if none are stored.
-pub async fn get(http: &reqwest::Client, s: &Session, space: &str) -> Result<Option<SpaceSettings>> {
+pub async fn get(
+    http: &reqwest::Client,
+    s: &Session,
+    space: &str,
+) -> Result<Option<SpaceSettings>> {
     let reply = pds_get(
         http,
         s,
@@ -1092,7 +1206,10 @@ mod tests {
         let mut s = sample();
         s.dids = vec!["did:plc:a".into(), "did:plc:b".into()];
         let list = vec!["did:plc:b".to_string(), "did:plc:c".to_string()];
-        assert_eq!(s.follow_set(&list), vec!["did:plc:b", "did:plc:c", "did:plc:a"]);
+        assert_eq!(
+            s.follow_set(&list),
+            vec!["did:plc:b", "did:plc:c", "did:plc:a"]
+        );
     }
 
     #[test]
@@ -1105,7 +1222,8 @@ mod tests {
     #[test]
     fn announce_channel_must_be_a_channel_space_ref() {
         let mut s = sample();
-        s.announce_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into());
+        s.announce_channel =
+            Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into());
         assert!(s.validate().is_ok());
         s.announce_channel = Some("https://example.test/not-a-channel".into());
         assert!(s.validate().is_err());
@@ -1121,7 +1239,10 @@ mod tests {
             role: "Artist".into(),
             mode: ReactionRoleMode::Normal,
         });
-        s.timed_roles.push(TimedRole { role: "Member".into(), delay_seconds: 60 });
+        s.timed_roles.push(TimedRole {
+            role: "Member".into(),
+            delay_seconds: 60,
+        });
         assert!(s.validate().is_ok());
 
         let mut bad = s.clone();
@@ -1131,7 +1252,10 @@ mod tests {
         bad.timed_roles[0].delay_seconds = 0;
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
-        bad.timed_roles.push(TimedRole { role: "Member".into(), delay_seconds: 10 });
+        bad.timed_roles.push(TimedRole {
+            role: "Member".into(),
+            delay_seconds: 10,
+        });
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.suggestions_channel = Some("nope".into());
@@ -1222,7 +1346,8 @@ mod tests {
     #[test]
     fn automod_exemptions_validate_and_round_trip() {
         let mut s = sample();
-        s.automod_ignore_channels = vec!["at:space/did:plc:space/social.colibri.beta.channel.text/a".into()];
+        s.automod_ignore_channels =
+            vec!["at:space/did:plc:space/social.colibri.beta.channel.text/a".into()];
         s.automod_ignore_members = vec!["did:plc:trusted".into()];
         s.automod_ignore_roles = vec!["Regulars".into()];
         s.automod_ignore_moderators = true;
@@ -1248,14 +1373,21 @@ mod tests {
         bad.automod_ignore_roles = vec![" ".into()];
         assert!(bad.validate().is_err());
 
-        assert!(sample().to_record().get("automodIgnoreModerators").is_none());
+        assert!(sample()
+            .to_record()
+            .get("automodIgnoreModerators")
+            .is_none());
     }
 
     #[test]
     fn command_and_trigger_extensions_validate_and_round_trip() {
         let channel = "at:space/did:plc:space/social.colibri.beta.channel.text/3n4a";
         let mut s = sample();
-        s.commands.push(Command { name: "rules".into(), reply: "# Rules\n- Be kind".into(), rich: true });
+        s.commands.push(Command {
+            name: "rules".into(),
+            reply: "# Rules\n- Be kind".into(),
+            rich: true,
+        });
         s.triggers.push(Trigger {
             contains: "hello".into(),
             reply: "Hi {user}".into(),
@@ -1287,7 +1419,11 @@ mod tests {
         assert!(decoded.triggers[0].roles.is_empty());
         assert!(!decoded.triggers[0].rich);
 
-        let command = Command { name: "x".into(), reply: "y".into(), rich: false };
+        let command = Command {
+            name: "x".into(),
+            reply: "y".into(),
+            rich: false,
+        };
         assert!(serde_json::to_value(command).unwrap().get("rich").is_none());
         let trigger = Trigger {
             contains: "x".into(),
@@ -1321,7 +1457,11 @@ mod tests {
         let mut s = sample();
         assert_eq!(
             s.levels_rules(),
-            crate::levels::Rules { xp_min: 15, xp_max: 25, cooldown_seconds: 60 }
+            crate::levels::Rules {
+                xp_min: 15,
+                xp_max: 25,
+                cooldown_seconds: 60
+            }
         );
         let legacy = json!({
             "space": "did:plc:space",
@@ -1336,12 +1476,22 @@ mod tests {
         s.levels_xp_min = Some(10);
         s.levels_xp_max = Some(30);
         s.levels_cooldown_seconds = Some(45);
-        s.levels_rewards.push(LevelReward { level: 1, role: "Supporter".into() });
-        s.levels_rewards.push(LevelReward { level: 5, role: "Regular".into() });
+        s.levels_rewards.push(LevelReward {
+            level: 1,
+            role: "Supporter".into(),
+        });
+        s.levels_rewards.push(LevelReward {
+            level: 5,
+            role: "Regular".into(),
+        });
         assert!(s.validate().is_ok());
         assert_eq!(
             s.levels_rules(),
-            crate::levels::Rules { xp_min: 10, xp_max: 30, cooldown_seconds: 45 }
+            crate::levels::Rules {
+                xp_min: 10,
+                xp_max: 30,
+                cooldown_seconds: 45
+            }
         );
         let record = s.to_record();
         assert_eq!(record["levelsEnabled"], true);
@@ -1369,7 +1519,10 @@ mod tests {
         bad.levels_rewards[0].level = 0;
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
-        bad.levels_rewards.push(LevelReward { level: 5, role: "Other".into() });
+        bad.levels_rewards.push(LevelReward {
+            level: 5,
+            role: "Other".into(),
+        });
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.levels_rewards[0].role = "  ".into();
@@ -1395,7 +1548,10 @@ mod tests {
         assert_eq!(record["repeaters"][0]["text"], "Rules: {space}");
         assert_eq!(record["repeaters"][0]["intervalSeconds"], 86_400);
         assert_eq!(record["repeaters"][0]["rich"], true);
-        assert!(record["repeaters"][0].get("enabled").is_none(), "enabled=true is omitted");
+        assert!(
+            record["repeaters"][0].get("enabled").is_none(),
+            "enabled=true is omitted"
+        );
         assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
 
         let legacy = json!({
@@ -1403,7 +1559,10 @@ mod tests {
             "roleName": "Supporter",
             "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
         });
-        assert!(SpaceSettings::from_record(&legacy).unwrap().repeaters.is_empty());
+        assert!(SpaceSettings::from_record(&legacy)
+            .unwrap()
+            .repeaters
+            .is_empty());
 
         let legacy_repeater = json!({
             "space": "did:plc:space",
@@ -1417,13 +1576,19 @@ mod tests {
         let mut disabled = s.clone();
         disabled.repeaters[0].enabled = false;
         assert_eq!(disabled.to_record()["repeaters"][0]["enabled"], false);
-        assert_eq!(SpaceSettings::from_record(&disabled.to_record()).unwrap(), disabled);
+        assert_eq!(
+            SpaceSettings::from_record(&disabled.to_record()).unwrap(),
+            disabled
+        );
 
         let mut bad = s.clone();
         bad.repeaters[0].name = "Bad Name".into();
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
-        bad.repeaters.push(Repeater { name: "daily-rules".into(), ..s.repeaters[0].clone() });
+        bad.repeaters.push(Repeater {
+            name: "daily-rules".into(),
+            ..s.repeaters[0].clone()
+        });
         assert!(bad.validate().is_err());
         let mut bad = s.clone();
         bad.repeaters[0].channel = "nope".into();
@@ -1439,7 +1604,8 @@ mod tests {
     #[test]
     fn reports_channel_must_be_a_channel_space_ref() {
         let mut s = sample();
-        s.reports_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4rep".into());
+        s.reports_channel =
+            Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4rep".into());
         assert!(s.validate().is_ok());
         s.reports_channel = Some("https://example.test/not-a-channel".into());
         assert!(s.validate().is_err());
@@ -1450,7 +1616,8 @@ mod tests {
         let mut s = sample();
         assert_eq!(s.starboard_emoji(), "⭐");
         assert_eq!(s.starboard_threshold(), 3);
-        s.starboard_channel = Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4sb".into());
+        s.starboard_channel =
+            Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4sb".into());
         s.starboard_emoji = Some("🌟".into());
         s.starboard_threshold = Some(5);
         assert!(s.validate().is_ok());
@@ -1494,7 +1661,10 @@ mod tests {
         let record = s.to_record();
         assert_eq!(record["feeds"][0]["kind"], "rss");
         assert_eq!(record["feeds"][1]["kind"], "bluesky");
-        assert!(record["feeds"][0].get("enabled").is_none(), "enabled=true is omitted");
+        assert!(
+            record["feeds"][0].get("enabled").is_none(),
+            "enabled=true is omitted"
+        );
         assert_eq!(record["feeds"][1]["enabled"], false);
         assert_eq!(SpaceSettings::from_record(&record).unwrap(), s);
 
@@ -1503,7 +1673,10 @@ mod tests {
             "roleName": "Supporter",
             "list": "at://did:plc:bot/app.bsky.graph.list/3kabc"
         });
-        assert!(SpaceSettings::from_record(&legacy).unwrap().feeds.is_empty());
+        assert!(SpaceSettings::from_record(&legacy)
+            .unwrap()
+            .feeds
+            .is_empty());
 
         let legacy_feed = json!({
             "space": "did:plc:space",
@@ -1549,16 +1722,32 @@ mod tests {
         s.levels_ignore_channels = vec!["at:space/quiet".into()];
         s.levels_ignore_roles = vec!["Muted".into()];
         s.levels_multipliers = vec![
-            LevelMultiplier { channel: Some("at:space/boost".into()), role: None, percent: 150 },
-            LevelMultiplier { channel: None, role: Some("Supporter".into()), percent: 200 },
+            LevelMultiplier {
+                channel: Some("at:space/boost".into()),
+                role: None,
+                percent: 150,
+            },
+            LevelMultiplier {
+                channel: None,
+                role: Some("Supporter".into()),
+                percent: 200,
+            },
         ];
         s.validate().unwrap();
         let record = s.to_record();
         assert_eq!(record["levelsMultipliers"][1]["percent"], 200);
         let decoded: SpaceSettings = serde_json::from_value(record).unwrap();
         assert_eq!(decoded, s);
-        assert_eq!(decoded.levels_controls().percent("at:space/boost", &["supporter".into()]), Some(300));
-        assert_eq!(decoded.levels_controls().percent("at:space/quiet", &[]), None);
+        assert_eq!(
+            decoded
+                .levels_controls()
+                .percent("at:space/boost", &["supporter".into()]),
+            Some(300)
+        );
+        assert_eq!(
+            decoded.levels_controls().percent("at:space/quiet", &[]),
+            None
+        );
 
         let mut bad = s.clone();
         bad.levels_multipliers[0].percent = 9;
@@ -1572,7 +1761,11 @@ mod tests {
         neither.levels_multipliers[0].channel = None;
         assert!(neither.validate().is_err());
         let mut twice = s.clone();
-        twice.levels_multipliers.push(LevelMultiplier { channel: None, role: Some("SUPPORTER".into()), percent: 120 });
+        twice.levels_multipliers.push(LevelMultiplier {
+            channel: None,
+            role: Some("SUPPORTER".into()),
+            percent: 120,
+        });
         assert!(twice.validate().is_err());
         let mut dup = s.clone();
         dup.levels_ignore_roles.push("muted".into());

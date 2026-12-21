@@ -44,7 +44,11 @@ impl Case {
         if !self.space.starts_with("did:") || !self.subject.starts_with("did:") {
             bail!("space and subject must be DIDs");
         }
-        if self.reason.as_ref().is_some_and(|r| r.chars().count() > 512) {
+        if self
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.chars().count() > 512)
+        {
             bail!("reason must be at most 512 characters");
         }
         Ok(())

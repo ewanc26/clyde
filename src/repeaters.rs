@@ -28,7 +28,10 @@ pub fn render(text: &str, space: &str, channel: &str, channel_name: Option<&str>
     if let Some(name) = channel_name.filter(|name| !name.is_empty()) {
         vars.push(("channel.name", name.to_string()));
     }
-    let refs: Vec<(&str, &str)> = vars.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    let refs: Vec<(&str, &str)> = vars
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
     template::render(text, &refs)
 }
 
@@ -68,13 +71,19 @@ impl Store {
     /// Loads the state; a missing file is an empty store.
     pub fn load(path: &Path) -> Result<Self> {
         let entries = match std::fs::read_to_string(path) {
-            Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text)
-                .with_context(|| format!("could not parse repeater state file {}", path.display()))?,
+            Ok(text) if !text.trim().is_empty() => {
+                serde_json::from_str(&text).with_context(|| {
+                    format!("could not parse repeater state file {}", path.display())
+                })?
+            }
             Ok(_) => Vec::new(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
         };
-        Ok(Self { path: path.to_path_buf(), entries })
+        Ok(Self {
+            path: path.to_path_buf(),
+            entries,
+        })
     }
 
     pub fn all(&self) -> &[State] {
@@ -82,7 +91,9 @@ impl Store {
     }
 
     pub fn get(&self, space: &str, name: &str) -> Option<&State> {
-        self.entries.iter().find(|e| e.space == space && e.name == name)
+        self.entries
+            .iter()
+            .find(|e| e.space == space && e.name == name)
     }
 
     /// Aligns stored state with the space's configured repeaters. New repeaters
@@ -90,17 +101,28 @@ impl Store {
     /// interval restarts that repeater's countdown. Entries due now are left
     /// untouched so a restart picks up a missed occurrence. When `persist` is
     /// false the state is updated in memory only (used for dry runs).
-    pub fn sync(&mut self, space: &str, repeaters: &[Repeater], now: u64, persist: bool) -> Result<()> {
+    pub fn sync(
+        &mut self,
+        space: &str,
+        repeaters: &[Repeater],
+        now: u64,
+        persist: bool,
+    ) -> Result<()> {
         let mut changed = false;
         let names: HashSet<&str> = repeaters.iter().map(|r| r.name.as_str()).collect();
         let before = self.entries.len();
-        self.entries.retain(|e| e.space != space || names.contains(e.name.as_str()));
+        self.entries
+            .retain(|e| e.space != space || names.contains(e.name.as_str()));
         if self.entries.len() != before {
             changed = true;
         }
         for repeater in repeaters {
             let interval = repeater.interval_seconds.max(1);
-            match self.entries.iter_mut().find(|e| e.space == space && e.name == repeater.name) {
+            match self
+                .entries
+                .iter_mut()
+                .find(|e| e.space == space && e.name == repeater.name)
+            {
                 Some(entry) if entry.interval_seconds != interval => {
                     entry.interval_seconds = interval;
                     entry.next_due_at = now.saturating_add(interval);
@@ -119,7 +141,8 @@ impl Store {
                 }
             }
         }
-        self.entries.sort_by(|a, b| (&a.space, &a.name).cmp(&(&b.space, &b.name)));
+        self.entries
+            .sort_by(|a, b| (&a.space, &a.name).cmp(&(&b.space, &b.name)));
         if changed && persist {
             self.save()?;
         }
@@ -178,7 +201,8 @@ impl Store {
         let text = serde_json::to_string_pretty(&self.entries)?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         Ok(())
     }
 }
@@ -188,7 +212,8 @@ mod tests {
     use super::*;
 
     fn temp_path(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("clyde-repeaters-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("clyde-repeaters-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("repeaters.json")
     }
@@ -208,12 +233,23 @@ mod tests {
     fn render_substitutes_space_channel_and_random_choices() {
         let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4general";
         assert_eq!(
-            render("Hello {space} in {channel.name} ({channel.id})", "did:plc:s", channel, Some("general")),
+            render(
+                "Hello {space} in {channel.name} ({channel.id})",
+                "did:plc:s",
+                channel,
+                Some("general")
+            ),
             "Hello did:plc:s in general (3n4general)"
         );
         let picked = render("{random: red ~ blue}", "did:plc:s", channel, None);
-        assert!(picked == "red" || picked == "blue", "unexpected choice {picked}");
-        assert_eq!(render("Keep {unknown}", "did:plc:s", channel, None), "Keep {unknown}");
+        assert!(
+            picked == "red" || picked == "blue",
+            "unexpected choice {picked}"
+        );
+        assert_eq!(
+            render("Keep {unknown}", "did:plc:s", channel, None),
+            "Keep {unknown}"
+        );
     }
 
     #[test]
@@ -233,7 +269,9 @@ mod tests {
         let path = temp_path("sync");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.sync("did:plc:s", &[repeater("daily", 60)], 1000, true).unwrap();
+        store
+            .sync("did:plc:s", &[repeater("daily", 60)], 1000, true)
+            .unwrap();
         let entry = store.get("did:plc:s", "daily").unwrap();
         assert_eq!(entry.next_due_at, 1060);
         assert_eq!(entry.last_posted_at, None);
@@ -251,8 +289,12 @@ mod tests {
         let path = temp_path("posted");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.sync("did:plc:s", &[repeater("hourly", 60)], 1000, true).unwrap();
-        store.mark_posted("did:plc:s", "hourly", 1060, true).unwrap();
+        store
+            .sync("did:plc:s", &[repeater("hourly", 60)], 1000, true)
+            .unwrap();
+        store
+            .mark_posted("did:plc:s", "hourly", 1060, true)
+            .unwrap();
         let entry = store.get("did:plc:s", "hourly").unwrap();
         assert_eq!(entry.last_posted_at, Some(1060));
         assert_eq!(entry.next_due_at, 1120);
@@ -260,7 +302,9 @@ mod tests {
 
         // A restart at the same time loads the advanced state and posts nothing.
         let mut restarted = Store::load(&path).unwrap();
-        restarted.sync("did:plc:s", &[repeater("hourly", 60)], 1060, true).unwrap();
+        restarted
+            .sync("did:plc:s", &[repeater("hourly", 60)], 1060, true)
+            .unwrap();
         assert!(restarted.due("did:plc:s", 1060).is_empty());
         assert_eq!(restarted.due("did:plc:s", 1120).len(), 1);
         let _ = std::fs::remove_file(&path);
@@ -271,10 +315,20 @@ mod tests {
         let path = temp_path("changes");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.sync("did:plc:s", &[repeater("a", 60), repeater("b", 300)], 1000, true).unwrap();
+        store
+            .sync(
+                "did:plc:s",
+                &[repeater("a", 60), repeater("b", 300)],
+                1000,
+                true,
+            )
+            .unwrap();
         assert_eq!(store.all().len(), 2);
 
-        let changed = Repeater { interval_seconds: 120, ..repeater("a", 60) };
+        let changed = Repeater {
+            interval_seconds: 120,
+            ..repeater("a", 60)
+        };
         store.sync("did:plc:s", &[changed], 2000, true).unwrap();
         assert_eq!(store.all().len(), 1);
         let entry = store.get("did:plc:s", "a").unwrap();
@@ -292,12 +346,17 @@ mod tests {
         let path = temp_path("advance");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.sync("did:plc:s", &[repeater("paused", 60)], 1000, true).unwrap();
+        store
+            .sync("did:plc:s", &[repeater("paused", 60)], 1000, true)
+            .unwrap();
         store.advance("did:plc:s", "paused", 1060, true).unwrap();
         let entry = store.get("did:plc:s", "paused").unwrap();
         assert_eq!(entry.last_posted_at, None);
         assert_eq!(entry.next_due_at, 1120);
-        assert!(Store::load(&path).unwrap().due("did:plc:s", 1060).is_empty());
+        assert!(Store::load(&path)
+            .unwrap()
+            .due("did:plc:s", 1060)
+            .is_empty());
         assert_eq!(Store::load(&path).unwrap().due("did:plc:s", 1120).len(), 1);
         let _ = std::fs::remove_file(&path);
     }
@@ -307,7 +366,9 @@ mod tests {
         let path = temp_path("dryrun");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::load(&path).unwrap();
-        store.sync("did:plc:s", &[repeater("a", 60)], 1000, false).unwrap();
+        store
+            .sync("did:plc:s", &[repeater("a", 60)], 1000, false)
+            .unwrap();
         assert!(!path.exists());
         // In-memory state still advances so dry-run logs each slot once.
         store.mark_posted("did:plc:s", "a", 1060, false).unwrap();

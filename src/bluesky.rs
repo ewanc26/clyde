@@ -40,7 +40,11 @@ pub fn parse_list_input(input: &str) -> Result<ListRef> {
     if actor.is_empty() || rkey.is_empty() {
         bail!("List reference is missing its owner or record key: \"{input}\"");
     }
-    Ok(ListRef { needs_resolve: !actor.starts_with("did:"), actor, rkey })
+    Ok(ListRef {
+        needs_resolve: !actor.starts_with("did:"),
+        actor,
+        rkey,
+    })
 }
 
 #[derive(Deserialize)]
@@ -87,12 +91,20 @@ pub async fn resolve_handle(http: &reqwest::Client, api: &str, handle: &str) -> 
 /// The `at://` URI of the list record, resolving a handle owner if needed.
 pub async fn resolve_list_uri(http: &reqwest::Client, api: &str, input: &str) -> Result<String> {
     let parsed = parse_list_input(input)?;
-    let did = if parsed.needs_resolve { resolve_handle(http, api, &parsed.actor).await? } else { parsed.actor };
+    let did = if parsed.needs_resolve {
+        resolve_handle(http, api, &parsed.actor).await?
+    } else {
+        parsed.actor
+    };
     Ok(format!("at://{did}/app.bsky.graph.list/{}", parsed.rkey))
 }
 
 /// Every member DID of a list, following pagination.
-pub async fn fetch_list_members(http: &reqwest::Client, api: &str, list_uri: &str) -> Result<Vec<String>> {
+pub async fn fetch_list_members(
+    http: &reqwest::Client,
+    api: &str,
+    list_uri: &str,
+) -> Result<Vec<String>> {
     let mut dids = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -119,7 +131,11 @@ pub async fn fetch_list_members(http: &reqwest::Client, api: &str, list_uri: &st
 }
 
 /// DID and handle of an account, from its public profile.
-pub async fn lookup_account(http: &reqwest::Client, api: &str, identifier: &str) -> Result<(String, String)> {
+pub async fn lookup_account(
+    http: &reqwest::Client,
+    api: &str,
+    identifier: &str,
+) -> Result<(String, String)> {
     let profile: ProfileView = http
         .get(format!("{api}/xrpc/app.bsky.actor.getProfile"))
         .query(&[("actor", identifier)])
@@ -138,10 +154,25 @@ mod tests {
 
     #[test]
     fn parses_bsky_app_urls_and_at_uris() {
-        let url = parse_list_input("https://bsky.app/profile/example.test/lists/3kexamplelist1").unwrap();
-        assert_eq!(url, ListRef { actor: "example.test".into(), rkey: "3kexamplelist1".into(), needs_resolve: true });
+        let url =
+            parse_list_input("https://bsky.app/profile/example.test/lists/3kexamplelist1").unwrap();
+        assert_eq!(
+            url,
+            ListRef {
+                actor: "example.test".into(),
+                rkey: "3kexamplelist1".into(),
+                needs_resolve: true
+            }
+        );
         let at = parse_list_input("at://did:plc:abc/app.bsky.graph.list/3xyz").unwrap();
-        assert_eq!(at, ListRef { actor: "did:plc:abc".into(), rkey: "3xyz".into(), needs_resolve: false });
+        assert_eq!(
+            at,
+            ListRef {
+                actor: "did:plc:abc".into(),
+                rkey: "3xyz".into(),
+                needs_resolve: false
+            }
+        );
         assert!(parse_list_input("https://example.com/nope").is_err());
     }
 }

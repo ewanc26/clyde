@@ -26,13 +26,25 @@ pub struct Check {
 
 impl Check {
     pub fn pass(name: &str, detail: impl Into<String>) -> Self {
-        Self { name: name.into(), status: Status::Pass, detail: detail.into() }
+        Self {
+            name: name.into(),
+            status: Status::Pass,
+            detail: detail.into(),
+        }
     }
     pub fn warn(name: &str, detail: impl Into<String>) -> Self {
-        Self { name: name.into(), status: Status::Warn, detail: detail.into() }
+        Self {
+            name: name.into(),
+            status: Status::Warn,
+            detail: detail.into(),
+        }
     }
     pub fn fail(name: &str, detail: impl Into<String>) -> Self {
-        Self { name: name.into(), status: Status::Fail, detail: detail.into() }
+        Self {
+            name: name.into(),
+            status: Status::Fail,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -80,17 +92,26 @@ pub fn check_role_manage(bot_roles: &[String], roles: &[Role]) -> Check {
     if has_role_manage(bot_roles, roles) {
         Check::pass("role.manage", "the bot's roles include role.manage")
     } else {
-        Check::fail("role.manage", "none of the bot's roles grants role.manage, so it cannot grant roles or sync the list")
+        Check::fail(
+            "role.manage",
+            "none of the bot's roles grants role.manage, so it cannot grant roles or sync the list",
+        )
     }
 }
 
 /// Whether settings are stored and valid.
 pub fn check_settings(stored: Option<&SpaceSettings>) -> Check {
     match stored {
-        None => Check::warn("settings", "no settings are stored for this space: run `clyde settings set ROLE LIST_AT_URI`"),
+        None => Check::warn(
+            "settings",
+            "no settings are stored for this space: run `clyde settings set ROLE LIST_AT_URI`",
+        ),
         Some(settings) => match settings.validate() {
             Ok(()) => Check::pass("settings", "the stored settings are valid"),
-            Err(e) => Check::fail("settings", format!("the stored settings do not validate: {e}")),
+            Err(e) => Check::fail(
+                "settings",
+                format!("the stored settings do not validate: {e}"),
+            ),
         },
     }
 }
@@ -98,9 +119,24 @@ pub fn check_settings(stored: Option<&SpaceSettings>) -> Check {
 /// Every role name the settings refer to, with where it was set.
 fn configured_roles(settings: &SpaceSettings) -> Vec<(String, String)> {
     let mut names = vec![("roleName".to_string(), settings.role_name.clone())];
-    names.extend(settings.join_roles.iter().map(|r| ("joinRoles".to_string(), r.clone())));
-    names.extend(settings.timed_roles.iter().map(|t| ("timedRoles".to_string(), t.role.clone())));
-    names.extend(settings.reaction_roles.iter().map(|r| ("reactionRoles".to_string(), r.role.clone())));
+    names.extend(
+        settings
+            .join_roles
+            .iter()
+            .map(|r| ("joinRoles".to_string(), r.clone())),
+    );
+    names.extend(
+        settings
+            .timed_roles
+            .iter()
+            .map(|t| ("timedRoles".to_string(), t.role.clone())),
+    );
+    names.extend(
+        settings
+            .reaction_roles
+            .iter()
+            .map(|r| ("reactionRoles".to_string(), r.role.clone())),
+    );
     names
 }
 
@@ -145,9 +181,24 @@ pub fn configured_channels(settings: &SpaceSettings) -> Vec<(String, String)> {
         .into_iter()
         .filter_map(|(name, value)| value.as_ref().map(|v| (name.to_string(), v.clone())))
         .collect();
-    out.extend(settings.repeaters.iter().map(|r| ("repeaters".to_string(), r.channel.clone())));
-    out.extend(settings.feeds.iter().map(|f| ("feeds".to_string(), f.channel.clone())));
-    out.extend(settings.reaction_roles.iter().map(|r| ("reactionRoles".to_string(), r.channel.clone())));
+    out.extend(
+        settings
+            .repeaters
+            .iter()
+            .map(|r| ("repeaters".to_string(), r.channel.clone())),
+    );
+    out.extend(
+        settings
+            .feeds
+            .iter()
+            .map(|f| ("feeds".to_string(), f.channel.clone())),
+    );
+    out.extend(
+        settings
+            .reaction_roles
+            .iter()
+            .map(|r| ("reactionRoles".to_string(), r.channel.clone())),
+    );
     out
 }
 
@@ -164,24 +215,35 @@ pub fn check_channels(settings: &SpaceSettings, text_channels: &[String]) -> Vec
             if text_channels.contains(&channel) {
                 Check::pass(&label, "found")
             } else {
-                Check::fail(&label, format!("{channel} is not a text channel of this space"))
+                Check::fail(
+                    &label,
+                    format!("{channel} is not a text channel of this space"),
+                )
             }
         })
         .collect()
 }
 
 /// Opens a websocket and drops it, to show the host is reachable. Gives up after ten seconds.
-pub async fn probe_socket(name: &str, url: &str, bearer: Option<&str>, ca_file: Option<&str>) -> Check {
+pub async fn probe_socket(
+    name: &str,
+    url: &str,
+    bearer: Option<&str>,
+    ca_file: Option<&str>,
+) -> Check {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let attempt = async {
         let mut request = url.into_client_request()?;
         if let Some(token) = bearer {
-            request.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
+            request
+                .headers_mut()
+                .insert("authorization", format!("Bearer {token}").parse()?);
         }
         let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-        let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
-            .await
-            .map_err(|e| anyhow!("{e}"))?;
+        let (socket, _) =
+            tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+                .await
+                .map_err(|e| anyhow!("{e}"))?;
         drop(socket);
         Ok::<(), anyhow::Error>(())
     };
@@ -223,7 +285,10 @@ mod tests {
 
     #[test]
     fn membership_passes_with_roles_and_fails_without() {
-        let members = vec![Member { did: "did:plc:bot".into(), roles: vec!["r1".into()] }];
+        let members = vec![Member {
+            did: "did:plc:bot".into(),
+            roles: vec!["r1".into()],
+        }];
         let (check, roles) = check_membership(&members, "did:plc:bot");
         assert_eq!(check.status, Status::Pass);
         assert_eq!(roles, Some(vec!["r1".to_string()]));
@@ -234,9 +299,18 @@ mod tests {
 
     #[test]
     fn role_manage_needs_the_permission() {
-        let roles = vec![role("a", "Bot", 5, &["role.manage"]), role("b", "Plain", 1, &[])];
-        assert_eq!(check_role_manage(&["a".into()], &roles).status, Status::Pass);
-        assert_eq!(check_role_manage(&["b".into()], &roles).status, Status::Fail);
+        let roles = vec![
+            role("a", "Bot", 5, &["role.manage"]),
+            role("b", "Plain", 1, &[]),
+        ];
+        assert_eq!(
+            check_role_manage(&["a".into()], &roles).status,
+            Status::Pass
+        );
+        assert_eq!(
+            check_role_manage(&["b".into()], &roles).status,
+            Status::Fail
+        );
     }
 
     #[test]
@@ -250,12 +324,22 @@ mod tests {
 
     #[test]
     fn roles_must_exist_and_sit_below_the_bot() {
-        let roles = vec![role("bot", "Bot", 5, &["role.manage"]), role("m", "Member", 2, &[]), role("boss", "Boss", 9, &[])];
+        let roles = vec![
+            role("bot", "Bot", 5, &["role.manage"]),
+            role("m", "Member", 2, &[]),
+            role("boss", "Boss", 9, &[]),
+        ];
         let mut s = settings();
         s.role_name = "Member".into();
         s.join_roles = vec!["Boss".into(), "Ghost".into()];
         let checks = check_roles(&s, &roles, &["bot".into()]);
-        let by = |needle: &str| checks.iter().find(|c| c.name.contains(needle)).unwrap().status;
+        let by = |needle: &str| {
+            checks
+                .iter()
+                .find(|c| c.name.contains(needle))
+                .unwrap()
+                .status
+        };
         assert_eq!(by("Member"), Status::Pass);
         assert_eq!(by("Boss"), Status::Fail);
         assert_eq!(by("Ghost"), Status::Fail);
@@ -275,7 +359,10 @@ mod tests {
             enabled: true,
         }];
         let checks = check_channels(&s, &["at:space/a".to_string()]);
-        assert_eq!(checks.iter().filter(|c| c.status == Status::Pass).count(), 2);
+        assert_eq!(
+            checks.iter().filter(|c| c.status == Status::Pass).count(),
+            2
+        );
         let failed: Vec<_> = checks.iter().filter(|c| c.status == Status::Fail).collect();
         assert_eq!(failed.len(), 1);
         assert!(failed[0].name.contains("welcomeChannel"));
@@ -284,9 +371,17 @@ mod tests {
 
     #[test]
     fn report_lists_each_check_and_summarises() {
-        let checks = vec![Check::pass("a", "fine"), Check::warn("b", "hm"), Check::fail("c", "broken")];
+        let checks = vec![
+            Check::pass("a", "fine"),
+            Check::warn("b", "hm"),
+            Check::fail("c", "broken"),
+        ];
         let report = format_report(&checks);
-        assert!(report.contains("[ok  ] a: fine") && report.contains("[warn] b: hm") && report.contains("[FAIL] c: broken"));
+        assert!(
+            report.contains("[ok  ] a: fine")
+                && report.contains("[warn] b: hm")
+                && report.contains("[FAIL] c: broken")
+        );
         assert!(report.ends_with("1 check(s) failed."));
         assert!(any_failed(&checks));
         assert!(!any_failed(&checks[..2]));

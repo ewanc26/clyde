@@ -28,7 +28,10 @@ pub struct StoredNote {
 
 impl Note {
     pub fn validate(&self) -> Result<()> {
-        if !self.space.starts_with("did:") || !self.subject.starts_with("did:") || !self.moderator.starts_with("did:") {
+        if !self.space.starts_with("did:")
+            || !self.subject.starts_with("did:")
+            || !self.moderator.starts_with("did:")
+        {
             bail!("space, subject and moderator must be DIDs");
         }
         if self.note.trim().is_empty() || self.note.chars().count() > 1000 {
@@ -161,7 +164,10 @@ mod tests {
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
         };
-        assert_eq!(record(&http, &s, &sample(), "3knote").await.unwrap(), Write::DryRun);
+        assert_eq!(
+            record(&http, &s, &sample(), "3knote").await.unwrap(),
+            Write::DryRun
+        );
         assert_eq!(delete(&http, &s, "3knote").await.unwrap(), Write::DryRun);
         assert!(delete(&http, &s, " ").await.is_err());
     }

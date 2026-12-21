@@ -32,8 +32,12 @@ pub fn parse_duration(input: &str) -> Result<u64> {
             .parse()
             .with_context(|| format!("number too large in duration \"{input}\""))?;
         number.clear();
-        let part = n.checked_mul(multiplier).ok_or_else(|| anyhow!("duration \"{input}\" is too large"))?;
-        total = total.checked_add(part).ok_or_else(|| anyhow!("duration \"{input}\" is too large"))?;
+        let part = n
+            .checked_mul(multiplier)
+            .ok_or_else(|| anyhow!("duration \"{input}\" is too large"))?;
+        total = total
+            .checked_add(part)
+            .ok_or_else(|| anyhow!("duration \"{input}\" is too large"))?;
         parts += 1;
     }
     if !number.is_empty() {

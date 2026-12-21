@@ -39,20 +39,36 @@ pub fn from_settings(settings: &SpaceSettings) -> Option<Threshold> {
     let punishment = match settings.warn_action? {
         WarnAction::Kick => Punishment::Kick,
         WarnAction::Ban => Punishment::Ban,
-        WarnAction::Tempban => Punishment::Tempban { seconds: settings.warn_tempban_secs? },
+        WarnAction::Tempban => Punishment::Tempban {
+            seconds: settings.warn_tempban_secs?,
+        },
     };
-    Some(Threshold { count, punishment, window_secs: settings.warn_window_secs })
+    Some(Threshold {
+        count,
+        punishment,
+        window_secs: settings.warn_window_secs,
+    })
 }
 
 /// How many of the member's warnings in the space fall inside the window at `now_secs`.
-pub fn count_warnings(cases: &[StoredCase], space: &str, subject: &str, now_secs: i64, window_secs: Option<u64>) -> usize {
+pub fn count_warnings(
+    cases: &[StoredCase],
+    space: &str,
+    subject: &str,
+    now_secs: i64,
+    window_secs: Option<u64>,
+) -> usize {
     cases
         .iter()
         .map(|stored| &stored.case)
-        .filter(|case: &&Case| case.action == CaseAction::Warn && case.space == space && case.subject == subject)
+        .filter(|case: &&Case| {
+            case.action == CaseAction::Warn && case.space == space && case.subject == subject
+        })
         .filter(|case| match window_secs {
             None => true,
-            Some(window) => parse_iso_secs(&case.created_at).is_some_and(|at| now_secs - at <= window as i64),
+            Some(window) => {
+                parse_iso_secs(&case.created_at).is_some_and(|at| now_secs - at <= window as i64)
+            }
         })
         .count()
 }
@@ -81,18 +97,28 @@ mod tests {
     }
 
     fn threshold(count: usize, window_secs: Option<u64>) -> Threshold {
-        Threshold { count, punishment: Punishment::Kick, window_secs }
+        Threshold {
+            count,
+            punishment: Punishment::Kick,
+            window_secs,
+        }
     }
 
     #[test]
     fn counts_only_this_members_warnings_in_this_space() {
-        let mut cases = vec![warn_at("did:plc:a", "2026-12-01T00:00:00.000Z"), warn_at("did:plc:b", "2026-12-01T00:00:00.000Z")];
+        let mut cases = vec![
+            warn_at("did:plc:a", "2026-12-01T00:00:00.000Z"),
+            warn_at("did:plc:b", "2026-12-01T00:00:00.000Z"),
+        ];
         let mut kick = warn_at("did:plc:a", "2026-12-01T00:00:00.000Z");
         kick.case.action = CaseAction::Kick;
         let mut other_space = warn_at("did:plc:a", "2026-12-01T00:00:00.000Z");
         other_space.case.space = "did:plc:elsewhere".into();
         cases.extend([kick, other_space]);
-        assert_eq!(count_warnings(&cases, "did:plc:space", "did:plc:a", i64::MAX / 2, None), 1);
+        assert_eq!(
+            count_warnings(&cases, "did:plc:space", "did:plc:a", i64::MAX / 2, None),
+            1
+        );
     }
 
     #[test]
@@ -102,8 +128,14 @@ mod tests {
             warn_at("did:plc:a", "2026-12-19T00:00:00.000Z"),
             warn_at("did:plc:a", "2026-11-01T00:00:00.000Z"),
         ];
-        assert_eq!(count_warnings(&cases, "did:plc:space", "did:plc:a", now, Some(7 * 86_400)), 1);
-        assert_eq!(count_warnings(&cases, "did:plc:space", "did:plc:a", now, None), 2);
+        assert_eq!(
+            count_warnings(&cases, "did:plc:space", "did:plc:a", now, Some(7 * 86_400)),
+            1
+        );
+        assert_eq!(
+            count_warnings(&cases, "did:plc:space", "did:plc:a", now, None),
+            2
+        );
     }
 
     #[test]
@@ -132,7 +164,11 @@ mod tests {
         s.warn_window_secs = Some(604_800);
         assert_eq!(
             from_settings(&s),
-            Some(Threshold { count: 3, punishment: Punishment::Tempban { seconds: 86_400 }, window_secs: Some(604_800) })
+            Some(Threshold {
+                count: 3,
+                punishment: Punishment::Tempban { seconds: 86_400 },
+                window_secs: Some(604_800)
+            })
         );
         s.warn_action = Some(WarnAction::Ban);
         assert_eq!(from_settings(&s).unwrap().punishment, Punishment::Ban);

@@ -23,10 +23,15 @@ fn check_record(lexicon_text: &str, record: &Value) {
 
     assert_eq!(record["$type"], id, "record $type matches {id}");
 
-    let properties = schema["properties"].as_object().expect("record has properties");
+    let properties = schema["properties"]
+        .as_object()
+        .expect("record has properties");
     for required in schema["required"].as_array().into_iter().flatten() {
         let name = required.as_str().unwrap();
-        assert!(record.get(name).is_some(), "{id}: required field {name} is missing");
+        assert!(
+            record.get(name).is_some(),
+            "{id}: required field {name} is missing"
+        );
     }
 
     for (name, value) in record.as_object().unwrap() {
@@ -37,15 +42,27 @@ fn check_record(lexicon_text: &str, record: &Value) {
             panic!("{id}: field {name} is not declared in the lexicon");
         };
         match spec["format"].as_str() {
-            Some("did") => assert!(value.as_str().is_some_and(|v| v.starts_with("did:")), "{id}.{name} must be a DID"),
-            Some("at-uri") => assert!(value.as_str().is_some_and(|v| v.starts_with("at://")), "{id}.{name} must be an at-uri"),
+            Some("did") => assert!(
+                value.as_str().is_some_and(|v| v.starts_with("did:")),
+                "{id}.{name} must be a DID"
+            ),
+            Some("at-uri") => assert!(
+                value.as_str().is_some_and(|v| v.starts_with("at://")),
+                "{id}.{name} must be an at-uri"
+            ),
             _ => {}
         }
         if let Some(known) = spec["knownValues"].as_array() {
-            assert!(known.contains(value), "{id}.{name} = {value} is not a known value");
+            assert!(
+                known.contains(value),
+                "{id}.{name} = {value} is not a known value"
+            );
         }
         if let (Some(max), Some(text)) = (spec["maxLength"].as_u64(), value.as_str()) {
-            assert!(text.len() as u64 <= max, "{id}.{name} is longer than {max} bytes");
+            assert!(
+                text.len() as u64 <= max,
+                "{id}.{name} is longer than {max} bytes"
+            );
         }
     }
 }
@@ -57,14 +74,30 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         role_name: "Supporter".into(),
         list: "at://did:plc:bot/app.bsky.graph.list/3kabc".into(),
         dids: vec!["did:plc:extra".into()],
-        announce_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into()),
-        welcome_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into()),
-        log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222i".into()),
-        log_message_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222o".into()),
-        log_member_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222p".into()),
-        log_join_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222q".into()),
-        log_server_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222r".into()),
-        log_ignore_channels: vec!["at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222s".into()],
+        announce_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
+        ),
+        welcome_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into(),
+        ),
+        log_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222i".into(),
+        ),
+        log_message_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222o".into(),
+        ),
+        log_member_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222p".into(),
+        ),
+        log_join_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222q".into(),
+        ),
+        log_server_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222r".into(),
+        ),
+        log_ignore_channels: vec![
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222s".into(),
+        ],
         log_ignore_members: vec!["did:plc:ignored".into()],
         log_ignore_prefixes: vec!["!".into(), "/".into()],
         join_roles: vec!["Member".into()],
@@ -73,7 +106,9 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         warn_action: Some(clyde::settings::WarnAction::Tempban),
         warn_tempban_secs: Some(86_400),
         warn_window_secs: Some(604_800),
-        automod_ignore_channels: vec!["at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222t".into()],
+        automod_ignore_channels: vec![
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222t".into(),
+        ],
         automod_ignore_members: vec!["did:plc:trusted".into()],
         automod_ignore_roles: vec!["Regulars".into()],
         automod_ignore_moderators: true,
@@ -83,9 +118,15 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         automod_duplicates: Some(3),
         automod_mentions: Some(5),
         automod_spam_window_secs: None,
-        commands: vec![clyde::settings::Command { name: "rules".into(), reply: "Be kind to each other.".into(), rich: true }],
+        commands: vec![clyde::settings::Command {
+            name: "rules".into(),
+            reply: "Be kind to each other.".into(),
+            rich: true,
+        }],
         welcome_message: Some("Welcome {user}".into()),
-        farewell_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222j".into()),
+        farewell_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222j".into(),
+        ),
         farewell_message: Some("Bye {user}".into()),
         ban_message: None,
         sticky_roles: true,
@@ -96,7 +137,9 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
             contains: "hello".into(),
             reply: "Hi {user}!".into(),
             mode: clyde::settings::TriggerMode::Exact,
-            channels: vec!["at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into()],
+            channels: vec![
+                "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
+            ],
             roles: vec!["Member".into()],
             rich: true,
         }],
@@ -107,7 +150,10 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
             role: "Artist".into(),
             mode: clyde::settings::ReactionRoleMode::Unique,
         }],
-        timed_roles: vec![clyde::settings::TimedRole { role: "Member".into(), delay_seconds: 3600 }],
+        timed_roles: vec![clyde::settings::TimedRole {
+            role: "Member".into(),
+            delay_seconds: 3600,
+        }],
         repeaters: vec![clyde::settings::Repeater {
             name: "daily-rules".into(),
             channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
@@ -121,7 +167,8 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
                 name: "blog".into(),
                 kind: clyde::settings::FeedKind::Rss,
                 source: "https://example.test/feed.xml".into(),
-                channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
+                channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g"
+                    .into(),
                 mention: Some("@updates".into()),
                 role: Some("Supporter".into()),
                 enabled: true,
@@ -130,7 +177,8 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
                 name: "alice".into(),
                 kind: clyde::settings::FeedKind::Bluesky,
                 source: "alice.bsky.social".into(),
-                channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g".into(),
+                channel: "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222g"
+                    .into(),
                 mention: None,
                 role: None,
                 enabled: false,
@@ -140,18 +188,37 @@ fn settings_record_matches_its_lexicon_with_every_optional_field_set() {
         levels_xp_min: Some(10),
         levels_xp_max: Some(30),
         levels_cooldown_seconds: Some(45),
-        levels_rewards: vec![clyde::settings::LevelReward { level: 5, role: "Supporter".into() }],
+        levels_rewards: vec![clyde::settings::LevelReward {
+            level: 5,
+            role: "Supporter".into(),
+        }],
         levels_ignore_channels: vec!["at:space/quiet".into()],
         levels_ignore_roles: vec!["Muted".into()],
         levels_multipliers: vec![
-            clyde::settings::LevelMultiplier { channel: Some("at:space/boost".into()), role: None, percent: 150 },
-            clyde::settings::LevelMultiplier { channel: None, role: Some("Supporter".into()), percent: 200 },
+            clyde::settings::LevelMultiplier {
+                channel: Some("at:space/boost".into()),
+                role: None,
+                percent: 150,
+            },
+            clyde::settings::LevelMultiplier {
+                channel: None,
+                role: Some("Supporter".into()),
+                percent: 200,
+            },
         ],
-        suggestions_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into()),
-        suggestions_log_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into()),
+        suggestions_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222k".into(),
+        ),
+        suggestions_log_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222l".into(),
+        ),
         suggestions_anonymous: true,
-        reports_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222n".into()),
-        starboard_channel: Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222m".into()),
+        reports_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222n".into(),
+        ),
+        starboard_channel: Some(
+            "at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222m".into(),
+        ),
         starboard_emoji: Some("🌟".into()),
         starboard_threshold: Some(5),
     };
@@ -227,7 +294,14 @@ fn settings_record_matches_its_lexicon_with_optional_fields_left_out() {
 
 #[test]
 fn case_record_matches_its_lexicon_for_every_action() {
-    for action in [CaseAction::Warn, CaseAction::Kick, CaseAction::Ban, CaseAction::Unban, CaseAction::Softban, CaseAction::Tempban] {
+    for action in [
+        CaseAction::Warn,
+        CaseAction::Kick,
+        CaseAction::Ban,
+        CaseAction::Unban,
+        CaseAction::Softban,
+        CaseAction::Tempban,
+    ] {
         let case = Case {
             space: "did:plc:space".into(),
             action,

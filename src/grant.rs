@@ -37,7 +37,11 @@ pub fn roles_after_join(current: &[String], grants: &[String]) -> Option<Vec<Str
 }
 
 /// Which members should be granted the role: listed, present, and without it.
-pub fn plan_grants<'a>(members: &'a [Member], listed: &HashSet<String>, role_key: &str) -> Vec<(&'a Member, Vec<String>)> {
+pub fn plan_grants<'a>(
+    members: &'a [Member],
+    listed: &HashSet<String>,
+    role_key: &str,
+) -> Vec<(&'a Member, Vec<String>)> {
     members
         .iter()
         .filter(|m| listed.contains(&m.did))
@@ -129,12 +133,16 @@ pub async fn reconcile_members(
     log: &impl Fn(&str),
 ) -> Result<(Outcome, Vec<Member>)> {
     let mut members = colibri::list_members(http, session, space).await?;
-    let mut outcome = Outcome { checked: members.len(), ..Outcome::default() };
+    let mut outcome = Outcome {
+        checked: members.len(),
+        ..Outcome::default()
+    };
     let plan: Vec<(String, Vec<String>)> = plan_grants(&members, listed, role_key)
         .into_iter()
         .map(|(m, next)| (m.did.clone(), next))
         .collect();
-    let mut applied: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut applied: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     for (did, next) in plan {
         match colibri::set_member_roles(http, session, space, &did, &next).await {
             Ok(colibri::Write::Applied) => {
@@ -170,7 +178,11 @@ pub async fn reconcile(
     role_key: &str,
     log: &impl Fn(&str),
 ) -> Result<Outcome> {
-    Ok(reconcile_members(http, session, space, listed, role_key, log).await?.0)
+    Ok(
+        reconcile_members(http, session, space, listed, role_key, log)
+            .await?
+            .0,
+    )
 }
 
 #[cfg(test)]
@@ -180,13 +192,23 @@ mod tests {
     #[test]
     fn join_roles_are_added_once_and_only_when_missing() {
         let current = vec!["a".to_string()];
-        assert_eq!(roles_after_join(&current, &["b".into(), "a".into()]), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(
+            roles_after_join(&current, &["b".into(), "a".into()]),
+            Some(vec!["a".into(), "b".into()])
+        );
         assert_eq!(roles_after_join(&current, &["a".into()]), None);
         assert_eq!(roles_after_join(&current, &[]), None);
     }
 
     fn role(rkey: &str, name: &str) -> Role {
-        Role { rkey: rkey.into(), name: name.into(), default: false, permissions: vec![], position: 0, protected: false }
+        Role {
+            rkey: rkey.into(),
+            name: name.into(),
+            default: false,
+            permissions: vec![],
+            position: 0,
+            protected: false,
+        }
     }
 
     #[test]
@@ -200,16 +222,31 @@ mod tests {
 
     #[test]
     fn grant_keeps_existing_roles_and_skips_held_ones() {
-        assert_eq!(roles_after_grant(&["3aaa".into()], "3bbb"), Some(vec!["3aaa".into(), "3bbb".into()]));
-        assert_eq!(roles_after_grant(&["3aaa".into(), "3bbb".into()], "3bbb"), None);
+        assert_eq!(
+            roles_after_grant(&["3aaa".into()], "3bbb"),
+            Some(vec!["3aaa".into(), "3bbb".into()])
+        );
+        assert_eq!(
+            roles_after_grant(&["3aaa".into(), "3bbb".into()], "3bbb"),
+            None
+        );
     }
 
     #[test]
     fn plans_only_listed_members_missing_the_role() {
         let members = vec![
-            Member { did: "did:plc:a".into(), roles: vec![] },
-            Member { did: "did:plc:b".into(), roles: vec!["3bbb".into()] },
-            Member { did: "did:plc:c".into(), roles: vec![] },
+            Member {
+                did: "did:plc:a".into(),
+                roles: vec![],
+            },
+            Member {
+                did: "did:plc:b".into(),
+                roles: vec!["3bbb".into()],
+            },
+            Member {
+                did: "did:plc:c".into(),
+                roles: vec![],
+            },
         ];
         let listed: HashSet<String> = ["did:plc:a".to_string(), "did:plc:b".to_string()].into();
         let plan = plan_grants(&members, &listed, "3bbb");
@@ -220,49 +257,114 @@ mod tests {
 
     #[test]
     fn parses_invite_links() {
-        let (did, code) = colibri::parse_invite("https://colibri.social/invite/did:plc:abc/smMRczbHs3").unwrap();
+        let (did, code) =
+            colibri::parse_invite("https://colibri.social/invite/did:plc:abc/smMRczbHs3").unwrap();
         assert_eq!((did.as_str(), code.as_str()), ("did:plc:abc", "smMRczbHs3"));
         assert!(colibri::parse_invite("https://colibri.social/nope").is_err());
     }
 
     fn member(did: &str, roles: &[&str]) -> Member {
-        Member { did: did.into(), roles: roles.iter().map(|r| r.to_string()).collect() }
+        Member {
+            did: did.into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+        }
     }
 
     fn owner(position: i64) -> Role {
-        Role { rkey: "3ccc".into(), name: "Owner".into(), default: false, permissions: vec!["role.manage".into()], position, protected: false }
+        Role {
+            rkey: "3ccc".into(),
+            name: "Owner".into(),
+            default: false,
+            permissions: vec!["role.manage".into()],
+            position,
+            protected: false,
+        }
     }
 
     fn ranked(rkey: &str, name: &str, position: i64, default: bool) -> Role {
-        Role { rkey: rkey.into(), name: name.into(), default, permissions: vec![], position, protected: false }
+        Role {
+            rkey: rkey.into(),
+            name: name.into(),
+            default,
+            permissions: vec![],
+            position,
+            protected: false,
+        }
     }
 
     #[test]
     fn bulk_add_skips_members_who_have_the_role_and_respects_the_limit() {
-        let roles = vec![ranked("3aaa", "Members", 0, true), ranked("3bbb", "Supporter", 5, false)];
-        let members = vec![member("did:plc:a", &["3aaa"]), member("did:plc:b", &["3aaa", "3bbb"]), member("did:plc:c", &["3aaa"]), member("did:plc:d", &["3aaa"])];
+        let roles = vec![
+            ranked("3aaa", "Members", 0, true),
+            ranked("3bbb", "Supporter", 5, false),
+        ];
+        let members = vec![
+            member("did:plc:a", &["3aaa"]),
+            member("did:plc:b", &["3aaa", "3bbb"]),
+            member("did:plc:c", &["3aaa"]),
+            member("did:plc:d", &["3aaa"]),
+        ];
         let caller = vec!["3ccc".to_string()];
         let all: Vec<Role> = [roles.clone(), vec![owner(99)]].concat();
-        let plan = plan_bulk(&members, &all, &caller, &roles[1], BulkAction::Add, None, Some(2));
+        let plan = plan_bulk(
+            &members,
+            &all,
+            &caller,
+            &roles[1],
+            BulkAction::Add,
+            None,
+            Some(2),
+        );
         assert_eq!(plan.already, 1);
         assert_eq!(plan.changes.len(), 2);
         assert_eq!(plan.past_limit, 1);
-        assert_eq!(plan.changes[0].1, vec!["3aaa".to_string(), "3bbb".to_string()]);
+        assert_eq!(
+            plan.changes[0].1,
+            vec!["3aaa".to_string(), "3bbb".to_string()]
+        );
     }
 
     #[test]
     fn bulk_filters_by_held_role_and_blocks_members_above_the_caller() {
         let supporter = ranked("3bbb", "Supporter", 5, false);
         let admin = ranked("3eee", "Admin", 70, false);
-        let all = vec![ranked("3aaa", "Members", 0, true), supporter.clone(), owner(60), admin];
-        let members = vec![member("did:plc:a", &["3aaa"]), member("did:plc:b", &["3aaa", "3bbb"]), member("did:plc:x", &["3aaa", "3bbb", "3eee"])];
+        let all = vec![
+            ranked("3aaa", "Members", 0, true),
+            supporter.clone(),
+            owner(60),
+            admin,
+        ];
+        let members = vec![
+            member("did:plc:a", &["3aaa"]),
+            member("did:plc:b", &["3aaa", "3bbb"]),
+            member("did:plc:x", &["3aaa", "3bbb", "3eee"]),
+        ];
         let caller = vec!["3ccc".to_string()];
-        let filtered = plan_bulk(&members, &all, &caller, &supporter, BulkAction::Remove, Some("3bbb"), None);
+        let filtered = plan_bulk(
+            &members,
+            &all,
+            &caller,
+            &supporter,
+            BulkAction::Remove,
+            Some("3bbb"),
+            None,
+        );
         assert_eq!(filtered.changes.len(), 1);
         assert_eq!(filtered.changes[0].0.did, "did:plc:b");
         assert_eq!(filtered.changes[0].1, vec!["3aaa".to_string()]);
-        assert_eq!(filtered.blocked, 1, "a member above the caller must be skipped, not changed");
-        let unfiltered = plan_bulk(&members, &all, &caller, &supporter, BulkAction::Remove, None, None);
+        assert_eq!(
+            filtered.blocked, 1,
+            "a member above the caller must be skipped, not changed"
+        );
+        let unfiltered = plan_bulk(
+            &members,
+            &all,
+            &caller,
+            &supporter,
+            BulkAction::Remove,
+            None,
+            None,
+        );
         assert_eq!(unfiltered.already, 1);
         assert_eq!(unfiltered.blocked, 1);
     }

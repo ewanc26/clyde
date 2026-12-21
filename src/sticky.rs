@@ -46,16 +46,32 @@ impl StickyRoles {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
         };
-        Ok(Self { path: path.to_path_buf(), entries })
+        Ok(Self {
+            path: path.to_path_buf(),
+            entries,
+        })
     }
 
     /// Roles saved for a member who left, excluding expired entries and blacklisted roles.
-    pub fn roles_for(&self, space: &str, did: &str, now_secs: u64, blacklist: &HashSet<String>) -> Vec<String> {
-        let Some(entry) = self.entries.get(&key(space, did)) else { return Vec::new() };
+    pub fn roles_for(
+        &self,
+        space: &str,
+        did: &str,
+        now_secs: u64,
+        blacklist: &HashSet<String>,
+    ) -> Vec<String> {
+        let Some(entry) = self.entries.get(&key(space, did)) else {
+            return Vec::new();
+        };
         if now_secs.saturating_sub(entry.left_at) > RETENTION_SECS {
             return Vec::new();
         }
-        entry.roles.iter().filter(|r| !blacklist.contains(*r)).cloned().collect()
+        entry
+            .roles
+            .iter()
+            .filter(|r| !blacklist.contains(*r))
+            .cloned()
+            .collect()
     }
 
     /// Remembers a leaving member's roles, filtering the blacklist and expired entries.
@@ -68,11 +84,21 @@ impl StickyRoles {
         blacklist: &HashSet<String>,
     ) -> Result<()> {
         self.prune(now_secs);
-        let kept: Vec<String> = roles.iter().filter(|r| !blacklist.contains(*r)).cloned().collect();
+        let kept: Vec<String> = roles
+            .iter()
+            .filter(|r| !blacklist.contains(*r))
+            .cloned()
+            .collect();
         if kept.is_empty() {
             self.entries.remove(&key(space, did));
         } else {
-            self.entries.insert(key(space, did), Entry { roles: kept, left_at: now_secs });
+            self.entries.insert(
+                key(space, did),
+                Entry {
+                    roles: kept,
+                    left_at: now_secs,
+                },
+            );
         }
         self.save()
     }
@@ -87,14 +113,16 @@ impl StickyRoles {
 
     /// Removes entries older than 30 days.
     pub fn prune(&mut self, now_secs: u64) {
-        self.entries.retain(|_, e| now_secs.saturating_sub(e.left_at) <= RETENTION_SECS);
+        self.entries
+            .retain(|_, e| now_secs.saturating_sub(e.left_at) <= RETENTION_SECS);
     }
 
     fn save(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.entries)?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, text).with_context(|| format!("could not write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("could not replace {}", self.path.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("could not replace {}", self.path.display()))?;
         Ok(())
     }
 }
@@ -115,12 +143,25 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut s = StickyRoles::load(&path).unwrap();
         let blacklist = HashSet::new();
-        s.remember("did:plc:s", "did:plc:a", &["r1".into(), "r2".into()], 100, &blacklist).unwrap();
+        s.remember(
+            "did:plc:s",
+            "did:plc:a",
+            &["r1".into(), "r2".into()],
+            100,
+            &blacklist,
+        )
+        .unwrap();
         let loaded = StickyRoles::load(&path).unwrap();
-        assert_eq!(loaded.roles_for("did:plc:s", "did:plc:a", 200, &blacklist), vec!["r1", "r2"]);
+        assert_eq!(
+            loaded.roles_for("did:plc:s", "did:plc:a", 200, &blacklist),
+            vec!["r1", "r2"]
+        );
         let mut loaded = loaded;
         loaded.forget("did:plc:s", "did:plc:a").unwrap();
-        assert!(StickyRoles::load(&path).unwrap().roles_for("did:plc:s", "did:plc:a", 200, &blacklist).is_empty());
+        assert!(StickyRoles::load(&path)
+            .unwrap()
+            .roles_for("did:plc:s", "did:plc:a", 200, &blacklist)
+            .is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
@@ -131,8 +172,18 @@ mod tests {
         let mut s = StickyRoles::load(&path).unwrap();
         let mut blacklist = HashSet::new();
         blacklist.insert("admin".to_string());
-        s.remember("did:plc:s", "did:plc:a", &["admin".into(), "member".into()], 10, &blacklist).unwrap();
-        assert_eq!(s.roles_for("did:plc:s", "did:plc:a", 20, &blacklist), vec!["member"]);
+        s.remember(
+            "did:plc:s",
+            "did:plc:a",
+            &["admin".into(), "member".into()],
+            10,
+            &blacklist,
+        )
+        .unwrap();
+        assert_eq!(
+            s.roles_for("did:plc:s", "did:plc:a", 20, &blacklist),
+            vec!["member"]
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -142,9 +193,19 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut s = StickyRoles::load(&path).unwrap();
         let blacklist = HashSet::new();
-        s.remember("did:plc:s", "did:plc:a", &["r1".into()], 1_000, &blacklist).unwrap();
-        assert!(!s.roles_for("did:plc:s", "did:plc:a", 1_000 + RETENTION_SECS, &blacklist).is_empty());
-        assert!(s.roles_for("did:plc:s", "did:plc:a", 1_000 + RETENTION_SECS + 1, &blacklist).is_empty());
+        s.remember("did:plc:s", "did:plc:a", &["r1".into()], 1_000, &blacklist)
+            .unwrap();
+        assert!(!s
+            .roles_for("did:plc:s", "did:plc:a", 1_000 + RETENTION_SECS, &blacklist)
+            .is_empty());
+        assert!(s
+            .roles_for(
+                "did:plc:s",
+                "did:plc:a",
+                1_000 + RETENTION_SECS + 1,
+                &blacklist
+            )
+            .is_empty());
         let _ = std::fs::remove_file(&path);
     }
 }

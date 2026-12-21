@@ -24,10 +24,8 @@ jobs:
         run: cargo test --all-targets
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
-      # The code base predates rustfmt, so this reports without blocking until it is formatted (issue #87).
-      - name: Formatting (not blocking yet)
+      - name: Formatting
         run: cargo fmt --check
-        continue-on-error: true
 
   site:
     runs-on: ubuntu-latest
