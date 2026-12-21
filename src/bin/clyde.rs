@@ -75,6 +75,7 @@ async fn main() -> Result<()> {
         Some("rr") => reaction_role_command(&args[1..]).await,
         Some("timedrole") => timed_role_command(&args[1..]).await,
         Some("temprole") => temp_role_command(&args[1..]).await,
+        Some("role") => role_bulk_command(&args[1..]).await,
         Some("repeater") => repeater_command(&args[1..]).await,
         Some("feed") => feed_command(&args[1..]).await,
         Some("levels") => levels_command(&args[1..]).await,
@@ -82,7 +83,7 @@ async fn main() -> Result<()> {
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, repeater, feed, levels, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, role, repeater, feed, levels, suggest, settings or run"),
     }
 }
 
@@ -1332,6 +1333,120 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
 }
 
 /// `clyde temprole add DID DURATION ROLE... | list | cancel ID`.
+/// `clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]`: adds or
+/// removes one role for every member (or every member holding `--has`). Without
+/// `--yes` it only prints the plan. A failure on one member is logged and the run
+/// carries on.
+async fn role_bulk_command(args: &[String]) -> Result<()> {
+    let usage = "usage: clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]";
+    let (action, rest) = match args {
+        [sub, action, rest @ ..] if sub == "bulk" => match action.as_str() {
+            "add" => (grant::BulkAction::Add, rest),
+            "remove" => (grant::BulkAction::Remove, rest),
+            _ => bail!("{usage}"),
+        },
+        _ => bail!("{usage}"),
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut has: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut confirmed = false;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--yes" => confirmed = true,
+            "--has" => has = Some(iter.next().context("--has needs a role name")?.clone()),
+            "--limit" => {
+                let raw = iter.next().context("--limit needs a number")?;
+                let n: usize = raw.parse().with_context(|| format!("--limit must be a whole number, got {raw}"))?;
+                if n == 0 {
+                    bail!("--limit must be at least 1");
+                }
+                limit = Some(n);
+            }
+            other => names.push(other.to_string()),
+        }
+    }
+    if names.is_empty() {
+        bail!("{usage}");
+    }
+    let role_name = names.join(" ");
+
+    let cfg: Config = config::from_env()?;
+    let client = http(cfg.ca_file.as_deref())?;
+    let mut session = colibri::login(&client, &cfg.bot_identifier, &cfg.bot_password, &cfg.plc_url, &cfg.bsky_api, cfg.pds_url.as_deref()).await?;
+    session.appview_did = cfg.appview_did.clone();
+    session.dry_run = cfg.dry_run;
+
+    let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
+    let role_key = grant::find_role_key(&roles, &role_name)?;
+    let role = roles.iter().find(|r| r.rkey == role_key).cloned().context("role vanished while reading roles")?;
+    let has_key = match &has {
+        Some(name) => Some(grant::find_role_key(&roles, name)?),
+        None => None,
+    };
+    let members = colibri::list_members(&client, &session, &cfg.space_did).await?;
+    let bot_roles = members
+        .iter()
+        .find(|m| m.did == session.did)
+        .map(|m| m.roles.clone())
+        .context("the bot is not a member of this space")?;
+
+    if role.protected {
+        bail!("the role \"{role_name}\" is protected and cannot be changed");
+    }
+    if !utility::outranks_position(&bot_roles, &roles, role.position) {
+        bail!("the role \"{role_name}\" outranks the bot, so the bot cannot change it");
+    }
+    if action == grant::BulkAction::Remove && role.default {
+        bail!("the role \"{role_name}\" is held by every member and cannot be removed");
+    }
+
+    let plan = grant::plan_bulk(&members, &roles, &bot_roles, &role, action, has_key.as_deref(), limit);
+    let verb = if action == grant::BulkAction::Add { "give" } else { "remove" };
+    let filter = has.as_ref().map(|h| format!(" who hold {h}")).unwrap_or_default();
+    log(&format!(
+        "plan: {verb} {role_name} for {} member(s){filter}; {} already in that state, {} skipped by role rules, {} past --limit",
+        plan.changes.len(),
+        plan.already,
+        plan.blocked,
+        plan.past_limit
+    ));
+    if plan.changes.is_empty() {
+        return Ok(());
+    }
+    if !confirmed {
+        for (member, _) in plan.changes.iter().take(20) {
+            log(&format!("  would change {}", member.did));
+        }
+        if plan.changes.len() > 20 {
+            log(&format!("  ...and {} more", plan.changes.len() - 20));
+        }
+        log("nothing changed; run again with --yes to apply");
+        return Ok(());
+    }
+
+    let (mut done, mut failed) = (0usize, 0usize);
+    for (member, next) in &plan.changes {
+        match colibri::set_member_roles(&client, &session, &cfg.space_did, &member.did, next).await {
+            Ok(Write::Applied) => {
+                done += 1;
+                log(&format!("{verb} {role_name} for {}", member.did));
+            }
+            Ok(Write::DryRun) => {
+                done += 1;
+                log(&format!("[dry run] would {verb} {role_name} for {}", member.did));
+            }
+            Err(e) => {
+                failed += 1;
+                log(&format!("could not change {} for {}: {e}", role_name, member.did));
+            }
+        }
+    }
+    log(&format!("done: {done} changed, {failed} failed"));
+    Ok(())
+}
+
 async fn temp_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;

@@ -1,6 +1,7 @@
 //! Deciding which members get the role, and applying the grants.
 
 use crate::colibri::{self, Member, Role, Session};
+use crate::utility::{apply_role_plan, RoleChangeContext};
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 
@@ -42,6 +43,69 @@ pub fn plan_grants<'a>(members: &'a [Member], listed: &HashSet<String>, role_key
         .filter(|m| listed.contains(&m.did))
         .filter_map(|m| roles_after_grant(&m.roles, role_key).map(|next| (m, next)))
         .collect()
+}
+
+/// Whether a bulk run adds or removes the role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkAction {
+    Add,
+    Remove,
+}
+
+/// Who a bulk change would touch, and who it skips and why.
+#[derive(Debug, Default)]
+pub struct BulkPlan<'a> {
+    /// Members to write, with their complete new role sets.
+    pub changes: Vec<(&'a Member, Vec<String>)>,
+    /// Members who already were in the target state.
+    pub already: usize,
+    /// Members the caller may not change under the role-position rules.
+    pub blocked: usize,
+    /// Members who would change but were past the limit.
+    pub past_limit: usize,
+}
+
+/// Plans a bulk add or remove of `role` for every member, optionally only those
+/// who hold `has`. The caller's own permission rules are applied per member
+/// through `apply_role_plan`, so the same checks as `!role` run here.
+pub fn plan_bulk<'a>(
+    members: &'a [Member],
+    all_roles: &[Role],
+    caller_roles: &[String],
+    role: &Role,
+    action: BulkAction,
+    has: Option<&str>,
+    limit: Option<usize>,
+) -> BulkPlan<'a> {
+    let mut plan = BulkPlan::default();
+    for member in members {
+        if has.is_some_and(|key| !member.roles.iter().any(|r| r == key)) {
+            continue;
+        }
+        let ctx = RoleChangeContext {
+            caller_did: "",
+            caller_roles,
+            target_did: &member.did,
+            target_roles: &member.roles,
+            all_roles,
+        };
+        let (add, remove): (&[Role], &[Role]) = match action {
+            BulkAction::Add => (std::slice::from_ref(role), &[]),
+            BulkAction::Remove => (&[], std::slice::from_ref(role)),
+        };
+        match apply_role_plan(&member.roles, add, remove, &ctx) {
+            Err(_) => plan.blocked += 1,
+            Ok(change) if change.added.is_empty() && change.removed.is_empty() => plan.already += 1,
+            Ok(change) => {
+                if limit.is_some_and(|max| plan.changes.len() >= max) {
+                    plan.past_limit += 1;
+                } else {
+                    plan.changes.push((member, change.next));
+                }
+            }
+        }
+    }
+    plan
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -159,5 +223,47 @@ mod tests {
         let (did, code) = colibri::parse_invite("https://colibri.social/invite/did:plc:abc/smMRczbHs3").unwrap();
         assert_eq!((did.as_str(), code.as_str()), ("did:plc:abc", "smMRczbHs3"));
         assert!(colibri::parse_invite("https://colibri.social/nope").is_err());
+    }
+
+    fn member(did: &str, roles: &[&str]) -> Member {
+        Member { did: did.into(), roles: roles.iter().map(|r| r.to_string()).collect() }
+    }
+
+    fn owner(position: i64) -> Role {
+        Role { rkey: "3ccc".into(), name: "Owner".into(), default: false, permissions: vec!["role.manage".into()], position, protected: false }
+    }
+
+    fn ranked(rkey: &str, name: &str, position: i64, default: bool) -> Role {
+        Role { rkey: rkey.into(), name: name.into(), default, permissions: vec![], position, protected: false }
+    }
+
+    #[test]
+    fn bulk_add_skips_members_who_have_the_role_and_respects_the_limit() {
+        let roles = vec![ranked("3aaa", "Members", 0, true), ranked("3bbb", "Supporter", 5, false)];
+        let members = vec![member("did:plc:a", &["3aaa"]), member("did:plc:b", &["3aaa", "3bbb"]), member("did:plc:c", &["3aaa"]), member("did:plc:d", &["3aaa"])];
+        let caller = vec!["3ccc".to_string()];
+        let all: Vec<Role> = [roles.clone(), vec![owner(99)]].concat();
+        let plan = plan_bulk(&members, &all, &caller, &roles[1], BulkAction::Add, None, Some(2));
+        assert_eq!(plan.already, 1);
+        assert_eq!(plan.changes.len(), 2);
+        assert_eq!(plan.past_limit, 1);
+        assert_eq!(plan.changes[0].1, vec!["3aaa".to_string(), "3bbb".to_string()]);
+    }
+
+    #[test]
+    fn bulk_filters_by_held_role_and_blocks_members_above_the_caller() {
+        let supporter = ranked("3bbb", "Supporter", 5, false);
+        let admin = ranked("3eee", "Admin", 70, false);
+        let all = vec![ranked("3aaa", "Members", 0, true), supporter.clone(), owner(60), admin];
+        let members = vec![member("did:plc:a", &["3aaa"]), member("did:plc:b", &["3aaa", "3bbb"]), member("did:plc:x", &["3aaa", "3bbb", "3eee"])];
+        let caller = vec!["3ccc".to_string()];
+        let filtered = plan_bulk(&members, &all, &caller, &supporter, BulkAction::Remove, Some("3bbb"), None);
+        assert_eq!(filtered.changes.len(), 1);
+        assert_eq!(filtered.changes[0].0.did, "did:plc:b");
+        assert_eq!(filtered.changes[0].1, vec!["3aaa".to_string()]);
+        assert_eq!(filtered.blocked, 1, "a member above the caller must be skipped, not changed");
+        let unfiltered = plan_bulk(&members, &all, &caller, &supporter, BulkAction::Remove, None, None);
+        assert_eq!(unfiltered.already, 1);
+        assert_eq!(unfiltered.blocked, 1);
     }
 }
