@@ -356,3 +356,17 @@ the parity batches above. No open parity issues remain from this review.
 - Colibri has no Discord embeds; link previews/facets are the closest analogue.
 - Carl-bot's voice, game and fun modules are Discord-specific and are not
   planned for parity.
+
+## Automod duplicates and mass mentions (issue #80)
+
+- `automodDuplicates` (`--automod-duplicates N`, 1 to 20) flags an author who
+  sends more than N identical messages inside the spam window
+  (`automodSpamWindowSecs`). Text is compared ignoring case and spacing; empty
+  text never counts.
+- `automodMentions` (`--automod-mentions N`, 1 to 100) flags a message that
+  mentions more than N distinct members and roles. Both are off when absent
+  (`0` clears them) and use the existing `automodAction`.
+- Mentions are read from the message's facets: a `social.colibri.beta.richtext.facet#mention`
+  feature (a `did`) or a `#role` feature (a role key). This was checked against a
+  real message event on the sandbox; the `@name` in the text is not authoritative,
+  so a hand-typed "@name" does not count. A repeated mention counts once.

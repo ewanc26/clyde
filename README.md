@@ -174,6 +174,8 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --warn-window DURATION                   count only warnings newer than this (0 counts them all)
 --automod-caps true|false                turn the capitals rule on or off
 --automod-links true|false               turn the links rule on or off
+--automod-duplicates N                   flag more than N identical messages from one member in the spam window (0 turns it off)
+--automod-mentions N                     flag a message that mentions more than N distinct members and roles (0 turns it off)
 --spam-max N                             messages allowed in the spam window (1 to 100, default 5)
 --spam-window-secs N                     length of the spam window in seconds (1 to 3600, default 10)
 --automod-ignore-channel CHANNEL         channel automod skips (repeatable)

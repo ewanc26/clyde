@@ -369,6 +369,18 @@
             "maximum": 100,
             "description": "Messages from one author allowed in the spam window before the spam rule fires. Default 5."
           },
+          "automodDuplicates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Identical messages one author may send inside the spam window before the duplicate rule fires. Absent turns the rule off."
+          },
+          "automodMentions": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Members and roles one message may mention before the mention rule fires. Absent turns the rule off."
+          },
           "automodSpamWindowSecs": {
             "type": "integer",
             "minimum": 1,

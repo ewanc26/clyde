@@ -838,6 +838,8 @@ async fn automod_listen() -> Result<()> {
         window_ms: stored.as_ref().and_then(|s| s.automod_spam_window_secs).unwrap_or(10) as i64 * 1000,
         caps: stored.as_ref().is_some_and(|s| s.automod_caps),
         links: stored.as_ref().is_some_and(|s| s.automod_links),
+        duplicates: stored.as_ref().and_then(|s| s.automod_duplicates),
+        mentions: stored.as_ref().and_then(|s| s.automod_mentions),
     };
     let exemptions = automod::Exemptions {
         channels: stored.as_ref().map(|s| s.automod_ignore_channels.clone()).unwrap_or_default(),
@@ -862,14 +864,14 @@ async fn automod_listen() -> Result<()> {
             frame = events::next_frame(&mut reader) => match frame {
                 None => bail!("events socket closed"),
                 Some(Err(e)) => return Err(e),
-                Some(Ok(Frame::MessageCreate { channel, did, text, uri, .. })) if did != session.did => {
+                Some(Ok(Frame::MessageCreate { channel, did, text, uri, mentions, .. })) if did != session.did => {
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
                     let exempt = exemptions.exempt_without_roles(&channel, &did)
                         || (exemptions.needs_roles() && {
                             let (author_roles, all_roles) = role_cache.roles_of(&client, &session, &cfg.space_did, &did).await;
                             exemptions.exempt_by_roles(&author_roles, &all_roles)
                         });
-                    let hits = if exempt { Vec::new() } else { automod::check(&rules, &mut history, &did, &text, now_ms) };
+                    let hits = if exempt { Vec::new() } else { automod::check(&rules, &mut history, &did, &text, mentions, now_ms) };
                     if hits.is_empty() {
                         let state = CommandState {
                             client: &client,
@@ -2076,7 +2078,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
             let [_, role, list, flags @ ..] = args else { bail!("{usage}") };
             // Flags replace one field each. Anything not given keeps its stored value.
             let mut stored = settings::get(&client, &session, &cfg.space_did).await?.unwrap_or_else(|| settings::SpaceSettings {
@@ -2108,6 +2110,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                 automod_caps: false,
                 automod_links: false,
                 automod_spam_max: None,
+                automod_duplicates: None,
+                automod_mentions: None,
                 automod_spam_window_secs: None,
                 commands: vec![],
                 welcome_message: None,
@@ -2185,6 +2189,14 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         }
                     }
                     ("--spam-max", Some(value)) => stored.automod_spam_max = Some(value.parse::<usize>().map_err(|_| anyhow!("--spam-max takes a number"))?),
+                    ("--automod-duplicates", Some(value)) => {
+                        let max: usize = value.parse().map_err(|_| anyhow!("--automod-duplicates takes a number (0 turns the rule off)"))?;
+                        stored.automod_duplicates = (max != 0).then_some(max);
+                    }
+                    ("--automod-mentions", Some(value)) => {
+                        let max: usize = value.parse().map_err(|_| anyhow!("--automod-mentions takes a number (0 turns the rule off)"))?;
+                        stored.automod_mentions = (max != 0).then_some(max);
+                    }
                     ("--spam-window-secs", Some(value)) => stored.automod_spam_window_secs = Some(value.parse::<u64>().map_err(|_| anyhow!("--spam-window-secs takes a number"))?),
                     ("--automod-caps", Some(value)) => stored.automod_caps = value.parse::<bool>().map_err(|_| anyhow!("--automod-caps takes true or false"))?,
                     ("--automod-links", Some(value)) => stored.automod_links = value.parse::<bool>().map_err(|_| anyhow!("--automod-links takes true or false"))?,

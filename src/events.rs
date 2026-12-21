@@ -67,7 +67,15 @@ pub enum Frame {
     /// A member's profile or roles changed.
     MemberUpdate { community: String, did: String, roles: Vec<String> },
     /// A message was created in a subscribed channel.
-    MessageCreate { channel: String, did: String, text: String, uri: String, created_at: String },
+    MessageCreate {
+        channel: String,
+        did: String,
+        text: String,
+        uri: String,
+        created_at: String,
+        /// Distinct members and roles the message mentions, counted from its mention and role facets.
+        mentions: usize,
+    },
     /// A message was edited in a subscribed channel.
     MessageUpdate { channel: String, did: String, text: String, uri: String, created_at: String },
     /// A message was deleted in a subscribed channel. `author` may be empty when
@@ -83,6 +91,31 @@ pub enum Frame {
     ModerationAction { community: String, action: String, subject: String, moderator: String, reason: Option<String> },
     Error(String),
     Other,
+}
+
+/// Counts the distinct members and roles a message mentions, from its `facets`. A repeated mention of the
+/// same member or role counts once. Colibri writes a mention as a facet feature
+/// (`social.colibri.beta.richtext.facet#mention` with a `did`, or `#role` with a role key); the `@name` in the text is not authoritative.
+fn count_mentions(facets: &Value) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for facet in facets.as_array().into_iter().flatten() {
+        for feature in facet["features"].as_array().into_iter().flatten() {
+            match feature["$type"].as_str() {
+                Some("social.colibri.beta.richtext.facet#mention") => {
+                    if let Some(did) = feature["did"].as_str() {
+                        seen.insert(format!("m:{did}"));
+                    }
+                }
+                Some("social.colibri.beta.richtext.facet#role") => {
+                    if let Some(role) = feature["role"].as_str() {
+                        seen.insert(format!("r:{role}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    seen.len()
 }
 
 /// Parses one server frame. Returns `None` for text that is not JSON.
@@ -156,11 +189,12 @@ pub fn parse_frame(raw: &str) -> Option<Frame> {
                     let text = msg["text"].as_str().unwrap_or_default().to_string();
                     let created_at = msg["createdAt"].as_str().unwrap_or_default().to_string();
                     let edited = msg["edited"].as_bool().unwrap_or(false);
+                    let mentions = count_mentions(&msg["facets"]);
                     if event == "update" || event == "edit" || edited {
                         Frame::MessageUpdate { channel, did, text, uri, created_at }
                     } else if (event == "create" || event == "upsert") && v["imported"].as_bool() != Some(true) {
                         // Imported messages are old bridge history. Acting on them would answer old commands.
-                        Frame::MessageCreate { channel, did, text, uri, created_at }
+                        Frame::MessageCreate { channel, did, text, uri, created_at, mentions }
                     } else {
                         Frame::Other
                     }
@@ -532,6 +566,7 @@ mod tests {
                 text: "hello".into(),
                 uri: "at://did:plc:a/social.colibri.beta.message/3k".into(),
                 created_at: "2026-12-18T20:00:00Z".into(),
+                mentions: 0,
             })
         );
         let delete = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"delete","channel":"did:plc:ch"}"#;
@@ -589,7 +624,7 @@ mod tests {
     fn parses_a_real_message_create_frame_from_the_appview() {
         let raw = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","message":{"uri":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g/did:plc:d6opgw7ei76o6dlzqauspdpa/social.colibri.beta.message/3n4y3q44rh32c","rkey":"3n4y3q44rh32c","placement":"3n4y3q44rh22c","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","author":{"did":"did:plc:d6opgw7ei76o6dlzqauspdpa","handle":"user1.pds1.atmosbox.test","displayName":"user1.pds1.atmosbox.test","isBot":false,"syncBluesky":false,"presence":{"onlineState":"online","activities":[]}},"text":"zzsandboxword check","createdAt":"2026-12-18T22:20:00Z","attachments":[],"reactions":[],"labels":[]}}"#;
         match parse_frame(raw) {
-            Some(Frame::MessageCreate { channel, did, text, uri, created_at }) => {
+            Some(Frame::MessageCreate { channel, did, text, uri, created_at, .. }) => {
                 assert!(channel.starts_with("at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/"));
                 assert_eq!(did, "did:plc:d6opgw7ei76o6dlzqauspdpa");
                 assert_eq!(text, "zzsandboxword check");
@@ -598,5 +633,22 @@ mod tests {
             }
             other => panic!("expected MessageCreate, got {other:?}"),
         }
+    }
+
+    /// A real `messageEvent` captured from the Colibri AppView sandbox (colibri-appview-test) on 2026-12-20: the text
+    /// has "@user1" twice and "@Supporters", and the facets carry two mention features for the same member
+    /// and one role feature. Pins where mentions live and that a repeated mention counts once.
+    #[test]
+    fn counts_distinct_mentions_from_a_real_frame_with_facets() {
+        let raw = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g","message":{"uri":"at:space/did:plc:5z6trif7v5uk3wrsq67dvb2u/social.colibri.beta.channel.text/3n4xxmp2s222g/did:plc:2x36bd2bjf2ls4gtvkvxlcuz/social.colibri.beta.message/3n555aeau7i22","rkey":"3n555aeau7i22","author":{"did":"did:plc:2x36bd2bjf2ls4gtvkvxlcuz","handle":"handle.invalid","isBot":false},"text":"hey @user1 and @user1 and @Supporters","facets":[{"index":{"byteStart":4,"byteEnd":10},"features":[{"$type":"social.colibri.beta.richtext.facet#mention","did":"did:plc:d6opgw7ei76o6dlzqauspdpa"}]},{"index":{"byteStart":15,"byteEnd":21},"features":[{"$type":"social.colibri.beta.richtext.facet#mention","did":"did:plc:d6opgw7ei76o6dlzqauspdpa"}]},{"index":{"byteStart":26,"byteEnd":37},"features":[{"$type":"social.colibri.beta.richtext.facet#role","role":"3n4xxp5iill2g"}]}],"createdAt":"2026-12-20T23:07:03.000Z","attachments":[],"reactions":[],"labels":[]}}"#;
+        match parse_frame(raw) {
+            Some(Frame::MessageCreate { mentions, text, .. }) => {
+                assert_eq!(mentions, 2);
+                assert!(text.starts_with("hey @user1"));
+            }
+            other => panic!("expected MessageCreate, got {other:?}"),
+        }
+        let plain = r#"{"$type":"social.colibri.beta.sync.defs#messageEvent","event":"create","channel":"c","message":{"uri":"u","author":{"did":"did:plc:a"},"text":"@someone typed by hand","facets":[{"index":{"byteStart":0,"byteEnd":8},"features":[{"$type":"social.colibri.beta.richtext.facet#bold"},{"$type":"social.colibri.beta.richtext.facet#link","uri":"https://example.test"}]}]}}"#;
+        assert!(matches!(parse_frame(plain), Some(Frame::MessageCreate { mentions: 0, .. })));
     }
 }
