@@ -25,6 +25,10 @@ pub struct Rules {
     pub caps: bool,
     /// Whether the link rule is on.
     pub links: bool,
+    /// The most identical messages one author may send inside the window; `None` turns the rule off.
+    pub duplicates: Option<usize>,
+    /// The most distinct members and roles one message may mention; `None` turns the rule off.
+    pub mentions: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +37,10 @@ pub enum Hit {
     Spam { messages_in_window: usize },
     Caps,
     Links { count: usize },
+    /// The same message sent `count` times inside the window.
+    Duplicates { count: usize },
+    /// One message mentioning `count` members and roles.
+    Mentions { count: usize },
 }
 
 /// Who and where automod leaves alone.
@@ -72,6 +80,7 @@ impl Exemptions {
 #[derive(Default)]
 pub struct History {
     times: HashMap<String, VecDeque<i64>>,
+    texts: HashMap<String, VecDeque<(i64, String)>>,
 }
 
 impl History {
@@ -83,6 +92,23 @@ impl History {
             q.pop_front();
         }
         q.len()
+    }
+}
+
+impl History {
+    /// Records a message and returns how many identical ones (ignoring case and spacing) this author
+    /// sent inside the window, counting this one. Empty text is never a duplicate.
+    pub fn record_text(&mut self, author: &str, text: &str, now_ms: i64, window_ms: i64) -> usize {
+        let normal = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        if normal.is_empty() {
+            return 0;
+        }
+        let q = self.texts.entry(author.to_string()).or_default();
+        while q.front().is_some_and(|(t, _)| now_ms - t > window_ms) {
+            q.pop_front();
+        }
+        q.push_back((now_ms, normal.clone()));
+        q.iter().filter(|(_, t)| *t == normal).count()
     }
 }
 
@@ -101,13 +127,15 @@ pub fn describe_hits(hits: &[Hit]) -> String {
             Hit::Spam { messages_in_window } => format!("{messages_in_window} messages in window"),
             Hit::Caps => "mostly capitals".to_string(),
             Hit::Links { count } => format!("{count} links"),
+            Hit::Duplicates { count } => format!("the same message {count} times"),
+            Hit::Mentions { count } => format!("{count} mentions"),
         })
         .collect::<Vec<_>>()
         .join("; ")
 }
 
 /// Checks one message. Returns every rule it trips.
-pub fn check(rules: &Rules, history: &mut History, author: &str, text: &str, now_ms: i64) -> Vec<Hit> {
+pub fn check(rules: &Rules, history: &mut History, author: &str, text: &str, mentions: usize, now_ms: i64) -> Vec<Hit> {
     let mut hits = Vec::new();
     for word in words_in(text) {
         if rules.words.contains(&word) && !hits.contains(&Hit::Word(word.clone())) {
@@ -117,6 +145,17 @@ pub fn check(rules: &Rules, history: &mut History, author: &str, text: &str, now
     let count = history.record(author, now_ms, rules.window_ms);
     if count > rules.max_messages {
         hits.push(Hit::Spam { messages_in_window: count });
+    }
+    if let Some(max) = rules.duplicates {
+        let count = history.record_text(author, text, now_ms, rules.window_ms);
+        if count > max {
+            hits.push(Hit::Duplicates { count });
+        }
+    }
+    if let Some(max) = rules.mentions {
+        if mentions > max {
+            hits.push(Hit::Mentions { count: mentions });
+        }
     }
     if rules.caps && is_mostly_caps(text) {
         hits.push(Hit::Caps);
@@ -155,26 +194,26 @@ mod tests {
     use super::*;
 
     fn rules() -> Rules {
-        Rules { words: vec!["spamword".into()], max_messages: 3, window_ms: 10_000, caps: true, links: true }
+        Rules { words: vec!["spamword".into()], max_messages: 3, window_ms: 10_000, caps: true, links: true, duplicates: None, mentions: None }
     }
 
     #[test]
     fn word_match_is_case_insensitive_and_whole_word() {
         let mut h = History::default();
-        let hits = check(&rules(), &mut h, "did:a", "Buy SPAMWORD now", 0);
+        let hits = check(&rules(), &mut h, "did:a", "Buy SPAMWORD now", 0, 0);
         assert_eq!(hits, vec![Hit::Word("spamword".into())]);
-        assert!(check(&rules(), &mut h, "did:a", "spamwords are fine", 1).is_empty());
+        assert!(check(&rules(), &mut h, "did:a", "spamwords are fine", 0, 1).is_empty());
     }
 
     #[test]
     fn spam_fires_past_the_limit_within_the_window_only() {
         let mut h = History::default();
         for t in 0..3 {
-            assert!(check(&rules(), &mut h, "did:a", "hi", t * 100).is_empty());
+            assert!(check(&rules(), &mut h, "did:a", "hi", 0, t * 100).is_empty());
         }
-        assert_eq!(check(&rules(), &mut h, "did:a", "hi", 400), vec![Hit::Spam { messages_in_window: 4 }]);
+        assert_eq!(check(&rules(), &mut h, "did:a", "hi", 0, 400), vec![Hit::Spam { messages_in_window: 4 }]);
         // Well after the window, the count resets.
-        assert!(check(&rules(), &mut h, "did:a", "hi", 100_000).is_empty());
+        assert!(check(&rules(), &mut h, "did:a", "hi", 0, 100_000).is_empty());
     }
 
     #[test]
@@ -189,10 +228,10 @@ mod tests {
         let four = "a https://x.example b https://y.example c https://z.example d www.w.example";
         assert_eq!(link_count(four), 4);
         let mut h = History::default();
-        assert_eq!(check(&rules(), &mut h, "did:a", four, 0), vec![Hit::Links { count: 4 }]);
+        assert_eq!(check(&rules(), &mut h, "did:a", four, 0, 0), vec![Hit::Links { count: 4 }]);
         let off = Rules { links: false, caps: false, ..rules() };
-        assert!(check(&off, &mut h, "did:b", four, 0).is_empty());
-        assert!(check(&off, &mut h, "did:b", "THIS IS ALL SHOUTING AT YOU", 1).is_empty());
+        assert!(check(&off, &mut h, "did:b", four, 0, 0).is_empty());
+        assert!(check(&off, &mut h, "did:b", "THIS IS ALL SHOUTING AT YOU", 0, 1).is_empty());
     }
 
     #[test]
@@ -205,9 +244,9 @@ mod tests {
     fn spam_counts_each_author_separately() {
         let mut h = History::default();
         for t in 0..4 {
-            check(&rules(), &mut h, "did:a", "hi", t);
+            check(&rules(), &mut h, "did:a", "hi", 0, t);
         }
-        assert!(check(&rules(), &mut h, "did:b", "hi", 5).is_empty());
+        assert!(check(&rules(), &mut h, "did:b", "hi", 0, 5).is_empty());
     }
 
     fn role(rkey: &str, name: &str, permissions: &[&str]) -> Role {
@@ -248,5 +287,37 @@ mod tests {
         assert!(on.exempt_by_roles(&["mod".into()], &roles));
         assert!(!on.exempt_by_roles(&["plain".into()], &roles));
         assert!(!Exemptions::default().exempt_by_roles(&["mod".into()], &roles));
+    }
+
+    #[test]
+    fn duplicate_rule_counts_identical_messages_inside_the_window() {
+        let strict = Rules { duplicates: Some(2), max_messages: 100, ..rules() };
+        let mut h = History::default();
+        assert!(check(&strict, &mut h, "did:a", "Buy now", 0, 0).is_empty());
+        assert!(check(&strict, &mut h, "did:a", "buy   NOW", 0, 100).is_empty());
+        assert_eq!(check(&strict, &mut h, "did:a", " buy now ", 0, 200), vec![Hit::Duplicates { count: 3 }]);
+        // Different text, another author and an expired window do not count.
+        assert!(check(&strict, &mut h, "did:a", "something else", 0, 300).is_empty());
+        assert!(check(&strict, &mut h, "did:b", "buy now", 0, 300).is_empty());
+        assert!(check(&strict, &mut h, "did:a", "buy now", 0, 100_000).is_empty());
+        // Off by default; empty text never counts.
+        let mut h = History::default();
+        for t in 0..6 {
+            assert!(check(&Rules { max_messages: 100, ..rules() }, &mut h, "did:c", "same", 0, t).is_empty());
+        }
+        let mut h = History::default();
+        for t in 0..6 {
+            assert!(check(&Rules { duplicates: Some(1), max_messages: 100, ..rules() }, &mut h, "did:d", "   ", 0, t).is_empty());
+        }
+    }
+
+    #[test]
+    fn mention_rule_trips_above_the_limit_only() {
+        let limited = Rules { mentions: Some(3), ..rules() };
+        let mut h = History::default();
+        assert!(check(&limited, &mut h, "did:a", "hi", 3, 0).is_empty());
+        assert_eq!(check(&limited, &mut h, "did:a", "hi", 4, 1), vec![Hit::Mentions { count: 4 }]);
+        assert!(check(&Rules { mentions: None, ..limited.clone() }, &mut h, "did:a", "hi", 50, 2).is_empty());
+        assert_eq!(describe_hits(&[Hit::Duplicates { count: 3 }, Hit::Mentions { count: 9 }]), "the same message 3 times; 9 mentions");
     }
 }

@@ -312,6 +312,12 @@ pub struct SpaceSettings {
     /// Messages from one author allowed in the spam window before the spam rule fires. Default 5. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automod_spam_max: Option<usize>,
+    /// Identical messages one author may send inside the spam window before the duplicate rule fires. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automod_duplicates: Option<usize>,
+    /// Members and roles one message may mention before the mention rule fires. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automod_mentions: Option<usize>,
     /// Length of the spam window in seconds. Default 10. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automod_spam_window_secs: Option<u64>,
@@ -546,6 +552,16 @@ impl SpaceSettings {
                 if !channel.starts_with("at:space/") {
                     bail!("{field} must be a channel space-ref, got \"{channel}\"");
                 }
+            }
+        }
+        if let Some(max) = self.automod_duplicates {
+            if !(1..=20).contains(&max) {
+                bail!("automodDuplicates must be 1 to 20, got {max}");
+            }
+        }
+        if let Some(max) = self.automod_mentions {
+            if !(1..=100).contains(&max) {
+                bail!("automodMentions must be 1 to 100, got {max}");
             }
         }
         if let Some(max) = self.automod_spam_max {
@@ -997,6 +1013,8 @@ mod tests {
             automod_caps: false,
             automod_links: false,
             automod_spam_max: None,
+            automod_duplicates: None,
+            automod_mentions: None,
             automod_spam_window_secs: None,
             commands: vec![],
             welcome_message: None,
@@ -1562,5 +1580,27 @@ mod tests {
         let mut empty = s.clone();
         empty.levels_ignore_channels = vec![" ".into()];
         assert!(empty.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_and_mention_limits_validate_and_round_trip() {
+        let mut s = sample();
+        s.automod_duplicates = Some(3);
+        s.automod_mentions = Some(5);
+        s.validate().unwrap();
+        let record = s.to_record();
+        assert_eq!(record["automodDuplicates"], 3);
+        assert_eq!(record["automodMentions"], 5);
+        let decoded: SpaceSettings = serde_json::from_value(record).unwrap();
+        assert_eq!(decoded, s);
+        s.automod_duplicates = Some(0);
+        assert!(s.validate().is_err());
+        s.automod_duplicates = Some(21);
+        assert!(s.validate().is_err());
+        s.automod_duplicates = None;
+        s.automod_mentions = Some(0);
+        assert!(s.validate().is_err());
+        s.automod_mentions = Some(101);
+        assert!(s.validate().is_err());
     }
 }
