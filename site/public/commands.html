@@ -78,6 +78,8 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--welcome-message TEXT</code></td><td>Welcome template</td></tr>
     <tr><td><code>--farewell CHANNEL</code></td><td>Channel for farewell and ban messages</td></tr>
     <tr><td><code>--farewell-message TEXT</code></td><td>Farewell template</td></tr>
+    <tr><td><code>--birthday-channel CHANNEL</code></td><td>Channel where birthday messages are posted on the day (UTC)</td></tr>
+    <tr><td><code>--birthday-message TEXT</code></td><td>Birthday template; <code>{mention}</code> mentions the member</td></tr>
     <tr><td><code>--ban-message TEXT</code></td><td>Message posted instead of the goodbye when a member is banned</td></tr>
     <tr><td><code>--log CHANNEL</code></td><td>Default channel for all logs</td></tr>
     <tr><td><code>--log-message-channel CHANNEL</code></td><td>Channel for message logs</td></tr>
@@ -202,6 +204,8 @@ clyde mod unlockdown CHANNEL</code></pre>
     <tr><td><code>!ping</code></td><td>Replies “Pong!”</td></tr>
     <tr><td><code>!remind DURATION TEXT</code></td><td>Posts a reminder that mentions you in this channel when the time comes (up to 30 days, 10 pending per member; the text is private to the bot’s schedule)</td></tr>
     <tr><td><code>!reminders</code></td><td>Lists your pending reminders by ID and time; <code>!remind cancel ID</code> cancels one</td></tr>
+    <tr><td><code>!birthday set MM-DD</code></td><td>Saves your birthday as a month and day (no year). The date is visible in the channel where you type it; the reply does not repeat it.</td></tr>
+    <tr><td><code>!birthday clear</code></td><td>Removes your birthday</td></tr>
     <tr><td><code>!poll [DURATION] QUESTION | option | option ...</code></td><td>Posts a poll with 2 to 9 numbered reactions. Votes are public reactions. With a duration, the result is posted when the poll ends</td></tr>
     <tr><td><code>!source</code></td><td>Gives the licence and a link to the source of the running version (also <code>!license</code>)</td></tr>
     <tr><td><code>!help</code></td><td>Lists the built-in commands and the space’s custom commands</td></tr>

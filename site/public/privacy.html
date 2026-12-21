@@ -64,6 +64,7 @@
     <tr><td><code>.clyde-messages.json</code></td><td>Recent messages’ text and authors, so edit and delete logs can show the old text. Up to 10,000 messages; the oldest go first.</td><td><code>COLIBRI_BOT_MESSAGES_FILE</code></td></tr>
     <tr><td><code>.clyde-levels.json</code></td><td>XP and the last award time for each member, if levels are on. Up to 10,000 members.</td><td><code>COLIBRI_BOT_LEVELS_FILE</code></td></tr>
     <tr><td><code>.clyde-sticky-roles.json</code></td><td>The roles a member held when they left, kept for 30 days, if sticky roles are on.</td><td><code>COLIBRI_BOT_STICKY_ROLES_FILE</code></td></tr>
+    <tr><td><code>.clyde-birthdays.json</code></td><td>Each member&rsquo;s birthday as a month and day (never a year), set by the member with <code>!birthday set</code>, and the date of the last birthday message. Kept here, not in the public repository.</td><td><code>COLIBRI_BOT_BIRTHDAYS_FILE</code></td></tr>
     <tr><td><code>.clyde-schedule.json</code></td><td>Pending timed roles, temporary role removals and tempban unbans.</td><td><code>COLIBRI_BOT_SCHEDULE_FILE</code></td></tr>
     <tr><td><code>.clyde-starboard.json</code></td><td>Which starboard post belongs to which original message.</td><td><code>COLIBRI_BOT_STARBOARD_FILE</code></td></tr>
     <tr><td><code>.clyde-repeaters.json</code></td><td>When each repeater posts next.</td><td><code>COLIBRI_BOT_REPEATERS_FILE</code></td></tr>
@@ -74,6 +75,8 @@
 </table>
 </div>
 <p>Clyde signs in fresh each time it starts and doesn’t save its session.</p>
+
+<p>Birthdays are typed in a channel, so the date is visible to everyone who can read that channel. Clyde does not repeat it in replies, and it never writes a birthday to the bot&rsquo;s repository.</p>
 
 <h2>Logs</h2>
 <p>If a space turns on logging, Clyde posts log lines into the space’s log channels, where anyone who can read those channels sees them. With every-message logging on, that includes the text of each message.</p>

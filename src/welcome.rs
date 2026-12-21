@@ -154,6 +154,8 @@ mod tests {
             welcome_message: None,
             farewell_message: None,
             ban_message: None,
+            birthday_channel: None,
+            birthday_message: None,
             sticky_roles: false,
             sticky_role_blacklist: vec![],
             automod_words: vec![],
