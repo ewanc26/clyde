@@ -9,7 +9,7 @@ description: Reference for Clyde's admin command line and its chat commands, tak
   <li><a href="#running">Running the bot</a></li>
   <li><a href="#settings">settings</a></li>
   <li><a href="#command">command and trigger</a></li>
-  <li><a href="#roles">rr, timedrole and temprole</a></li>
+  <li><a href="#roles">rr, timedrole, temprole and role bulk</a></li>
   <li><a href="#repeater">repeater</a></li>
   <li><a href="#feed">feed</a></li>
   <li><a href="#levels">levels</a></li>
@@ -99,7 +99,7 @@ clyde trigger add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHAN
 clyde trigger remove PHRASE</code></pre>
 <p>Adding a command or trigger with an existing name replaces it. <code>--rich</code> posts the reply as rich text.</p>
 
-<h2 id="roles">rr, timedrole and temprole</h2>
+<h2 id="roles">rr, timedrole, temprole and role bulk</h2>
 <pre><code>clyde rr list
 clyde rr add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding]
 clyde rr panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...]
@@ -109,7 +109,9 @@ clyde timedrole add DELAY ROLE...
 clyde timedrole remove ROLE...
 clyde temprole add DID DURATION ROLE...
 clyde temprole list
-clyde temprole cancel ID</code></pre>
+clyde temprole cancel ID
+clyde role bulk add ROLE [--has ROLE] [--limit N] [--yes]
+clyde role bulk remove ROLE [--has ROLE] [--limit N] [--yes]</code></pre>
 
 <h2 id="repeater">repeater</h2>
 <pre><code>clyde repeater list

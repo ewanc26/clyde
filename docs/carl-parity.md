@@ -73,6 +73,10 @@ modules onto what a Colibri space bot can do.
   - Delayed join roles: `timedRoles` (managed with `clyde timedrole
     list|add DELAY ROLE...|remove ROLE...`) schedule the role for a new member
     after the delay, unless they already have it.
+  - Bulk roles: `clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]`
+    plans the change for every member (or those holding `--has`), prints it, and
+    applies it only with `--yes`. Each member goes through the same role-position
+    checks as `!role`; a failure on one member is logged and the run continues.
   - Temporary roles: `clyde temprole add DID DURATION ROLE...` grants the role
     immediately and schedules its removal. `temprole list` shows pending role
     tasks in the space (delayed join roles and temporary-role removals);

@@ -96,6 +96,8 @@ cargo run --release -- timedrole remove ROLE...
 cargo run --release -- temprole add DID DURATION ROLE...
 cargo run --release -- temprole list
 cargo run --release -- temprole cancel ID
+cargo run --release -- role bulk add ROLE [--has ROLE] [--limit N] [--yes]
+cargo run --release -- role bulk remove ROLE [--has ROLE] [--limit N] [--yes]
 
 # Repeaters
 cargo run --release -- repeater list
