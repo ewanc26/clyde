@@ -12,6 +12,12 @@ pub enum TaskAction {
     AddRole { role_key: String },
     RemoveRole { role_key: String },
     Unban,
+    /// A `!remind` reminder. `subject` is the member; `note` is the task ID, which
+    /// keeps identical reminders from replacing each other. The text is private
+    /// and lives only in the schedule file.
+    Remind { channel: String, text: String, note: String },
+    /// Posts the tally of a `!poll` with automatic results. `subject` is the bot.
+    PollResult { channel: String, rkey: String, uri: String, question: String, options: Vec<String> },
 }
 
 impl TaskAction {
@@ -20,6 +26,8 @@ impl TaskAction {
             Self::AddRole { role_key } => format!("add role {role_key}"),
             Self::RemoveRole { role_key } => format!("remove role {role_key}"),
             Self::Unban => "unban".to_string(),
+            Self::Remind { .. } => "reminder".to_string(),
+            Self::PollResult { .. } => "poll result".to_string(),
         }
     }
 }

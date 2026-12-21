@@ -35,6 +35,8 @@ pub mod settings;
 pub mod starboard;
 pub mod sticky;
 pub mod suggestions;
+pub mod polls;
+pub mod reminders;
 pub mod template;
 pub mod welcome;
 pub mod time;
