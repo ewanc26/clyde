@@ -164,6 +164,9 @@ clyde mod unlockdown CHANNEL</code></pre>
   <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
   <tbody>
     <tr><td><code>!ping</code></td><td>Replies “Pong!”</td></tr>
+    <tr><td><code>!remind DURATION TEXT</code></td><td>Posts a reminder that mentions you in this channel when the time comes (up to 30 days, 10 pending per member; the text is private to the bot’s schedule)</td></tr>
+    <tr><td><code>!reminders</code></td><td>Lists your pending reminders by ID and time; <code>!remind cancel ID</code> cancels one</td></tr>
+    <tr><td><code>!poll [DURATION] QUESTION | option | option ...</code></td><td>Posts a poll with 2 to 9 numbered reactions. Votes are public reactions. With a duration, the result is posted when the poll ends</td></tr>
     <tr><td><code>!source</code></td><td>Gives the licence and a link to the source of the running version (also <code>!license</code>)</td></tr>
     <tr><td><code>!help</code></td><td>Lists the built-in commands and the space’s custom commands</td></tr>
     <tr><td><code>!userinfo [DID]</code></td><td>Shows a member’s roles (also <code>!memberinfo</code>)</td></tr>

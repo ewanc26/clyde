@@ -29,7 +29,7 @@ use clyde::colibri::{Session, Write};
 use clyde::config::Config;
 use clyde::events::{self, Frame};
 use clyde::grant::{self, Outcome};
-use clyde::{announce, jetstream, lockdown, logging, notes, purge, reports, sticky, warns, welcome};
+use clyde::{announce, jetstream, lockdown, logging, notes, polls, purge, reminders, reports, sticky, warns, welcome};
 use clyde::settings;
 use clyde::{bluesky, colibri, config, duration, feeds, levels, profile, reaction_roles, repeaters, richtext, schedule, starboard, suggestions, utility};
 use futures_util::StreamExt;
@@ -2891,6 +2891,192 @@ async fn handle_suggestion(bot: &Bot, author: &str, idea: &str) {
     }
 }
 
+/// Commands that need the bot's schedule, so they are handled here and not in
+/// the shared dispatcher. A custom command of the same name takes precedence.
+enum TimedCommand {
+    Remind(reminders::RemindCommand),
+    Poll(Result<polls::Poll, String>),
+}
+
+fn timed_command(bot: &Bot, text: &str) -> Option<TimedCommand> {
+    if commands::find_command(&bot.commands, text).is_some() {
+        return None;
+    }
+    if let Some(command) = reminders::parse(text) {
+        return Some(TimedCommand::Remind(command));
+    }
+    polls::parse(text).map(TimedCommand::Poll)
+}
+
+/// Reminders this member has pending in the space, soonest first.
+fn pending_reminders<'a>(bot: &'a Bot, did: &str) -> Vec<&'a schedule::Task> {
+    bot.schedule
+        .all()
+        .iter()
+        .filter(|t| t.space == bot.space && t.subject == did && matches!(t.action, schedule::TaskAction::Remind { .. }))
+        .collect()
+}
+
+/// Handles `!remind`, `!reminders` and `!remind cancel`. Replies are public, so
+/// the listing shows IDs and times, not reminder text.
+async fn handle_reminder(bot: &mut Bot, channel: &str, author: &str, command: reminders::RemindCommand) {
+    use reminders::RemindCommand as Cmd;
+    let reply = match command {
+        Cmd::Usage => reminders::REMIND_USAGE.to_string(),
+        Cmd::List => {
+            let mine = pending_reminders(bot, author);
+            if mine.is_empty() {
+                "You have no pending reminders.".to_string()
+            } else {
+                let now = schedule::now_secs();
+                let lines: Vec<String> = mine
+                    .iter()
+                    .map(|t| format!("{} due in {} min", t.id, t.due_at.saturating_sub(now) / 60))
+                    .collect();
+                format!("Your reminders:\n{}", lines.join("\n"))
+            }
+        }
+        Cmd::Cancel(id) => {
+            let owned = pending_reminders(bot, author).iter().any(|t| t.id == id);
+            if !owned {
+                format!("No pending reminder {id} of yours.")
+            } else if bot.session.dry_run {
+                format!("[dry run] would cancel reminder {id}")
+            } else {
+                match bot.schedule.remove(&id) {
+                    Ok(_) => format!("Cancelled reminder {id}."),
+                    Err(e) => {
+                        log(&format!("could not cancel reminder {id}: {e}"));
+                        "Could not cancel that reminder.".to_string()
+                    }
+                }
+            }
+        }
+        Cmd::Set { delay, text } => {
+            let pending = pending_reminders(bot, author).len();
+            match reminders::validate_new(&delay, &text, pending) {
+                Err(e) => format!("Could not set the reminder: {e}"),
+                Ok(seconds) => {
+                    let now = schedule::now_secs();
+                    let id = schedule::new_task_id();
+                    let task = schedule::Task {
+                        id: id.clone(),
+                        due_at: now.saturating_add(seconds),
+                        space: bot.space.clone(),
+                        subject: author.to_string(),
+                        action: schedule::TaskAction::Remind {
+                            channel: channel.to_string(),
+                            text: text.trim().to_string(),
+                            note: id.clone(),
+                        },
+                        created_at: now,
+                    };
+                    if bot.session.dry_run {
+                        format!("[dry run] would set reminder {id} for {delay}")
+                    } else {
+                        match bot.schedule.upsert(task) {
+                            Ok(()) => format!("Reminder {id} set for {delay}."),
+                            Err(e) => {
+                                log(&format!("could not save a reminder for {author}: {e}"));
+                                "Could not save the reminder.".to_string()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if let Err(e) = colibri::post_message(&bot.client, &bot.session, channel, &reply).await {
+        log(&format!("could not reply to a reminder command from {author}: {e}"));
+    }
+}
+
+/// Handles `!poll`: posts the question with numbered reactions, and schedules
+/// the result when the poll has a duration.
+async fn handle_poll(bot: &mut Bot, channel: &str, author: &str, poll: Result<polls::Poll, String>) {
+    let poll = match poll {
+        Ok(poll) => poll,
+        Err(e) => {
+            if let Err(post) = colibri::post_message(&bot.client, &bot.session, channel, &e.to_string()).await {
+                log(&format!("could not reply to a poll from {author}: {post}"));
+            }
+            return;
+        }
+    };
+    let posted = match colibri::post_message_ref(&bot.client, &bot.session, channel, &polls::poll_message(&poll)).await {
+        Ok(posted) => posted,
+        Err(e) => {
+            log(&format!("could not post a poll from {author}: {e}"));
+            return;
+        }
+    };
+    let target = colibri::MessageTarget {
+        channel: channel.to_string(),
+        uri: posted.uri.clone(),
+        author: bot.session.did.clone(),
+        rkey: posted.rkey.clone(),
+    };
+    for i in 0..poll.options.len() {
+        let Some(emoji) = polls::emoji_for(i) else { break };
+        if let Err(e) = colibri::add_reaction(&bot.client, &bot.session, &target, emoji).await {
+            log(&format!("could not add poll reaction {emoji} to {}: {e}", posted.rkey));
+        }
+    }
+    match posted.write {
+        Write::Applied => log(&format!("posted poll {} from {author} in {channel}", posted.rkey)),
+        Write::DryRun => log(&format!("[dry run] would post poll from {author} in {channel}")),
+    }
+    let Some(seconds) = poll.duration_secs else { return };
+    if bot.session.dry_run {
+        log(&format!("[dry run] would schedule the result of poll {}", posted.rkey));
+        return;
+    }
+    let now = schedule::now_secs();
+    let task = schedule::Task {
+        id: schedule::new_task_id(),
+        due_at: now.saturating_add(seconds),
+        space: bot.space.clone(),
+        subject: bot.session.did.clone(),
+        action: schedule::TaskAction::PollResult {
+            channel: channel.to_string(),
+            rkey: posted.rkey.clone(),
+            uri: posted.uri.clone(),
+            question: poll.question.clone(),
+            options: poll.options.clone(),
+        },
+        created_at: now,
+    };
+    if let Err(e) = bot.schedule.upsert(task) {
+        log(&format!("could not schedule the result of poll {}: {e}", posted.rkey));
+    }
+}
+
+/// Posts a due reminder in its channel, mentioning the member it is for.
+async fn fire_reminder(bot: &Bot, did: &str, channel: &str, text: &str) -> Result<()> {
+    let (body, facets) = reminders::reminder_message(did, text);
+    colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await?;
+    log(&format!("delivered a reminder for {did} in {channel}"));
+    Ok(())
+}
+
+/// Counts the votes on a poll and posts the result in its channel.
+async fn finish_poll(bot: &Bot, channel: &str, rkey: &str, uri: &str, question: &str, options: &[String]) -> Result<()> {
+    let target = colibri::MessageTarget {
+        channel: channel.to_string(),
+        uri: uri.to_string(),
+        author: bot.session.did.clone(),
+        rkey: rkey.to_string(),
+    };
+    let mut counts = Vec::with_capacity(options.len());
+    for i in 0..options.len() {
+        let emoji = polls::emoji_for(i).context("a poll has more options than reactions")?;
+        counts.push(colibri::reaction_votes(&bot.client, &bot.session, &target, emoji, &bot.session.did).await?);
+    }
+    colibri::post_message(&bot.client, &bot.session, channel, &polls::result_message(question, options, &counts)).await?;
+    log(&format!("posted the result of poll {rkey} in {channel}"));
+    Ok(())
+}
+
 /// Handles `!report`: posts the report to the space's reports channel.
 async fn handle_report(bot: &Bot, author: &str, report: &reports::Report) {
     let Some(channel) = bot.reports_channel.as_ref() else {
@@ -3016,6 +3202,10 @@ async fn run_due_tasks(bot: &mut Bot) {
                 .map(|_| ()),
             schedule::TaskAction::AddRole { role_key } => apply_scheduled_role(bot, &task, &role_key, true).await,
             schedule::TaskAction::RemoveRole { role_key } => apply_scheduled_role(bot, &task, &role_key, false).await,
+            schedule::TaskAction::Remind { channel, text, .. } => fire_reminder(bot, &task.subject, &channel, &text).await,
+            schedule::TaskAction::PollResult { channel, rkey, uri, question, options } => {
+                finish_poll(bot, &channel, &rkey, &uri, &question, &options).await
+            }
         };
         match outcome {
             Ok(()) => {
@@ -3812,6 +4002,11 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         handle_suggestion(bot, &did, idea).await;
                     } else if let Some(report) = reports::parse_command(&text) {
                         handle_report(bot, &did, &report).await;
+                    } else if let Some(timed) = timed_command(bot, &text) {
+                        match timed {
+                            TimedCommand::Remind(command) => handle_reminder(bot, &channel, &did, command).await,
+                            TimedCommand::Poll(poll) => handle_poll(bot, &channel, &did, poll).await,
+                        }
                     } else {
                         let state = CommandState {
                             client: &bot.client,

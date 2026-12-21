@@ -77,6 +77,13 @@ modules onto what a Colibri space bot can do.
     plans the change for every member (or those holding `--has`), prints it, and
     applies it only with `--yes`. Each member goes through the same role-position
     checks as `!role`; a failure on one member is logged and the run continues.
+  - Reminders (`!remind`, `!reminders`, `!remind cancel`): due reminders are
+    posted in the channel where they were set and mention the member. Caps: 30
+    days, 10 pending per member, 300 characters. Reminder text is stored only in
+    the schedule file, never in the public repo.
+  - Polls (`!poll`): numbered reactions, votes are public reactions. With a
+    duration, the result is posted when it ends, excluding the bot's own starting
+    reactions. Ties are listed together.
   - Temporary roles: `clyde temprole add DID DURATION ROLE...` grants the role
     immediately and schedules its removal. `temprole list` shows pending role
     tasks in the space (delayed join roles and temporary-role removals);
