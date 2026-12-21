@@ -167,6 +167,7 @@ pub fn configured_channels(settings: &SpaceSettings) -> Vec<(String, String)> {
         ("announceChannel", &settings.announce_channel),
         ("welcomeChannel", &settings.welcome_channel),
         ("farewellChannel", &settings.farewell_channel),
+        ("birthdayChannel", &settings.birthday_channel),
         ("logChannel", &settings.log_channel),
         ("logMessageChannel", &settings.log_message_channel),
         ("logMemberChannel", &settings.log_member_channel),

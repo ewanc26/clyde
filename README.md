@@ -19,6 +19,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Feeds and notifications:** per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|edit|enable|disable|remove`) with optional mention/role, persisted dedupe state, RSS polling in `clyde run` and Bluesky post announcements through `clyde jetstream`.
 - **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [DID]` and `!leaderboard` chat commands, and bounded persisted state.
 - **Reminders and polls:** `!remind DURATION TEXT` (up to 30 days, 10 pending per member) mentions you in the channel when it is due; `!reminders` lists yours and `!remind cancel ID` cancels one. `!poll [DURATION] QUESTION | option | ...` posts 2 to 9 numbered reactions as public votes and, with a duration, posts the result when it ends.
+- **Birthdays:** `!birthday set MM-DD` saves your birthday (month and day only, no year) and `!birthday clear` removes it. On the day, Clyde posts in the space's `birthdayChannel` (set with `--birthday-channel`), in UTC. Birthdays are kept in a local file, `.clyde-birthdays.json`, and never in the bot's public repository. A 29 February birthday is wished on 28 February in years without one.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
 - **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
@@ -157,6 +158,8 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --farewell CHANNEL                       channel for farewell messages
 --farewell-message TEXT                  farewell template
 --ban-message TEXT                       message posted to the farewell channel when a member is banned
+--birthday-channel CHANNEL                channel where birthday messages are posted on the day (UTC)
+--birthday-message TEXT                 birthday template; {mention} mentions the member
 --log CHANNEL                            default channel for all logs
 --log-message-channel CHANNEL            channel for message logs (falls back to --log)
 --log-member-channel CHANNEL             channel for role/member/moderation logs (falls back to --log)

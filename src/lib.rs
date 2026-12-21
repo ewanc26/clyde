@@ -5,6 +5,7 @@ pub mod announce;
 pub mod announced;
 pub mod automod;
 pub mod avatar;
+pub mod birthdays;
 pub mod bluesky;
 pub mod cases;
 pub mod colibri;

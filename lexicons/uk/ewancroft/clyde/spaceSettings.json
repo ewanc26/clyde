@@ -387,6 +387,15 @@
             "maximum": 3600,
             "description": "Length of the spam window in seconds. Default 10."
           },
+          "birthdayChannel": {
+            "type": "string",
+            "description": "Channel space-ref (at:space/...) where birthday messages are posted. Optional."
+          },
+          "birthdayMessage": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Custom birthday message template. Optional."
+          },
           "banMessage": {
             "type": "string",
             "minLength": 1,

@@ -22,6 +22,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use clyde::automod;
+use clyde::birthdays;
 use clyde::cases;
 use clyde::colibri::{Session, Write};
 use clyde::commands;
@@ -2953,7 +2954,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--birthday-channel CHANNEL] [--birthday-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
             let [_, role, list, flags @ ..] = args else {
                 bail!("{usage}")
             };
@@ -2996,6 +2997,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                     welcome_message: None,
                     farewell_message: None,
                     ban_message: None,
+                    birthday_channel: None,
+                    birthday_message: None,
                     sticky_roles: false,
                     sticky_role_blacklist: vec![],
                     automod_words: vec![],
@@ -3033,6 +3036,12 @@ async fn settings_command(args: &[String]) -> Result<()> {
                         stored.farewell_message = Some(message)
                     }
                     ("--ban-message", Some(message)) => stored.ban_message = Some(message),
+                    ("--birthday-channel", Some(channel)) => {
+                        stored.birthday_channel = Some(channel)
+                    }
+                    ("--birthday-message", Some(message)) => {
+                        stored.birthday_message = Some(message)
+                    }
                     ("--log", Some(channel)) => stored.log_channel = Some(channel),
                     ("--log-message-channel", Some(channel)) => {
                         stored.log_message_channel = Some(channel)
@@ -3357,6 +3366,11 @@ struct Bot {
     welcome_message: Option<String>,
     /// Pending timed-role and temporary-moderation tasks.
     schedule: schedule::Schedule,
+    /// Birthday channel and message template, from the space settings.
+    birthday_channel: Option<String>,
+    birthday_message: Option<String>,
+    /// Members' birthdays, kept in a local file.
+    birthdays: birthdays::Birthdays,
     /// Channel where starred messages are echoed, if configured.
     starboard_channel: Option<String>,
     /// Emoji that counts as a star.
@@ -3384,6 +3398,13 @@ fn schedule_path() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_SCHEDULE_FILE")
             .unwrap_or_else(|_| ".clyde-schedule.json".into()),
+    )
+}
+
+fn birthdays_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("COLIBRI_BOT_BIRTHDAYS_FILE")
+            .unwrap_or_else(|_| ".clyde-birthdays.json".into()),
     )
 }
 
@@ -4107,6 +4128,66 @@ async fn handle_poll(
 }
 
 /// Posts a due reminder in its channel, mentioning the member it is for.
+/// Handles `!birthday`. The reply never repeats the date, so a birthday is not echoed in the channel.
+async fn handle_birthday(
+    bot: &mut Bot,
+    channel: &str,
+    author: &str,
+    command: birthdays::BirthdayCommand,
+) {
+    use birthdays::BirthdayCommand as Cmd;
+    let reply = match command {
+        Cmd::Usage => birthdays::BIRTHDAY_USAGE.to_string(),
+        Cmd::Invalid => birthdays::INVALID_DATE.to_string(),
+        Cmd::Set(_) | Cmd::Clear if bot.session.dry_run => {
+            "[dry run] would update your birthday".to_string()
+        }
+        Cmd::Set(date) => match bot.birthdays.set(&bot.space, author, &date) {
+            Ok(()) => birthdays::SAVED.to_string(),
+            Err(e) => {
+                log(&format!("could not save a birthday for {author}: {e}"));
+                "Could not save your birthday.".to_string()
+            }
+        },
+        Cmd::Clear => match bot.birthdays.clear(&bot.space, author) {
+            Ok(true) => birthdays::CLEARED.to_string(),
+            Ok(false) => "You have no birthday set.".to_string(),
+            Err(e) => {
+                log(&format!("could not clear a birthday for {author}: {e}"));
+                "Could not clear your birthday.".to_string()
+            }
+        },
+    };
+    if let Err(e) = colibri::post_message(&bot.client, &bot.session, channel, &reply).await {
+        log(&format!("could not reply to !birthday: {e}"));
+    }
+}
+
+/// Posts today's birthday messages in the space's birthday channel. Each member is marked
+/// before posting, so a restart does not post them again on the same day.
+async fn run_due_birthdays(bot: &mut Bot) {
+    if bot.session.dry_run {
+        return;
+    }
+    let Some(channel) = bot.birthday_channel.clone() else {
+        return;
+    };
+    let today = birthdays::today_from_secs(schedule::now_secs());
+    for did in bot.birthdays.due(&bot.space, &today) {
+        if let Err(e) = bot.birthdays.mark_posted(&bot.space, &did, &today.ymd) {
+            log(&format!("could not record a birthday for {did}: {e}"));
+            continue;
+        }
+        let (body, facets) = birthdays::message(bot.birthday_message.as_deref(), &bot.space, &did);
+        match colibri::post_message_with_facets(&bot.client, &bot.session, &channel, &body, &facets)
+            .await
+        {
+            Ok(_) => log(&format!("posted a birthday message for {did} in {channel}")),
+            Err(e) => log(&format!("could not post a birthday message for {did}: {e}")),
+        }
+    }
+}
+
 async fn fire_reminder(bot: &Bot, did: &str, channel: &str, text: &str) -> Result<()> {
     let (body, facets) = reminders::reminder_message(did, text);
     colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await?;
@@ -4992,6 +5073,8 @@ async fn run() -> Result<()> {
         .map(|s| s.triggers.clone())
         .unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
+    let birthday_channel = stored.as_ref().and_then(|s| s.birthday_channel.clone());
+    let birthday_message = stored.as_ref().and_then(|s| s.birthday_message.clone());
     let join_role_names = stored
         .as_ref()
         .map(|s| s.join_roles.clone())
@@ -5135,6 +5218,9 @@ async fn run() -> Result<()> {
     let schedule_file = schedule_path();
     let schedule = schedule::Schedule::load(&schedule_file)
         .with_context(|| format!("could not load schedule from {}", schedule_file.display()))?;
+    let birthdays_file = birthdays_path();
+    let birthdays = birthdays::Birthdays::load(&birthdays_file)
+        .with_context(|| format!("could not load birthdays from {}", birthdays_file.display()))?;
     let starboard_file = starboard_path();
     let starboard_store = starboard::Store::load(&starboard_file).with_context(|| {
         format!(
@@ -5215,6 +5301,9 @@ async fn run() -> Result<()> {
         reports_channel,
         welcome_message,
         schedule,
+        birthday_channel,
+        birthday_message,
+        birthdays,
         starboard_channel,
         starboard_emoji,
         starboard_threshold,
@@ -5283,7 +5372,10 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                     log(&format!("could not save recent messages: {e}"));
                 }
             }
-            _ = next_schedule_tick.tick() => run_due_tasks(bot).await,
+            _ = next_schedule_tick.tick() => {
+                run_due_tasks(bot).await;
+                run_due_birthdays(bot).await;
+            }
             _ = next_repeater_tick.tick() => run_due_repeaters(bot).await,
             _ = next_feed_tick.tick() => poll_feeds(bot).await,
             _ = reconcile.tick() => {
@@ -5401,6 +5493,8 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                         handle_suggestion(bot, &did, idea).await;
                     } else if let Some(report) = reports::parse_command(&text) {
                         handle_report(bot, &did, &report).await;
+                    } else if let Some(command) = birthdays::parse(&text) {
+                        handle_birthday(bot, &channel, &did, command).await;
                     } else if let Some(timed) = timed_command(bot, &text) {
                         match timed {
                             TimedCommand::Remind(command) => handle_reminder(bot, &channel, &did, command).await,

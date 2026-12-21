@@ -273,6 +273,12 @@ pub struct SpaceSettings {
     /// Message posted to the farewell channel when a member is banned, instead of the goodbye. Optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ban_message: Option<String>,
+    /// Channel (space-ref) where birthday messages are posted. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birthday_channel: Option<String>,
+    /// Custom birthday message template. `{mention}` mentions the member. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birthday_message: Option<String>,
     /// Re-grant roles a member held before leaving, if they rejoin within 30 days. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sticky_roles: bool,
@@ -554,6 +560,7 @@ impl SpaceSettings {
             ("suggestionsLogChannel", &self.suggestions_log_channel),
             ("reportsChannel", &self.reports_channel),
             ("starboardChannel", &self.starboard_channel),
+            ("birthdayChannel", &self.birthday_channel),
         ] {
             if let Some(channel) = channel {
                 if !channel.starts_with("at:space/") {
@@ -700,6 +707,7 @@ impl SpaceSettings {
             ("welcomeMessage", &self.welcome_message),
             ("farewellMessage", &self.farewell_message),
             ("banMessage", &self.ban_message),
+            ("birthdayMessage", &self.birthday_message),
         ] {
             if let Some(m) = message {
                 if m.trim().is_empty() || m.chars().count() > 2000 {
@@ -1135,6 +1143,8 @@ mod tests {
             farewell_channel: None,
             farewell_message: None,
             ban_message: None,
+            birthday_channel: None,
+            birthday_message: None,
             sticky_roles: false,
             sticky_role_blacklist: vec![],
             automod_words: vec![],
