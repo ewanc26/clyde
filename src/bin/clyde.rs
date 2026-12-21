@@ -56,7 +56,15 @@ fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--space") {
+        let did = args
+            .get(pos + 1)
+            .cloned()
+            .context("--space needs a space DID")?;
+        args.drain(pos..=pos + 1);
+        let _ = config::SELECTED_SPACE.set(did);
+    }
     match args.first().map(String::as_str) {
         Some("avatar") => {
             let out = args.get(1).map(String::as_str).unwrap_or("avatar.png");
@@ -114,7 +122,7 @@ async fn jetstream_listen() -> Result<()> {
     let announced_path = std::path::PathBuf::from(
         std::env::var("COLIBRI_BOT_ANNOUNCED_FILE").unwrap_or_else(|_| ".clyde-announced".into()),
     );
-    let feeds_file = feeds_path();
+    let feeds_file = feeds_path(&cfg);
     let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST")
         .unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
     let client = http(cfg.ca_file.as_deref())?;
@@ -715,7 +723,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
                 "[dry run] would schedule an unban for {did} in {raw_duration}"
             ));
         } else {
-            let path = schedule_path();
+            let path = schedule_path(&cfg);
             let mut sched = schedule::Schedule::load(&path)
                 .with_context(|| format!("could not load schedule from {}", path.display()))?;
             sched.upsert(task)?;
@@ -818,7 +826,14 @@ async fn mod_command(args: &[String]) -> Result<()> {
         )),
     }
     if action == cases::CaseAction::Warn {
-        enforce_warn_threshold(&client, &session, &cfg.space_did, &subject).await;
+        enforce_warn_threshold(
+            &client,
+            &session,
+            &cfg.space_did,
+            &schedule_path(&cfg),
+            &subject,
+        )
+        .await;
     }
     Ok(())
 }
@@ -830,6 +845,7 @@ async fn enforce_warn_threshold(
     client: &reqwest::Client,
     session: &Session,
     space: &str,
+    schedule_file: &std::path::Path,
     subject: &str,
 ) {
     let stored = match settings::get(client, session, space).await {
@@ -940,8 +956,8 @@ async fn enforce_warn_threshold(
             action: schedule::TaskAction::Unban,
             created_at: now,
         };
-        let path = schedule_path();
-        match schedule::Schedule::load(&path).and_then(|mut sched| sched.upsert(task)) {
+        let path = schedule_file;
+        match schedule::Schedule::load(path).and_then(|mut sched| sched.upsert(task)) {
             Ok(()) => log(&format!(
                 "scheduled an unban for {subject} in {seconds} seconds"
             )),
@@ -1138,7 +1154,7 @@ async fn automod_listen() -> Result<()> {
         .unwrap_or_default();
     let welcome_message = stored.as_ref().and_then(|s| s.welcome_message.clone());
     let levels_enabled = stored.as_ref().is_some_and(|s| s.levels_enabled);
-    let levels_file = levels_path();
+    let levels_file = levels_path(&cfg);
     let levels_store = levels::Store::load(&levels_file)
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let rules = automod::Rules {
@@ -1369,7 +1385,14 @@ async fn automod_act(
                     Err(e) => log(&format!("could not log automod case for {did}: {e}")),
                 }
                 if case_action == cases::CaseAction::Warn {
-                    enforce_warn_threshold(client, session, &cfg.space_did, did).await;
+                    enforce_warn_threshold(
+                        client,
+                        session,
+                        &cfg.space_did,
+                        &schedule_path(cfg),
+                        did,
+                    )
+                    .await;
                 }
             }
             let where_ = channel.rsplit('/').next().unwrap_or(channel);
@@ -1959,7 +1982,7 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
     let usage = "usage: clyde temprole add DID DURATION ROLE... | list | cancel ID";
-    let path = schedule_path();
+    let path = schedule_path(&cfg);
     let mut sched = schedule::Schedule::load(&path)
         .with_context(|| format!("could not load schedule from {}", path.display()))?;
     match args {
@@ -2661,7 +2684,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
             if !confirmed {
                 bail!("this removes the saved XP of {who}; run it again with --yes to confirm");
             }
-            let mut store = levels::Store::load(&levels_path())?;
+            let mut store = levels::Store::load(&levels_path(&cfg))?;
             let removed = store.reset(&cfg.space_did, did, !session.dry_run)?;
             if session.dry_run {
                 log(&format!(
@@ -3394,53 +3417,81 @@ struct LevelRewardBinding {
     role_name: String,
 }
 
-fn schedule_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_SCHEDULE_FILE")
-            .unwrap_or_else(|_| ".clyde-schedule.json".into()),
+/// The state file for `cfg`'s space. The primary space keeps `path`. Other spaces get their own
+/// file, with the space DID before the extension, so spaces never share a state file.
+fn space_file(cfg: &Config, path: std::path::PathBuf) -> std::path::PathBuf {
+    config::space_state_file(&cfg.space_dids, &cfg.space_did, path)
+}
+
+fn schedule_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_SCHEDULE_FILE")
+                .unwrap_or_else(|_| ".clyde-schedule.json".into()),
+        ),
     )
 }
 
-fn birthdays_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_BIRTHDAYS_FILE")
-            .unwrap_or_else(|_| ".clyde-birthdays.json".into()),
+fn birthdays_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_BIRTHDAYS_FILE")
+                .unwrap_or_else(|_| ".clyde-birthdays.json".into()),
+        ),
     )
 }
 
-fn starboard_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_STARBOARD_FILE")
-            .unwrap_or_else(|_| ".clyde-starboard.json".into()),
+fn starboard_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_STARBOARD_FILE")
+                .unwrap_or_else(|_| ".clyde-starboard.json".into()),
+        ),
     )
 }
 
-fn repeaters_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_REPEATERS_FILE")
-            .unwrap_or_else(|_| ".clyde-repeaters.json".into()),
+fn repeaters_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_REPEATERS_FILE")
+                .unwrap_or_else(|_| ".clyde-repeaters.json".into()),
+        ),
     )
 }
 
-fn feeds_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_FEEDS_FILE").unwrap_or_else(|_| ".clyde-feeds.json".into()),
+fn feeds_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_FEEDS_FILE").unwrap_or_else(|_| ".clyde-feeds.json".into()),
+        ),
     )
 }
 
-fn levels_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_LEVELS_FILE").unwrap_or_else(|_| ".clyde-levels.json".into()),
+fn levels_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_LEVELS_FILE")
+                .unwrap_or_else(|_| ".clyde-levels.json".into()),
+        ),
     )
 }
 
 /// How long after a ban event the member's leave event is treated as part of the ban.
 const BAN_GOODBYE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn messages_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_MESSAGES_FILE")
-            .unwrap_or_else(|_| ".clyde-messages.json".into()),
+fn messages_path(cfg: &Config) -> std::path::PathBuf {
+    space_file(
+        cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_MESSAGES_FILE")
+                .unwrap_or_else(|_| ".clyde-messages.json".into()),
+        ),
     )
 }
 
@@ -4987,8 +5038,45 @@ async fn run_utility_command(
     }
 }
 
+/// Runs every configured space. One space runs as before. With several, each space runs in
+/// its own task and restarts on its own after a failure, so one space cannot stop the others.
 async fn run() -> Result<()> {
-    let cfg: Config = config::from_env()?;
+    let cfg = config::from_env_all()?;
+    if cfg.space_dids.len() == 1 {
+        return run_space(cfg).await;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for did in cfg.space_dids.clone() {
+        tasks.spawn(supervise_space(cfg.for_space(&did)));
+    }
+    while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+/// Runs one space and restarts it with a growing backoff (5 seconds up to 5 minutes) when it stops.
+/// The backoff resets after a run that lasted ten minutes.
+async fn supervise_space(cfg: Config) {
+    let mut delay = 5u64;
+    loop {
+        let started = std::time::Instant::now();
+        match run_space(cfg.clone()).await {
+            Ok(()) => log(&format!("space {} stopped", cfg.space_did)),
+            Err(e) => log(&format!("space {} failed: {e:#}", cfg.space_did)),
+        }
+        if started.elapsed() >= Duration::from_secs(600) {
+            delay = 5;
+        }
+        log(&format!(
+            "restarting space {} in {delay} seconds",
+            cfg.space_did
+        ));
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        delay = (delay * 2).min(300);
+    }
+}
+
+/// Runs one space: login, the event socket, the schedule and the rest.
+async fn run_space(cfg: Config) -> Result<()> {
     let client = http(cfg.ca_file.as_deref())?;
     let mut session = colibri::login(
         &client,
@@ -5209,26 +5297,29 @@ async fn run() -> Result<()> {
             triggers.len()
         ));
     }
-    let sticky_path = std::path::PathBuf::from(
-        std::env::var("COLIBRI_BOT_STICKY_ROLES_FILE")
-            .unwrap_or_else(|_| ".clyde-sticky-roles.json".into()),
+    let sticky_path = space_file(
+        &cfg,
+        std::path::PathBuf::from(
+            std::env::var("COLIBRI_BOT_STICKY_ROLES_FILE")
+                .unwrap_or_else(|_| ".clyde-sticky-roles.json".into()),
+        ),
     );
     let sticky = sticky::StickyRoles::load(&sticky_path)
         .with_context(|| format!("could not load sticky roles from {}", sticky_path.display()))?;
-    let schedule_file = schedule_path();
+    let schedule_file = schedule_path(&cfg);
     let schedule = schedule::Schedule::load(&schedule_file)
         .with_context(|| format!("could not load schedule from {}", schedule_file.display()))?;
-    let birthdays_file = birthdays_path();
+    let birthdays_file = birthdays_path(&cfg);
     let birthdays = birthdays::Birthdays::load(&birthdays_file)
         .with_context(|| format!("could not load birthdays from {}", birthdays_file.display()))?;
-    let starboard_file = starboard_path();
+    let starboard_file = starboard_path(&cfg);
     let starboard_store = starboard::Store::load(&starboard_file).with_context(|| {
         format!(
             "could not load starboard mappings from {}",
             starboard_file.display()
         )
     })?;
-    let repeater_file = repeaters_path();
+    let repeater_file = repeaters_path(&cfg);
     let mut repeater_state = repeaters::Store::load(&repeater_file).with_context(|| {
         format!(
             "could not load repeater state from {}",
@@ -5248,13 +5339,13 @@ async fn run() -> Result<()> {
                 repeater_file.display()
             )
         })?;
-    let feeds_file = feeds_path();
+    let feeds_file = feeds_path(&cfg);
     let mut feed_state = feeds::Store::load(&feeds_file)
         .with_context(|| format!("could not load feed state from {}", feeds_file.display()))?;
     feed_state
         .sync(&space, &feed_settings, !session.dry_run)
         .with_context(|| format!("could not save feed state to {}", feeds_file.display()))?;
-    let levels_file = levels_path();
+    let levels_file = levels_path(&cfg);
     let levels_store = levels::Store::load(&levels_file)
         .with_context(|| format!("could not load levels from {}", levels_file.display()))?;
     let mut bot = Bot {
@@ -5277,10 +5368,10 @@ async fn run() -> Result<()> {
         sticky,
         member_roles: std::collections::HashMap::new(),
         banned_recently: std::collections::HashMap::new(),
-        messages: message_cache::MessageCache::load(&messages_path()).with_context(|| {
+        messages: message_cache::MessageCache::load(&messages_path(&cfg)).with_context(|| {
             format!(
                 "could not load recent messages from {}",
-                messages_path().display()
+                messages_path(&cfg).display()
             )
         })?,
         reaction_bindings,
