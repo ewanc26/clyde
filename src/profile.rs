@@ -57,16 +57,11 @@ pub async fn set_avatar(
         return Ok((account, None));
     }
 
-    let upload: Value = http
-        .post(format!("{}/xrpc/com.atproto.repo.uploadBlob", session.pds))
-        .bearer_auth(&session.jwt)
-        .header("content-type", "image/png")
-        .body(LOGO_PNG)
-        .send()
-        .await?
-        .error_for_status()
-        .context("uploadBlob failed")?
-        .json()
+    let upload = session
+        .client
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Not signed in to the PDS"))?
+        .upload_blob(LOGO_PNG.to_vec(), "image/png")
         .await?;
     let blob = upload["blob"].clone();
     if blob.is_null() {
@@ -97,18 +92,19 @@ pub async fn set_avatar(
     record.insert("$type".into(), json!(PROFILE_NSID));
     record.insert("avatar".into(), blob);
 
-    http.post(format!("{}/xrpc/com.atproto.repo.putRecord", session.pds))
-        .bearer_auth(&session.jwt)
-        .json(&json!({
+    crate::colibri::pds_post(
+        http,
+        &session,
+        "com.atproto.repo.putRecord",
+        &json!({
             "repo": session.did,
             "collection": PROFILE_NSID,
             "rkey": "self",
             "record": Value::Object(record),
-        }))
-        .send()
-        .await?
-        .error_for_status()
-        .context("putRecord failed")?;
+        }),
+    )
+    .await
+    .context("putRecord failed")?;
 
     Ok((account, Some(cid)))
 }

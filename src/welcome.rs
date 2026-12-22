@@ -223,7 +223,7 @@ mod tests {
     async fn farewell_without_a_channel_posts_nothing() {
         let http = reqwest::Client::new();
         let s = Session {
-            jwt: "t".into(),
+            client: None,
             did: "did:plc:bot".into(),
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
@@ -239,7 +239,7 @@ mod tests {
     async fn dry_run_greetings_send_nothing() {
         let http = reqwest::Client::new();
         let s = Session {
-            jwt: "t".into(),
+            client: None,
             did: "did:plc:bot".into(),
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
