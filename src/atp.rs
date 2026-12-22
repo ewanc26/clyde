@@ -104,7 +104,8 @@ impl PdsSession {
             nsid: nsid.to_string(),
             parameters: None::<Value>,
             input: Some(InputDataOrBytes::Data(body.clone())),
-            encoding: None,
+            // Atrium sends the JSON bytes without a content type unless this is set.
+            encoding: Some("application/json".to_string()),
         };
         self.send(nsid, &request, proxy).await
     }
@@ -191,6 +192,7 @@ pub(crate) mod test_support {
         pub path: String,
         pub auth: String,
         pub proxy: Option<String>,
+        pub content_type: Option<String>,
     }
 
     /// A fake PDS. `app.test.query` rejects the first access token as expired,
@@ -217,6 +219,7 @@ pub(crate) mod test_support {
                         path: path.clone(),
                         auth: auth.clone(),
                         proxy: headers.get("atproto-proxy").cloned(),
+                        content_type: headers.get("content-type").cloned(),
                     });
                     let (status, body) = route(&b, &path, &auth);
                     write_response(&mut stream, status, &body).await;
@@ -356,6 +359,21 @@ mod tests {
             .collect();
         assert!(!queries.is_empty());
         assert!(queries.iter().all(|r| r.proxy.as_deref() == Some(proxy)));
+    }
+
+    #[tokio::test]
+    async fn a_json_write_declares_its_content_type() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        pds.procedure("app.test.empty", &json!({"a": 1}), None)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let write = seen
+            .iter()
+            .find(|r| r.path.ends_with("app.test.empty"))
+            .expect("the write reached the server");
+        assert_eq!(write.content_type.as_deref(), Some("application/json"));
     }
 
     #[tokio::test]
