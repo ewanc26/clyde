@@ -260,6 +260,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "atrium-api",
+ "atrium-xrpc",
  "atrium-xrpc-client",
  "crc32fast",
  "flate2",

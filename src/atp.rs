@@ -1,23 +1,405 @@
-//! Standard AT Protocol sign-in, built on Atrium's agent. Nothing in this
-//! module knows about Colibri: it signs in to a PDS and hands back the session.
+//! Standard AT Protocol transport, built on Atrium's agent. Nothing in this
+//! module knows about Colibri: it signs in to a PDS, sends XRPC requests with
+//! the session's bearer token (refreshing it when it expires), and returns JSON.
+//! Colibri-specific calls live in `colibri.rs` and only use this handle.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use atrium_api::agent::atp_agent::{store::MemorySessionStore, AtpSession, CredentialSession};
-use atrium_xrpc_client::reqwest::ReqwestClientBuilder;
+use atrium_api::agent::CloneWithProxy;
+use atrium_api::types::string::Did;
+use atrium_xrpc::error::XrpcErrorKind;
+use atrium_xrpc::http::Method;
+use atrium_xrpc::types::{InputDataOrBytes, OutputDataOrBytes};
+use atrium_xrpc::{Error as XrpcError, XrpcClient, XrpcRequest};
+use atrium_xrpc_client::reqwest::{ReqwestClient, ReqwestClientBuilder};
+use serde_json::{json, Value};
+use std::sync::Arc;
 
-/// Signs in to `pds` with a handle or DID and an app password.
-///
-/// `http` is the caller's client, so custom CA roots (sandboxes) carry over.
-pub async fn password_login(
-    http: reqwest::Client,
-    pds: &str,
-    identifier: &str,
-    password: &str,
-) -> Result<AtpSession> {
-    let xrpc = ReqwestClientBuilder::new(pds).client(http).build();
-    let agent = CredentialSession::new(xrpc, MemorySessionStore::default());
-    agent
-        .login(identifier, password)
-        .await
-        .map_err(|e| anyhow!("Sign-in failed: {e}"))
+type Xrpc = CredentialSession<MemorySessionStore, ReqwestClient>;
+
+/// The typed error for every call. It can never be built, so an error body always
+/// comes back untyped, which is the form Atrium checks for `ExpiredToken`.
+#[derive(Debug, serde::Deserialize)]
+enum NoTypedError {}
+
+impl std::fmt::Display for NoTypedError {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
+/// A signed-in PDS session. Clones share the same Atrium session and token store.
+#[derive(Clone)]
+pub struct PdsSession {
+    xrpc: Arc<Xrpc>,
+    did: String,
+}
+
+impl std::fmt::Debug for PdsSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdsSession")
+            .field("did", &self.did)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PdsSession {
+    /// Signs in to `pds` with a handle or DID and an app password.
+    ///
+    /// `http` is the caller's client, so custom CA roots (sandboxes) carry over.
+    /// Atrium takes the PDS endpoint from the account's DID document. If that
+    /// differs from `pds`, the sign-in fails rather than sending requests
+    /// somewhere else.
+    pub async fn sign_in(
+        http: reqwest::Client,
+        pds: &str,
+        identifier: &str,
+        password: &str,
+    ) -> Result<(Self, AtpSession)> {
+        let xrpc = ReqwestClientBuilder::new(pds).client(http).build();
+        let agent = CredentialSession::new(xrpc, MemorySessionStore::default());
+        let output = agent
+            .login(identifier, password)
+            .await
+            .map_err(|e| anyhow!("Sign-in failed: {e}"))?;
+        let endpoint = agent.get_endpoint().await;
+        if endpoint.trim_end_matches('/') != pds.trim_end_matches('/') {
+            bail!(
+                "The account's PDS is {endpoint}, but the configured PDS is {pds}. \
+                 Remove the PDS override or point it at the account's PDS."
+            );
+        }
+        let did = output.did.to_string();
+        Ok((
+            Self {
+                xrpc: Arc::new(agent),
+                did,
+            },
+            output,
+        ))
+    }
+
+    /// The signed-in account's DID.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// A query (GET) on the PDS, or on the service named by `proxy` when given
+    /// (`did#service`, as in `atproto-proxy`).
+    pub async fn query(&self, nsid: &str, params: &Value, proxy: Option<&str>) -> Result<Value> {
+        let request = XrpcRequest {
+            method: Method::GET,
+            nsid: nsid.to_string(),
+            parameters: Some(params.clone()),
+            input: None::<InputDataOrBytes<Value>>,
+            encoding: None,
+        };
+        self.send(nsid, &request, proxy).await
+    }
+
+    /// A procedure (POST) with a JSON body on the PDS, or on the proxied service.
+    pub async fn procedure(&self, nsid: &str, body: &Value, proxy: Option<&str>) -> Result<Value> {
+        let request = XrpcRequest {
+            method: Method::POST,
+            nsid: nsid.to_string(),
+            parameters: None::<Value>,
+            input: Some(InputDataOrBytes::Data(body.clone())),
+            encoding: None,
+        };
+        self.send(nsid, &request, proxy).await
+    }
+
+    /// Uploads raw bytes as a blob and returns the response (with `blob`).
+    pub async fn upload_blob(&self, bytes: Vec<u8>, mime: &str) -> Result<Value> {
+        let nsid = "com.atproto.repo.uploadBlob";
+        let request = XrpcRequest {
+            method: Method::POST,
+            nsid: nsid.to_string(),
+            parameters: None::<Value>,
+            input: Some(InputDataOrBytes::Bytes(bytes)),
+            encoding: Some(mime.to_string()),
+        };
+        self.send(nsid, &request, None).await
+    }
+
+    async fn send(
+        &self,
+        nsid: &str,
+        request: &XrpcRequest<Value, Value>,
+        proxy: Option<&str>,
+    ) -> Result<Value> {
+        // Atrium retries once after refreshing the session when the token has expired.
+        let result = match proxy {
+            Some(proxy) => {
+                let (did, service) = split_proxy(proxy)?;
+                let proxied = self.xrpc.clone_with_proxy(did, service);
+                proxied
+                    .send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+            None => {
+                self.xrpc
+                    .send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+        };
+        match result {
+            Ok(OutputDataOrBytes::Data(value)) => Ok(value),
+            Ok(OutputDataOrBytes::Bytes(bytes)) => {
+                Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})))
+            }
+            Err(error) => bail!("{nsid} failed: {}", describe(&error)),
+        }
+    }
+}
+
+/// Splits `did#service` into its DID and service id.
+fn split_proxy(proxy: &str) -> Result<(Did, &str)> {
+    let (did, service) = proxy
+        .split_once('#')
+        .ok_or_else(|| anyhow!("atproto-proxy needs did#service, got {proxy}"))?;
+    let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid proxy DID {did}: {e}"))?;
+    Ok((did, service))
+}
+
+/// The reason a request failed: the error code from the body, or the status.
+fn describe(error: &XrpcError<NoTypedError>) -> String {
+    if let XrpcError::XrpcResponse(response) = error {
+        let code = match &response.error {
+            Some(XrpcErrorKind::Custom(never)) => match *never {},
+            Some(XrpcErrorKind::Undefined(body)) => body.error.as_deref(),
+            None => None,
+        };
+        if let Some(code) = code {
+            return code.to_string();
+        }
+        return response.status.to_string();
+    }
+    error.to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Debug, Clone)]
+    pub struct Seen {
+        pub path: String,
+        pub auth: String,
+        pub proxy: Option<String>,
+    }
+
+    /// A fake PDS. `app.test.query` rejects the first access token as expired,
+    /// so a working call proves Atrium refreshed and retried.
+    pub async fn fake_pds() -> (String, Arc<Mutex<Vec<Seen>>>) {
+        fake_pds_advertising(None).await
+    }
+
+    pub async fn fake_pds_advertising(advertised: Option<&str>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let endpoint = advertised
+            .map(str::to_string)
+            .unwrap_or_else(|| base.clone());
+        let (b, log) = (endpoint, seen.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (b, log) = (b.clone(), log.clone());
+                tokio::spawn(async move {
+                    let (path, headers) = read_request(&mut stream).await;
+                    let auth = headers.get("authorization").cloned().unwrap_or_default();
+                    log.lock().unwrap().push(Seen {
+                        path: path.clone(),
+                        auth: auth.clone(),
+                        proxy: headers.get("atproto-proxy").cloned(),
+                    });
+                    let (status, body) = route(&b, &path, &auth);
+                    write_response(&mut stream, status, &body).await;
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    fn route(base: &str, path: &str, auth: &str) -> (&'static str, String) {
+        let json = |v: Value| v.to_string();
+        match path {
+            "/xrpc/com.atproto.server.createSession" => {
+                ("200 OK", json(session_json(base, "access-1", "refresh-1")))
+            }
+            "/xrpc/com.atproto.server.refreshSession" if auth == "Bearer refresh-1" => {
+                ("200 OK", json(session_json(base, "access-2", "refresh-2")))
+            }
+            "/xrpc/app.test.query" if auth == "Bearer access-2" => {
+                ("200 OK", json(json!({"ok": true})))
+            }
+            "/xrpc/app.test.query" => (
+                "400 Bad Request",
+                json(json!({"error": "ExpiredToken", "message": "expired"})),
+            ),
+            "/xrpc/app.test.empty" => ("200 OK", String::new()),
+            "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
+            _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
+        }
+    }
+
+    fn session_json(base: &str, access: &str, refresh: &str) -> Value {
+        json!({
+            "accessJwt": access,
+            "refreshJwt": refresh,
+            "did": "did:plc:test",
+            "handle": "test.invalid",
+            "didDoc": {
+                "id": "did:plc:test",
+                "service": [{
+                    "id": "#atproto_pds",
+                    "type": "AtprotoPersonalDataServer",
+                    "serviceEndpoint": base,
+                }],
+            },
+        })
+    }
+
+    /// Reads one request: its path and lowercased headers.
+    async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>) {
+        let mut buf = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 1024];
+            let n = stream.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            if n == 0 {
+                break buf.len();
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.lines();
+        let path = lines
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or_default()
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let headers = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            .collect();
+        (path, headers)
+    }
+
+    async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
+        let content_type = if body.is_empty() {
+            ""
+        } else {
+            "content-type: application/json\r\n"
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{content_type}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.ok();
+    }
+
+    pub async fn signed_in(base: &str) -> PdsSession {
+        let (pds, _) = PdsSession::sign_in(reqwest::Client::new(), base, "test.invalid", "pw")
+            .await
+            .unwrap();
+        pds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+
+    #[tokio::test]
+    async fn an_expired_token_is_refreshed_and_the_request_retried() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
+        let seen = seen.lock().unwrap().clone();
+        let refresh = seen
+            .iter()
+            .find(|r| r.path.ends_with("refreshSession"))
+            .expect("the session was refreshed");
+        assert_eq!(refresh.auth, "Bearer refresh-1");
+        assert!(seen
+            .iter()
+            .any(|r| r.path.ends_with("app.test.query") && r.auth == "Bearer access-2"));
+        assert!(seen.iter().all(|r| r.proxy.is_none()));
+    }
+
+    #[tokio::test]
+    async fn proxied_calls_name_the_service_and_pds_calls_do_not() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let queries: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path.ends_with("app.test.query"))
+            .collect();
+        assert!(!queries.is_empty());
+        assert!(queries.iter().all(|r| r.proxy.as_deref() == Some(proxy)));
+    }
+
+    #[tokio::test]
+    async fn an_empty_success_body_is_an_empty_object() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds
+            .procedure("app.test.empty", &json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_names_the_method_and_the_error_code() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let err = pds
+            .query("app.test.missing", &json!({}), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "app.test.missing failed: RecordNotFound");
+    }
+
+    #[tokio::test]
+    async fn a_pds_override_that_differs_from_the_did_document_is_refused() {
+        let (base, _) = fake_pds_advertising(Some("https://elsewhere.invalid")).await;
+        let err = PdsSession::sign_in(reqwest::Client::new(), &base, "test.invalid", "pw")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("configured PDS"), "{err}");
+    }
+
+    #[test]
+    fn split_proxy_separates_the_did_and_the_service() {
+        let (did, service) = split_proxy("did:web:appview.example#colibri_appview").unwrap();
+        assert_eq!(did.as_str(), "did:web:appview.example");
+        assert_eq!(service, "colibri_appview");
+    }
+
+    #[test]
+    fn split_proxy_rejects_a_value_without_a_service() {
+        assert!(split_proxy("did:web:appview.example").is_err());
+    }
 }
