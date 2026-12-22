@@ -80,37 +80,6 @@ pub struct ChannelMessage {
     pub has_link: bool,
 }
 
-#[derive(Deserialize)]
-struct DidDocument {
-    #[serde(default)]
-    service: Vec<DidService>,
-}
-
-#[derive(Deserialize)]
-struct DidService {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(rename = "serviceEndpoint")]
-    endpoint: String,
-}
-
-/// The PDS listed in a DID's document on the PLC directory.
-pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
-    let doc: DidDocument = http
-        .get(format!("{plc_url}/{did}"))
-        .send()
-        .await?
-        .error_for_status()
-        .with_context(|| format!("Could not read the DID document for {did}"))?
-        .json()
-        .await?;
-    doc.service
-        .into_iter()
-        .find(|s| s.kind == "AtprotoPersonalDataServer")
-        .map(|s| s.endpoint)
-        .ok_or_else(|| anyhow!("No PDS listed for {did}"))
-}
-
 /// Signs in with the account's password and returns the session.
 pub async fn login(
     http: &reqwest::Client,
@@ -127,7 +96,7 @@ pub async fn login(
     };
     let pds = match pds_url {
         Some(url) => url.trim_end_matches('/').to_string(),
-        None => pds_for(http, &did, plc_url).await?,
+        None => crate::atp::pds_for(http, &did, plc_url).await?,
     };
     let (client, out) = crate::atp::PdsSession::sign_in(http.clone(), &pds, &did, password).await?;
     Ok(Session {

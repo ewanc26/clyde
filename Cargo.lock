@@ -104,6 +104,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "atrium-identity"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c7f55d7cf62a0ea06319096c92c69bd5451905658ebfb44f72b0a4074439fef"
+dependencies = [
+ "atrium-api",
+ "atrium-common",
+ "atrium-xrpc",
+ "serde",
+ "serde_html_form",
+ "serde_json",
+ "thiserror 1.0.69",
+ "trait-variant",
+]
+
+[[package]]
 name = "atrium-xrpc"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -260,6 +276,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "atrium-api",
+ "atrium-common",
+ "atrium-identity",
  "atrium-xrpc",
  "atrium-xrpc-client",
  "crc32fast",
