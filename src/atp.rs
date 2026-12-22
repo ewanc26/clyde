@@ -163,16 +163,22 @@ impl PdsSession {
     }
 }
 
-/// The PDS listed in a DID's document, resolved through atrium-identity.
+/// The PDS listed in a `did:plc` account's document, resolved through atrium-identity.
 ///
-/// `plc_url` is the PLC directory for `did:plc`, and `http` carries any custom
-/// CA roots. `did:web` documents are fetched over HTTPS.
+/// Only the PLC directory is contacted: `did:web` is refused, so a configured
+/// DID never sends the caller to an arbitrary host. `plc_url` must be the
+/// directory's address with no path, such as `https://plc.directory`.
+/// `http` carries any custom CA roots.
 pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
+    if !did.starts_with("did:plc:") {
+        bail!("Only did:plc accounts can sign in here, not {did}");
+    }
+    let origin = plc_origin(plc_url)?;
     let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
     let resolver = CommonDidResolver::new(CommonDidResolverConfig {
-        plc_directory_url: plc_url.trim_end_matches('/').to_string(),
+        plc_directory_url: origin.clone(),
         http_client: Arc::new(
-            ReqwestClientBuilder::new(plc_url)
+            ReqwestClientBuilder::new(&origin)
                 .client(http.clone())
                 .build(),
         ),
@@ -180,10 +186,26 @@ pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result
     let document = resolver
         .resolve(&did)
         .await
-        .with_context(|| format!("Could not read the DID document for {did:?}"))?;
+        .with_context(|| format!("Could not read the DID document for {}", did.as_str()))?;
     document
-        .get_pds_endpoint()
-        .ok_or_else(|| anyhow!("No PDS listed for {did:?}"))
+        .service
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|service| service.r#type == "AtprotoPersonalDataServer")
+        .map(|service| service.service_endpoint.clone())
+        .ok_or_else(|| anyhow!("No PDS listed for {}", did.as_str()))
+}
+
+/// The directory's origin. atrium-identity replaces any path on the directory
+/// URL, so a path is refused rather than silently dropped.
+fn plc_origin(plc_url: &str) -> Result<String> {
+    let trimmed = plc_url.trim_end_matches('/');
+    let authority = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    if authority.contains('/') {
+        bail!("COLIBRI_BOT_PLC_URL must be the directory's address with no path, such as https://plc.directory");
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Splits `did#service` into its DID and service id.
@@ -427,6 +449,46 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Could not read the DID document"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_pds_is_matched_by_type_not_by_service_id() {
+        let plc = fake_plc(json!([{
+            "id": "#pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://pds.example",
+        }]))
+        .await;
+        let pds = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap();
+        assert_eq!(pds, "https://pds.example");
+    }
+
+    #[tokio::test]
+    async fn did_web_accounts_are_refused_without_a_request() {
+        let err = pds_for(
+            &reqwest::Client::new(),
+            "did:web:example.org",
+            "https://plc.directory",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Only did:plc"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_plc_url_with_a_path_is_refused() {
+        let err = pds_for(
+            &reqwest::Client::new(),
+            "did:plc:test",
+            "https://example.org/plc",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no path"), "{err}");
     }
 
     #[tokio::test]
