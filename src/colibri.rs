@@ -80,14 +80,6 @@ pub struct ChannelMessage {
 }
 
 #[derive(Deserialize)]
-struct SessionReply {
-    #[serde(rename = "accessJwt")]
-    access_jwt: Option<String>,
-    did: Option<String>,
-    error: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct DidDocument {
     #[serde(default)]
     service: Vec<DidService>,
@@ -136,26 +128,14 @@ pub async fn login(
         Some(url) => url.trim_end_matches('/').to_string(),
         None => pds_for(http, &did, plc_url).await?,
     };
-    let reply: SessionReply = http
-        .post(format!("{pds}/xrpc/com.atproto.server.createSession"))
-        .json(&json!({ "identifier": did, "password": password }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    match (reply.access_jwt, reply.did) {
-        (Some(jwt), Some(did)) => Ok(Session {
-            jwt,
-            did,
-            pds,
-            appview_did: DEFAULT_APPVIEW_DID.into(),
-            dry_run: false,
-        }),
-        _ => bail!(
-            "Sign-in failed ({})",
-            reply.error.unwrap_or_else(|| "no session returned".into())
-        ),
-    }
+    let out = crate::atp::password_login(http.clone(), &pds, &did, password).await?;
+    Ok(Session {
+        jwt: out.access_jwt.clone(),
+        did: out.did.to_string(),
+        pds,
+        appview_did: DEFAULT_APPVIEW_DID.into(),
+        dry_run: false,
+    })
 }
 
 /// A query or procedure on the PDS (no proxy header).
