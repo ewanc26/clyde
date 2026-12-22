@@ -3,10 +3,12 @@
 //! the session's bearer token (refreshing it when it expires), and returns JSON.
 //! Colibri-specific calls live in `colibri.rs` and only use this handle.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use atrium_api::agent::atp_agent::{store::MemorySessionStore, AtpSession, CredentialSession};
 use atrium_api::agent::CloneWithProxy;
 use atrium_api::types::string::Did;
+use atrium_common::resolver::Resolver;
+use atrium_identity::did::{CommonDidResolver, CommonDidResolverConfig};
 use atrium_xrpc::error::XrpcErrorKind;
 use atrium_xrpc::http::Method;
 use atrium_xrpc::types::{InputDataOrBytes, OutputDataOrBytes};
@@ -161,6 +163,29 @@ impl PdsSession {
     }
 }
 
+/// The PDS listed in a DID's document, resolved through atrium-identity.
+///
+/// `plc_url` is the PLC directory for `did:plc`, and `http` carries any custom
+/// CA roots. `did:web` documents are fetched over HTTPS.
+pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
+    let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
+    let resolver = CommonDidResolver::new(CommonDidResolverConfig {
+        plc_directory_url: plc_url.trim_end_matches('/').to_string(),
+        http_client: Arc::new(
+            ReqwestClientBuilder::new(plc_url)
+                .client(http.clone())
+                .build(),
+        ),
+    });
+    let document = resolver
+        .resolve(&did)
+        .await
+        .with_context(|| format!("Could not read the DID document for {did:?}"))?;
+    document
+        .get_pds_endpoint()
+        .ok_or_else(|| anyhow!("No PDS listed for {did:?}"))
+}
+
 /// Splits `did#service` into its DID and service id.
 fn split_proxy(proxy: &str) -> Result<(Did, &str)> {
     let (did, service) = proxy
@@ -279,7 +304,7 @@ pub(crate) mod test_support {
     }
 
     /// Reads one request: its path and lowercased headers.
-    async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>, usize) {
+    pub async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>, usize) {
         let mut buf = Vec::new();
         let header_end = loop {
             let mut chunk = [0u8; 1024];
@@ -321,7 +346,7 @@ pub(crate) mod test_support {
         (path, headers, length)
     }
 
-    async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
+    pub async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
         let content_type = if body.is_empty() {
             ""
         } else {
@@ -347,6 +372,62 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
+    use tokio::net::TcpListener;
+
+    /// A fake PLC directory: one DID document, with `services` as its service list.
+    async fn fake_plc(services: Value) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let document = json!({"id": "did:plc:test", "service": services}).to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let document = document.clone();
+                tokio::spawn(async move {
+                    let (path, _, _) = read_request(&mut stream).await;
+                    if path == "/did:plc:test" {
+                        write_response(&mut stream, "200 OK", &document).await;
+                    } else {
+                        write_response(&mut stream, "404 Not Found", "{}").await;
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn the_pds_comes_from_the_did_document() {
+        let plc = fake_plc(json!([{
+            "id": "#atproto_pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://pds.example",
+        }]))
+        .await;
+        let pds = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap();
+        assert_eq!(pds, "https://pds.example");
+    }
+
+    #[tokio::test]
+    async fn a_document_without_a_pds_is_an_error() {
+        let plc = fake_plc(json!([])).await;
+        let err = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("No PDS listed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_did_is_an_error() {
+        let plc = fake_plc(json!([])).await;
+        let err = pds_for(&reqwest::Client::new(), "did:plc:missing", &plc)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Could not read the DID document"), "{err}");
+    }
 
     #[tokio::test]
     async fn an_expired_token_is_refreshed_and_the_request_retried() {
