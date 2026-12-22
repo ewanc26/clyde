@@ -190,7 +190,16 @@ pub async fn pds_post(
 }
 
 /// Query pairs as a JSON object, which the transport sends as the query string.
+/// Keys must be unique: a repeated key would keep only its last value.
 fn query_value(query: &[(&str, String)]) -> Value {
+    debug_assert!(
+        {
+            let mut keys: Vec<_> = query.iter().map(|(k, _)| *k).collect();
+            keys.sort_unstable();
+            keys.windows(2).all(|w| w[0] != w[1])
+        },
+        "query keys must be unique"
+    );
     Value::Object(
         query
             .iter()

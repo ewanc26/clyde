@@ -33,6 +33,8 @@ impl std::fmt::Display for NoTypedError {
 pub struct PdsSession {
     xrpc: Arc<Xrpc>,
     did: String,
+    /// Serialises requests, so two callers never refresh the session at once.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for PdsSession {
@@ -63,7 +65,10 @@ impl PdsSession {
             .await
             .map_err(|e| anyhow!("Sign-in failed: {e}"))?;
         let endpoint = agent.get_endpoint().await;
-        if endpoint.trim_end_matches('/') != pds.trim_end_matches('/') {
+        if !endpoint
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(pds.trim_end_matches('/'))
+        {
             bail!(
                 "The account's PDS is {endpoint}, but the configured PDS is {pds}. \
                  Remove the PDS override or point it at the account's PDS."
@@ -74,6 +79,7 @@ impl PdsSession {
             Self {
                 xrpc: Arc::new(agent),
                 did,
+                gate: Arc::new(tokio::sync::Mutex::new(())),
             },
             output,
         ))
@@ -129,6 +135,7 @@ impl PdsSession {
         request: &XrpcRequest<Value, Value>,
         proxy: Option<&str>,
     ) -> Result<Value> {
+        let _turn = self.gate.lock().await;
         // Atrium retries once after refreshing the session when the token has expired.
         let result = match proxy {
             Some(proxy) => {
@@ -193,6 +200,7 @@ pub(crate) mod test_support {
         pub auth: String,
         pub proxy: Option<String>,
         pub content_type: Option<String>,
+        pub body_len: usize,
     }
 
     /// A fake PDS. `app.test.query` rejects the first access token as expired,
@@ -213,13 +221,14 @@ pub(crate) mod test_support {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (b, log) = (b.clone(), log.clone());
                 tokio::spawn(async move {
-                    let (path, headers) = read_request(&mut stream).await;
+                    let (path, headers, body_len) = read_request(&mut stream).await;
                     let auth = headers.get("authorization").cloned().unwrap_or_default();
                     log.lock().unwrap().push(Seen {
                         path: path.clone(),
                         auth: auth.clone(),
                         proxy: headers.get("atproto-proxy").cloned(),
                         content_type: headers.get("content-type").cloned(),
+                        body_len,
                     });
                     let (status, body) = route(&b, &path, &auth);
                     write_response(&mut stream, status, &body).await;
@@ -238,13 +247,14 @@ pub(crate) mod test_support {
             "/xrpc/com.atproto.server.refreshSession" if auth == "Bearer refresh-1" => {
                 ("200 OK", json(session_json(base, "access-2", "refresh-2")))
             }
-            "/xrpc/app.test.query" if auth == "Bearer access-2" => {
-                ("200 OK", json(json!({"ok": true})))
-            }
-            "/xrpc/app.test.query" => (
+            _ if auth == "Bearer access-1" => (
                 "400 Bad Request",
                 json(json!({"error": "ExpiredToken", "message": "expired"})),
             ),
+            "/xrpc/app.test.query" => ("200 OK", json(json!({"ok": true}))),
+            "/xrpc/com.atproto.repo.uploadBlob" => {
+                ("200 OK", json(json!({"blob": {"$type": "blob"}})))
+            }
             "/xrpc/app.test.empty" => ("200 OK", String::new()),
             "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
             _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
@@ -269,7 +279,7 @@ pub(crate) mod test_support {
     }
 
     /// Reads one request: its path and lowercased headers.
-    async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>) {
+    async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>, usize) {
         let mut buf = Vec::new();
         let header_end = loop {
             let mut chunk = [0u8; 1024];
@@ -292,11 +302,23 @@ pub(crate) mod test_support {
             .next()
             .unwrap_or_default()
             .to_string();
-        let headers = lines
+        let headers: HashMap<String, String> = lines
             .filter_map(|line| line.split_once(':'))
             .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
             .collect();
-        (path, headers)
+        let length: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        while buf.len() < header_end + 4 + length {
+            let mut chunk = [0u8; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        (path, headers, length)
     }
 
     async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -359,6 +381,58 @@ mod tests {
             .collect();
         assert!(!queries.is_empty());
         assert!(queries.iter().all(|r| r.proxy.as_deref() == Some(proxy)));
+    }
+
+    #[tokio::test]
+    async fn a_blob_upload_sends_its_bytes_again_after_a_refresh() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds.upload_blob(vec![7u8; 8192], "image/png").await.unwrap();
+        assert!(out["blob"].is_object());
+        let seen = seen.lock().unwrap().clone();
+        let uploads: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path.ends_with("uploadBlob"))
+            .collect();
+        assert_eq!(uploads.len(), 2, "expired, then retried after the refresh");
+        assert!(uploads.iter().all(|r| r.body_len == 8192));
+        assert!(uploads
+            .iter()
+            .all(|r| r.content_type.as_deref() == Some("image/png")));
+        assert_eq!(uploads[1].auth, "Bearer access-2");
+    }
+
+    #[tokio::test]
+    async fn concurrent_calls_share_one_refresh() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let params = json!({});
+        let (a, b) = tokio::join!(
+            pds.query("app.test.query", &params, None),
+            pds.query("app.test.query", &params, None),
+        );
+        assert_eq!(a.unwrap(), json!({"ok": true}));
+        assert_eq!(b.unwrap(), json!({"ok": true}));
+        let refreshes = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.path.ends_with("refreshSession"))
+            .count();
+        assert_eq!(refreshes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_pds_override_in_different_case_still_matches() {
+        let (base, _) = fake_pds().await;
+        PdsSession::sign_in(
+            reqwest::Client::new(),
+            &base.to_uppercase(),
+            "test.invalid",
+            "pw",
+        )
+        .await
+        .expect("hosts are case-insensitive");
     }
 
     #[tokio::test]
