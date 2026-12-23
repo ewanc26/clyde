@@ -180,9 +180,10 @@ pub async fn handle_of(
     let handle = document
         .also_known_as?
         .into_iter()
-        .find_map(|name| name.strip_prefix("at://").map(str::to_string))?;
+        .filter_map(|name| name.strip_prefix("at://").map(str::to_string))
+        .find(|name| usable(name))?;
     let resolved = resolve_handle(http, api, &handle).await.ok()?;
-    (usable(&handle) && resolved == did).then_some(handle)
+    (resolved == did).then_some(handle)
 }
 
 fn usable(handle: &str) -> bool {

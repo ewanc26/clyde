@@ -693,6 +693,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
         )
         .filter(|r| !r.is_empty());
         let reason_ref = reason.as_deref();
+        // Read the schedule before banning: if it cannot be read, the unban could
+        // not be saved, so nothing should happen.
+        let path = schedule_path(&cfg);
+        let mut sched = schedule::Schedule::load(&path)
+            .with_context(|| format!("could not load schedule from {}", path.display()))?;
         let banned = colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await;
         match assume_banned(banned)? {
             Write::Applied => log(&format!("tempban applied to {did} for {raw_duration}")),
@@ -707,17 +712,17 @@ async fn mod_command(args: &[String]) -> Result<()> {
             action: schedule::TaskAction::Unban,
             created_at: now,
         };
-        if session.dry_run {
+        // A failure here is reported after the case is written, so the ban is on record.
+        let scheduled = if session.dry_run {
             log(&format!(
                 "[dry run] would schedule an unban for {did} in {raw_duration}"
             ));
+            Ok(())
         } else {
-            let path = schedule_path(&cfg);
-            let mut sched = schedule::Schedule::load(&path)
-                .with_context(|| format!("could not load schedule from {}", path.display()))?;
-            sched.upsert(task)?;
-            log(&format!("scheduled an unban for {did} in {raw_duration}"));
-        }
+            sched.upsert(task).map(|_| {
+                log(&format!("scheduled an unban for {did} in {raw_duration}"));
+            })
+        };
         let case = cases::Case {
             space: space.clone(),
             action: cases::CaseAction::Tempban,
@@ -747,6 +752,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
             }
             Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
         }
+        scheduled
+            .with_context(|| format!("{did} is banned but no unban is scheduled; unban by hand"))?;
         return Ok(());
     }
 
@@ -790,8 +797,14 @@ async fn mod_command(args: &[String]) -> Result<()> {
         }
         cases::CaseAction::Softban => {
             let banned = colibri::ban(&client, &session, &space, &subject, reason_ref, true).await;
+            let unsure = banned.as_ref().is_err_and(clyde::atp::may_have_happened);
             let banned = assume_banned(banned)?;
             let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
+            if unsure {
+                log(&format!(
+                    "the ban of {subject} was not confirmed and may land after the unban; check they are not still banned"
+                ));
+            }
             if banned == Write::DryRun || unbanned == Write::DryRun {
                 Write::DryRun
             } else {

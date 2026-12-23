@@ -373,31 +373,34 @@ pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result
 ///
 /// A `did:plc` document comes from the directory at `plc_url`, which must be an
 /// address with no path, such as `https://plc.directory`. A `did:web` document
-/// comes from the DID's own host, over HTTPS, without following redirects.
+/// comes from the DID's own host, over HTTPS. A client from [`http_client`]
+/// does not follow it elsewhere.
 pub async fn did_document(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<DidDocument> {
-    document_with(Unredirected(http.clone()), did, plc_url).await
+    document_with(Capped(http.clone()), did, plc_url).await
 }
 
-/// Sends a request and accepts a reply only from the address asked, so that a
-/// document cannot be swapped by way of a redirect.
-struct Unredirected(reqwest::Client);
+/// Far more than any real DID document, which may come from a stranger's host.
+const DOCUMENT_LIMIT: usize = 64 * 1024;
 
-impl HttpClient for Unredirected {
+/// Sends a request and reads no more than [`DOCUMENT_LIMIT`] of the reply.
+struct Capped(reqwest::Client);
+
+impl HttpClient for Capped {
     async fn send_http(
         &self,
         request: Request<Vec<u8>>,
     ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
     {
-        let request: reqwest::Request = request.try_into()?;
-        let asked = request.url().clone();
-        let response = self.0.execute(request).await?;
-        if response.url() != &asked {
-            return Err(format!("{asked} redirected, which is not followed").into());
-        }
+        let mut response = self.0.execute(request.try_into()?).await?;
         let status = response.status();
-        Ok(Response::builder()
-            .status(status)
-            .body(response.bytes().await?.to_vec())?)
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > DOCUMENT_LIMIT {
+                return Err(format!("the reply is over {DOCUMENT_LIMIT} bytes").into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Response::builder().status(status).body(body)?)
     }
 }
 
@@ -501,8 +504,25 @@ fn http_client_within(
     let builder = reqwest::Client::builder()
         .user_agent("clyde")
         .connect_timeout(connect)
-        .timeout(total);
+        .timeout(total)
+        .redirect(redirects());
     Ok(crate::tls::http_builder(builder, ca_file)?.build()?)
+}
+
+const DID_WEB_PATH: &str = "/.well-known/did.json";
+
+/// The usual redirect rules, except that a DID document is never followed
+/// elsewhere. Its host may be a stranger's, who could otherwise send Clyde to
+/// any address it can reach.
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let asked = attempt.previous().first();
+        if asked.is_some_and(|url| url.path() == DID_WEB_PATH) {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        }
+    })
 }
 
 /// A procedure that was sent but timed out waiting for its reply, so it may or
@@ -1272,28 +1292,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_redirected_did_document_is_refused() {
+    async fn a_did_web_redirect_is_never_requested() {
         use tokio::io::AsyncWriteExt;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = paths.clone();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (path, _, _) = read_request(&mut stream).await;
-                if path == "/did:plc:test" {
-                    let moved = "HTTP/1.1 302 Found\r\nLocation: /other\r\n\
-                                 Content-Length: 0\r\nConnection: close\r\n\r\n";
-                    stream.write_all(moved.as_bytes()).await.unwrap();
-                } else {
-                    let document = r#"{"id":"did:plc:test"}"#;
-                    write_response(&mut stream, "200 OK", document).await;
-                }
+                seen.lock().unwrap().push(path);
+                let moved = "HTTP/1.1 302 Found\r\nLocation: /other\r\n\
+                             Content-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(moved.as_bytes()).await.unwrap();
             }
+        });
+        let http = http_client(None).unwrap();
+        let url = format!("{base}{DID_WEB_PATH}");
+        let reply = http.get(url).send().await.unwrap();
+        assert_eq!(reply.status(), 302);
+        assert_eq!(*paths.lock().unwrap(), [DID_WEB_PATH]);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_did_document_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            let body = " ".repeat(DOCUMENT_LIMIT + 1);
+            write_response(&mut stream, "200 OK", &body).await;
         });
         let err = did_document(&reqwest::Client::new(), "did:plc:test", &base)
             .await
             .unwrap_err();
-        assert!(format!("{err:#}").contains("redirected"), "{err:#}");
+        assert!(format!("{err:#}").contains("bytes"), "{err:#}");
     }
 
     #[tokio::test]
