@@ -35,6 +35,28 @@ pub async fn avatar_png(
     Ok((account, png))
 }
 
+/// The profile to build on, from the reply to `getRecord`. A missing record is
+/// fine and starts an empty one. Any other failure stops, because writing would
+/// replace the profile with only the avatar.
+fn existing_profile(reply: Result<Value>) -> Result<Value> {
+    match reply {
+        Ok(current) if current["value"].is_object() => Ok(current["value"].clone()),
+        Ok(_) => bail!("Could not read the current profile: the reply held no record"),
+        Err(e) if e.to_string().contains("RecordNotFound") => Ok(json!({})),
+        Err(e) => Err(e.context("Could not read the current profile")),
+    }
+}
+
+/// Who `set-avatar` says it acted for. The public Bluesky profile is only used
+/// for this, and not every account has one (a `did:web` bot need not), so the
+/// identifier that signed in stands in for the handle.
+fn named(found: Result<AvatarAccount>, did: &str, identifier: &str) -> AvatarAccount {
+    found.unwrap_or_else(|_| AvatarAccount {
+        did: did.to_string(),
+        handle: identifier.to_string(),
+    })
+}
+
 /// Sets the Clyde logo as the profile picture. With `dry_run`, signs in, then
 /// returns `None` without uploading or writing anything.
 pub async fn set_avatar(
@@ -52,21 +74,20 @@ pub async fn set_avatar(
         None,
     )
     .await?;
-    let account = account_for(http, &session.did).await?;
+    let account = named(
+        account_for(http, &session.did).await,
+        &session.did,
+        identifier,
+    );
     if dry_run {
         return Ok((account, None));
     }
 
-    let upload: Value = http
-        .post(format!("{}/xrpc/com.atproto.repo.uploadBlob", session.pds))
-        .bearer_auth(&session.jwt)
-        .header("content-type", "image/png")
-        .body(LOGO_PNG)
-        .send()
-        .await?
-        .error_for_status()
-        .context("uploadBlob failed")?
-        .json()
+    let upload = session
+        .client
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Not signed in to the PDS"))?
+        .upload_blob(LOGO_PNG.to_vec(), "image/png")
         .await?;
     let blob = upload["blob"].clone();
     if blob.is_null() {
@@ -77,38 +98,36 @@ pub async fn set_avatar(
         .unwrap_or_default()
         .to_string();
 
-    // A missing profile record is fine: start from an empty one.
-    let existing = match pds_get(
-        http,
-        &session,
-        "com.atproto.repo.getRecord",
-        &[
-            ("repo", session.did.clone()),
-            ("collection", PROFILE_NSID.into()),
-            ("rkey", "self".into()),
-        ],
-    )
-    .await
-    {
-        Ok(current) => current["value"].clone(),
-        Err(_) => json!({}),
-    };
+    let existing = existing_profile(
+        pds_get(
+            http,
+            &session,
+            "com.atproto.repo.getRecord",
+            &[
+                ("repo", session.did.clone()),
+                ("collection", PROFILE_NSID.into()),
+                ("rkey", "self".into()),
+            ],
+        )
+        .await,
+    )?;
     let mut record = existing.as_object().cloned().unwrap_or_default();
     record.insert("$type".into(), json!(PROFILE_NSID));
     record.insert("avatar".into(), blob);
 
-    http.post(format!("{}/xrpc/com.atproto.repo.putRecord", session.pds))
-        .bearer_auth(&session.jwt)
-        .json(&json!({
+    crate::colibri::pds_post(
+        http,
+        &session,
+        "com.atproto.repo.putRecord",
+        &json!({
             "repo": session.did,
             "collection": PROFILE_NSID,
             "rkey": "self",
             "record": Value::Object(record),
-        }))
-        .send()
-        .await?
-        .error_for_status()
-        .context("putRecord failed")?;
+        }),
+    )
+    .await
+    .context("putRecord failed")?;
 
     Ok((account, Some(cid)))
 }
@@ -123,5 +142,26 @@ mod tests {
         let width = u32::from_be_bytes(LOGO_PNG[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(LOGO_PNG[20..24].try_into().unwrap());
         assert_eq!((width, height), (AVATAR_SIZE as u32, AVATAR_SIZE as u32));
+    }
+
+    #[test]
+    fn an_account_without_a_public_profile_is_named_by_how_it_signed_in() {
+        let account = named(
+            Err(anyhow::anyhow!("Profile not found")),
+            "did:web:bot.example",
+            "bot.example",
+        );
+        assert_eq!(account.did, "did:web:bot.example");
+        assert_eq!(account.handle, "bot.example");
+    }
+
+    #[test]
+    fn only_a_missing_record_starts_an_empty_profile() {
+        let found = existing_profile(Ok(json!({"value": {"displayName": "Clyde"}})));
+        assert_eq!(found.unwrap(), json!({"displayName": "Clyde"}));
+        let missing = existing_profile(Err(anyhow::anyhow!("failed: RecordNotFound")));
+        assert_eq!(missing.unwrap(), json!({}));
+        assert!(existing_profile(Ok(json!({}))).is_err());
+        assert!(existing_profile(Err(anyhow::anyhow!("failed: 502 Bad Gateway"))).is_err());
     }
 }

@@ -227,22 +227,38 @@ impl Birthdays {
     }
 }
 
+/// Stands in for `{mention}` while rendering, so its position is known.
+const MENTION_SLOT: &str = "\u{E000}";
+
 /// The birthday message body and its mention facet. The mention facet is added only when the
-/// template contains `{mention}` (or `{user}`).
-pub fn message(template_text: Option<&str>, space: &str, did: &str) -> (String, Vec<Value>) {
+/// template contains `{mention}`. `name` is the member's handle, or the stand-in
+/// used when it could not be found.
+pub fn message(
+    template_text: Option<&str>,
+    space: &str,
+    did: &str,
+    name: &str,
+) -> (String, Vec<Value>) {
     let template_text = template_text.unwrap_or(DEFAULT_MESSAGE);
-    let mention = format!("@{did}");
+    let mention = if name == crate::welcome::UNKNOWN_MEMBER {
+        name.to_string()
+    } else {
+        format!("@{name}")
+    };
     let body = template::render(
         template_text,
         &[
-            ("user", did),
-            ("mention", &mention),
+            ("user", name),
+            ("mention", MENTION_SLOT),
             ("did", did),
             ("space", space),
             ("server", space),
         ],
     );
-    let facets = match body.find(&mention) {
+    // Only where `{mention}` was substituted, never on matching words elsewhere.
+    let start = body.find(MENTION_SLOT);
+    let body = body.replace(MENTION_SLOT, &mention);
+    let facets = match start {
         Some(start) => vec![json!({
             "index": { "byteStart": start, "byteEnd": start + mention.len() },
             "features": [{ "$type": "social.colibri.beta.richtext.facet#mention", "did": did }],
@@ -365,13 +381,33 @@ mod tests {
 
     #[test]
     fn message_uses_the_template_and_adds_a_mention_facet() {
-        let (body, facets) = message(None, "space", "did:plc:a");
-        assert_eq!(body, "🎂 Happy birthday, @did:plc:a!");
+        let (body, facets) = message(None, "space", "did:plc:a", "ada.test");
+        assert_eq!(body, "🎂 Happy birthday, @ada.test!");
         assert_eq!(facets.len(), 1);
         assert_eq!(facets[0]["index"]["byteStart"], "🎂 Happy birthday, ".len());
+        assert_eq!(facets[0]["features"][0]["did"], "did:plc:a");
 
-        let (custom, none) = message(Some("Cheers {user}"), "space", "did:plc:a");
-        assert_eq!(custom, "Cheers did:plc:a");
+        let (custom, none) = message(Some("Cheers {user}"), "space", "did:plc:a", "ada.test");
+        assert_eq!(custom, "Cheers ada.test");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_member_without_a_handle_is_still_mentioned() {
+        let name = crate::welcome::UNKNOWN_MEMBER;
+        let (body, facets) = message(None, "space", "did:plc:a", name);
+        assert_eq!(body, "🎂 Happy birthday, a member!");
+        assert_eq!(facets[0]["features"][0]["did"], "did:plc:a");
+
+        let (body, facets) = message(Some("Cheers {user}"), "space", "did:plc:a", name);
+        assert_eq!(body, "Cheers a member");
+        assert!(facets.is_empty());
+
+        let text = "a member has a birthday: {mention}";
+        let (_, facets) = message(Some(text), "space", "did:plc:a", name);
+        assert_eq!(
+            facets[0]["index"]["byteStart"],
+            "a member has a birthday: ".len()
+        );
     }
 }

@@ -19,7 +19,7 @@ description: Reference for Clyde's admin command line and its chat commands, tak
 </ul>
 </nav>
 
-<p class="note">In the examples, <code>CHANNEL</code> is a channel reference (<code>at:space/…</code>), <code>DID</code> is an account’s ID (<code>did:plc:…</code>), and <code>...</code> means “one or more”. Durations look like <code>30s</code>, <code>2h30m</code>, <code>7d</code> or <code>1w</code>. Restart Clyde after changing settings, commands, triggers or roles.</p>
+<p class="note">In the examples, <code>CHANNEL</code> is a channel reference (<code>at:space/…</code>), <code>MEMBER</code> is an account’s handle (or its DID), and <code>...</code> means “one or more”. Durations look like <code>30s</code>, <code>2h30m</code>, <code>7d</code> or <code>1w</code>. Restart Clyde after changing settings, commands, triggers or roles.</p>
 
 <h2 id="running">Running the bot</h2>
 <pre><code>clyde                 # run the bot until stopped (same as: clyde run)
@@ -51,7 +51,7 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--log-join-channel CHANNEL</code></td><td>Channel for join and leave logs</td></tr>
     <tr><td><code>--log-server-channel CHANNEL</code></td><td>Channel for channel and role changes</td></tr>
     <tr><td><code>--log-ignore-channel CHANNEL</code></td><td>A channel whose events aren’t logged (repeatable)</td></tr>
-    <tr><td><code>--log-ignore-member DID</code></td><td>A member whose events aren’t logged (repeatable)</td></tr>
+    <tr><td><code>--log-ignore-member MEMBER</code></td><td>A member whose events aren’t logged (repeatable)</td></tr>
     <tr><td><code>--log-ignore-prefix PREFIX</code></td><td>Messages starting with this aren’t logged (repeatable)</td></tr>
     <tr><td><code>--log-messages true|false</code></td><td>Also log every message</td></tr>
     <tr><td><code>--join-role NAME</code></td><td>A role given to every joiner (repeatable)</td></tr>
@@ -69,7 +69,7 @@ clyde settings set ROLE LIST [flags]</code></pre>
     <tr><td><code>--automod-mentions N</code></td><td>Flag a message that mentions more than N distinct members and roles (0 turns it off)</td></tr>
     <tr><td><code>--spam-max N</code></td><td>Messages allowed in the spam window (1 to 100, default 5)</td></tr>
     <tr><td><code>--automod-ignore-channel CHANNEL</code></td><td>A channel automod skips (repeatable)</td></tr>
-    <tr><td><code>--automod-ignore-member DID</code></td><td>A member automod skips (repeatable)</td></tr>
+    <tr><td><code>--automod-ignore-member MEMBER</code></td><td>A member automod skips (repeatable)</td></tr>
     <tr><td><code>--automod-ignore-role NAME</code></td><td>A role whose holders automod skips (repeatable)</td></tr>
     <tr><td><code>--automod-ignore-moderators true|false</code></td><td>Skip members whose roles grant <code>role.manage</code></td></tr>
     <tr><td><code>--spam-window-secs N</code></td><td>Length of the spam window in seconds (1 to 3600, default 10)</td></tr>
@@ -109,7 +109,7 @@ clyde rr remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]
 clyde timedrole list
 clyde timedrole add DELAY ROLE...
 clyde timedrole remove ROLE...
-clyde temprole add DID DURATION ROLE...
+clyde temprole add MEMBER DURATION ROLE...
 clyde temprole list
 clyde temprole cancel ID
 clyde role bulk add ROLE [--has ROLE] [--limit N] [--yes]
@@ -136,8 +136,8 @@ clyde feed remove NAME</code></pre>
 <pre><code>clyde levels list
 clyde levels reward add LEVEL ROLE...
 clyde levels reward remove LEVEL
-clyde levels reset [DID] --yes</code></pre>
-<p>Several multipliers that apply to one message multiply together, kept between 10% and 500%. <code>levels reset</code> clears saved XP for one member, or for the whole space without a DID, and needs <code>--yes</code>.</p>
+clyde levels reset [MEMBER] --yes</code></pre>
+<p>Several multipliers that apply to one message multiply together, kept between 10% and 500%. <code>levels reset</code> clears saved XP for one member, or for the whole space without a member, and needs <code>--yes</code>.</p>
 
 <h2 id="suggest">suggest</h2>
 <pre><code>clyde suggest list
@@ -146,15 +146,15 @@ clyde suggest decide ID STATUS [REASON...]</code></pre>
 <p><code>STATUS</code> is <code>open</code>, <code>approved</code>, <code>denied</code>, <code>considered</code> or <code>implemented</code>. <code>list</code> and <code>show</code> include the 👍 and 👎 counts.</p>
 
 <h2 id="mod">mod</h2>
-<pre><code>clyde mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]
-clyde mod tempban DID DURATION [REASON...] [--hide-messages]
-clyde mod warns [DID]
+<pre><code>clyde mod warn|kick|ban|unban|softban MEMBER [REASON...] [--hide-messages]
+clyde mod tempban MEMBER DURATION [REASON...] [--hide-messages]
+clyde mod warns [MEMBER]
 clyde mod removewarn RKEY
-clyde mod clearwarns DID
-clyde mod notes [DID]
-clyde mod addnote DID NOTE...
+clyde mod clearwarns MEMBER
+clyde mod notes [MEMBER]
+clyde mod addnote MEMBER NOTE...
 clyde mod removenote RKEY
-clyde mod purge CHANNEL [--author DID] [--links] [--limit N]
+clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]
 clyde mod lockdown CHANNEL
 clyde mod unlockdown CHANNEL</code></pre>
 <p><code>--hide-messages</code> also hides the member’s messages when used with <code>ban</code> or <code>tempban</code>. <code>purge</code> hides up to 50 messages by default (<code>--limit</code> 1 to 100).</p>
@@ -173,13 +173,13 @@ clyde mod unlockdown CHANNEL</code></pre>
     <tr><td><code>!poll [DURATION] QUESTION | option | option ...</code></td><td>Posts a poll with 2 to 9 numbered reactions. Votes are public reactions. With a duration, the result is posted when the poll ends</td></tr>
     <tr><td><code>!source</code></td><td>Gives the licence and a link to the source of the running version (also <code>!license</code>)</td></tr>
     <tr><td><code>!help</code></td><td>Lists the built-in commands and the space’s custom commands</td></tr>
-    <tr><td><code>!userinfo [DID]</code></td><td>Shows a member’s roles (also <code>!memberinfo</code>)</td></tr>
+    <tr><td><code>!userinfo [MEMBER]</code></td><td>Shows a member’s roles (also <code>!memberinfo</code>)</td></tr>
     <tr><td><code>!roles</code></td><td>Lists the space’s roles</td></tr>
     <tr><td><code>!spaceinfo</code></td><td>Shows member, role and channel counts</td></tr>
-    <tr><td><code>!testgreet [DID]</code></td><td>Previews the welcome message</td></tr>
-    <tr><td><code>!role add|remove DID ROLE...</code></td><td>Adds or removes roles (needs permission to manage roles)</td></tr>
-    <tr><td><code>!role list [DID]</code></td><td>Lists the space’s roles, or one member’s</td></tr>
-    <tr><td><code>!rank [DID]</code></td><td>Shows level, XP and rank (also <code>!level</code>)</td></tr>
+    <tr><td><code>!testgreet [MEMBER]</code></td><td>Previews the welcome message</td></tr>
+    <tr><td><code>!role add|remove MEMBER ROLE...</code></td><td>Adds or removes roles (needs permission to manage roles)</td></tr>
+    <tr><td><code>!role list [MEMBER]</code></td><td>Lists the space’s roles, or one member’s</td></tr>
+    <tr><td><code>!rank [MEMBER]</code></td><td>Shows level, XP and rank (also <code>!level</code>)</td></tr>
     <tr><td><code>!leaderboard</code></td><td>Shows the top 10 by XP (also <code>!lb</code>, <code>!levels</code>)</td></tr>
     <tr><td><code>!suggest TEXT</code></td><td>Posts a suggestion to the suggestions channel</td></tr>
     <tr><td><code>!report [MESSAGE_URI] REASON...</code></td><td>Sends a report to the reports channel</td></tr>

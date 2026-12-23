@@ -1,0 +1,1345 @@
+//! Standard AT Protocol transport, built on Atrium's agent. Nothing in this
+//! module knows about Colibri: it signs in to a PDS, sends XRPC requests with
+//! the session's bearer token (refreshing it when it expires), and returns JSON.
+//! Colibri-specific calls live in `colibri.rs` and only use this handle.
+
+use anyhow::{anyhow, bail, Context, Result};
+use atrium_api::agent::atp_agent::{store::MemorySessionStore, AtpSession, CredentialSession};
+use atrium_api::agent::CloneWithProxy;
+use atrium_api::did_doc::DidDocument;
+use atrium_api::types::string::Did;
+use atrium_common::resolver::Resolver;
+use atrium_identity::did::{CommonDidResolver, CommonDidResolverConfig};
+use atrium_xrpc::error::XrpcErrorKind;
+use atrium_xrpc::http::{Method, Request, Response};
+use atrium_xrpc::types::{InputDataOrBytes, OutputDataOrBytes};
+use atrium_xrpc::{Error as XrpcError, HttpClient, XrpcClient, XrpcRequest};
+use atrium_xrpc_client::reqwest::{ReqwestClient, ReqwestClientBuilder};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The gap before a second attempt to sign in again. It never shrinks until a
+/// sign-in succeeds, and grows according to why the last one failed.
+const FIRST_WAIT: Duration = Duration::from_secs(60);
+/// The longest wait while the server is broken: short, so the bot is soon back,
+/// yet within a PDS's daily allowance of `createSession` calls.
+const LONGEST_BROKEN_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The longest wait while the server refuses, as it does a revoked password.
+const LONGEST_REFUSED_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// Why an attempt to sign in again failed.
+#[derive(Clone, Copy)]
+enum Cause {
+    /// Never reached, so the server cannot have counted the attempt.
+    Unreachable,
+    /// A server error, an unreadable reply or none in time.
+    Broken,
+    /// The server turned the request down (4xx).
+    Refused,
+}
+
+impl Cause {
+    fn of<E: std::fmt::Debug>(error: &XrpcError<E>) -> Self {
+        match error {
+            XrpcError::HttpClient(_) if timed_out_after_connecting(error) => Self::Broken,
+            XrpcError::HttpClient(_) => Self::Unreachable,
+            XrpcError::XrpcResponse(r) if r.status.is_client_error() => Self::Refused,
+            _ => Self::Broken,
+        }
+    }
+}
+
+struct Failure {
+    reason: String,
+    cause: Cause,
+}
+
+/// The state of signing in again after a lost session.
+struct SignInAgain {
+    last_attempt: Option<Instant>,
+    wait: Duration,
+    /// The last failure, to report alongside the failed request.
+    failure: Option<Failure>,
+}
+
+impl SignInAgain {
+    fn new() -> Self {
+        Self {
+            last_attempt: None,
+            wait: FIRST_WAIT,
+            failure: None,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        self.last_attempt.is_none_or(|at| at.elapsed() >= self.wait)
+    }
+
+    fn record(&mut self, failure: Option<Failure>) {
+        self.wait = match &failure {
+            Some(new) if self.failure.is_some() => {
+                let longest = match new.cause {
+                    Cause::Unreachable => self.wait,
+                    Cause::Broken => LONGEST_BROKEN_WAIT,
+                    Cause::Refused => LONGEST_REFUSED_WAIT,
+                };
+                (self.wait * 2).min(longest).max(self.wait)
+            }
+            _ => FIRST_WAIT,
+        };
+        self.failure = failure;
+        self.last_attempt = Some(Instant::now());
+    }
+}
+
+type Xrpc = CredentialSession<MemorySessionStore, Pinned>;
+
+/// The HTTP client under a session. Atrium moves a session to whatever endpoint
+/// the account's DID document names; this keeps every request, and so the
+/// password and tokens, on the configured PDS.
+struct Pinned {
+    inner: ReqwestClient,
+    pds: String,
+}
+
+impl HttpClient for Pinned {
+    async fn send_http(
+        &self,
+        mut request: Request<Vec<u8>>,
+    ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
+    {
+        let uri = request.uri().to_string();
+        if let Some(at) = uri.rfind("/xrpc/") {
+            *request.uri_mut() = format!("{}{}", self.pds, &uri[at..]).parse()?;
+        }
+        // Atrium refreshes through the client that made the failed call, so a
+        // proxied call would otherwise send the refresh token with this header.
+        if request.uri().path().ends_with(REFRESH_PATH) {
+            request.headers_mut().remove("atproto-proxy");
+        }
+        let mut response = self.inner.send_http(request).await?;
+        // With this header Atrium discards the body, and so the error code that
+        // says whether the token has expired.
+        response.headers_mut().remove("www-authenticate");
+        Ok(response)
+    }
+}
+
+impl XrpcClient for Pinned {
+    fn base_uri(&self) -> String {
+        self.pds.clone()
+    }
+}
+
+const REFRESH_PATH: &str = "/xrpc/com.atproto.server.refreshSession";
+
+/// The typed error for every call. It can never be built, so an error body always
+/// comes back untyped, which is the form Atrium checks for `ExpiredToken`.
+#[derive(Debug, serde::Deserialize)]
+enum NoTypedError {}
+
+impl std::fmt::Display for NoTypedError {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
+/// A signed-in PDS session. Clones share the same Atrium session and token store.
+#[derive(Clone)]
+pub struct PdsSession {
+    xrpc: Arc<Xrpc>,
+    did: String,
+    /// Kept to sign in again if the session is lost.
+    credentials: Arc<(String, String)>,
+    /// Serialises requests, so two callers never refresh the session at once.
+    gate: Arc<tokio::sync::Mutex<SignInAgain>>,
+}
+
+impl std::fmt::Debug for PdsSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdsSession")
+            .field("did", &self.did)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PdsSession {
+    /// Signs in to `pds` with a handle or DID and an app password.
+    ///
+    /// `http` is the caller's client, so custom CA roots (sandboxes) carry over.
+    /// Every request goes to `pds`, whatever the account's DID document names, so
+    /// an entryway, alias or port-forward works.
+    pub async fn sign_in(
+        http: reqwest::Client,
+        pds: &str,
+        identifier: &str,
+        password: &str,
+    ) -> Result<(Self, AtpSession)> {
+        let pds = pds.trim_end_matches('/');
+        let xrpc = Pinned {
+            inner: ReqwestClientBuilder::new(pds).client(http).build(),
+            pds: pds.to_string(),
+        };
+        let agent = CredentialSession::new(xrpc, MemorySessionStore::default());
+        let output = agent
+            .login(identifier, password)
+            .await
+            .map_err(|e| anyhow!("Sign-in failed: {}", explain(&e)))?;
+        let did = output.did.to_string();
+        Ok((
+            Self {
+                xrpc: Arc::new(agent),
+                did,
+                credentials: Arc::new((identifier.to_string(), password.to_string())),
+                gate: Arc::new(tokio::sync::Mutex::new(SignInAgain::new())),
+            },
+            output,
+        ))
+    }
+
+    /// The signed-in account's DID.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// A query (GET) on the PDS, or on the service named by `proxy` when given
+    /// (`did#service`, as in `atproto-proxy`).
+    pub async fn query(&self, nsid: &str, params: &Value, proxy: Option<&str>) -> Result<Value> {
+        let request = XrpcRequest {
+            method: Method::GET,
+            nsid: nsid.to_string(),
+            parameters: Some(params.clone()),
+            input: None::<InputDataOrBytes<Value>>,
+            encoding: None,
+        };
+        self.send(nsid, &request, proxy).await
+    }
+
+    /// A procedure (POST) with a JSON body on the PDS, or on the proxied service.
+    pub async fn procedure(&self, nsid: &str, body: &Value, proxy: Option<&str>) -> Result<Value> {
+        let request = XrpcRequest {
+            method: Method::POST,
+            nsid: nsid.to_string(),
+            parameters: None::<Value>,
+            input: Some(InputDataOrBytes::Data(body.clone())),
+            // Atrium sends the JSON bytes without a content type unless this is set.
+            encoding: Some("application/json".to_string()),
+        };
+        self.send(nsid, &request, proxy).await
+    }
+
+    /// Uploads raw bytes as a blob and returns the response (with `blob`).
+    pub async fn upload_blob(&self, bytes: Vec<u8>, mime: &str) -> Result<Value> {
+        let nsid = "com.atproto.repo.uploadBlob";
+        let request = XrpcRequest {
+            method: Method::POST,
+            nsid: nsid.to_string(),
+            parameters: None::<Value>,
+            input: Some(InputDataOrBytes::Bytes(bytes)),
+            encoding: Some(mime.to_string()),
+        };
+        self.send(nsid, &request, None).await
+    }
+
+    /// Signs in again if an attempt is due. Returns whether there is a new session.
+    async fn sign_in_again(&self, state: &mut SignInAgain) -> bool {
+        if !state.is_due() {
+            return false;
+        }
+        let (identifier, password) = &*self.credentials;
+        let failure = self
+            .xrpc
+            .login(identifier, password)
+            .await
+            .err()
+            .map(|e| Failure {
+                cause: Cause::of(&e),
+                reason: explain(&e),
+            });
+        let signed_in = failure.is_none();
+        state.record(failure);
+        signed_in
+    }
+
+    /// Sends once through Atrium, which refreshes and retries an expired token.
+    async fn dispatch(
+        &self,
+        request: &XrpcRequest<Value, Value>,
+        proxy: Option<&str>,
+    ) -> Result<std::result::Result<OutputDataOrBytes<Value>, XrpcError<NoTypedError>>> {
+        Ok(match proxy {
+            Some(proxy) => {
+                let (did, service) = split_proxy(proxy)?;
+                self.xrpc
+                    .clone_with_proxy(did, service)
+                    .send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+            None => {
+                self.xrpc
+                    .send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+        })
+    }
+
+    async fn send(
+        &self,
+        nsid: &str,
+        request: &XrpcRequest<Value, Value>,
+        proxy: Option<&str>,
+    ) -> Result<Value> {
+        let mut again = self.gate.lock().await;
+        // Atrium drops the whole session when a refresh fails, even for a passing
+        // network fault, and nothing else would bring it back.
+        if self.xrpc.get_session().await.is_none() {
+            self.sign_in_again(&mut again).await;
+        }
+        let mut result = self.dispatch(request, proxy).await?;
+        // The session went during this request: the server refused the token, so
+        // nothing was carried out and it is safe to send again.
+        if result.is_err()
+            && self.xrpc.get_session().await.is_none()
+            && self.sign_in_again(&mut again).await
+        {
+            result = self.dispatch(request, proxy).await?;
+        }
+        match result {
+            Ok(OutputDataOrBytes::Data(value)) => Ok(value),
+            Ok(OutputDataOrBytes::Bytes(bytes)) => {
+                Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})))
+            }
+            // A success reply labelled JSON with nothing readable in it, such as an
+            // empty body. The request was carried out, so it is not a failure.
+            Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
+            Err(error) => {
+                let reason = describe(&error);
+                match &again.failure {
+                    Some(failure) if self.xrpc.get_session().await.is_none() => {
+                        bail!(
+                            "{nsid} failed: {reason} (signing in again failed: {})",
+                            failure.reason
+                        )
+                    }
+                    _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
+                        Err(Unanswered(format!("{nsid} failed: {reason}")).into())
+                    }
+                    _ => bail!("{nsid} failed: {reason}"),
+                }
+            }
+        }
+    }
+}
+
+/// A query on a public service, with no sign-in. The reply is decoded into `T`,
+/// which names only the fields the caller reads, so an unexpected value in any
+/// other field does not fail the call.
+pub async fn public_query<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    service: &str,
+    nsid: &str,
+    params: &Value,
+) -> Result<T> {
+    let xrpc = ReqwestClientBuilder::new(service)
+        .client(http.clone())
+        .build();
+    let request = XrpcRequest {
+        method: Method::GET,
+        nsid: nsid.to_string(),
+        parameters: Some(params.clone()),
+        input: None::<InputDataOrBytes<Value>>,
+        encoding: None,
+    };
+    let reply = xrpc
+        .send_xrpc::<Value, Value, Value, NoTypedError>(&request)
+        .await
+        .map_err(|e| anyhow!("{nsid} failed: {}", describe(&e)))?;
+    let decoded = match reply {
+        OutputDataOrBytes::Data(value) => serde_json::from_value(value),
+        OutputDataOrBytes::Bytes(bytes) => serde_json::from_slice(&bytes),
+    };
+    decoded.with_context(|| format!("{nsid} returned an unexpected reply"))
+}
+
+/// The PDS listed in an account's DID document. `http` carries any custom CA
+/// roots; see [`did_document`] for where the document comes from.
+pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
+    pds_in(did, did_document(http, did, plc_url).await?)
+}
+
+/// An account's DID document, resolved through atrium-identity.
+///
+/// A `did:plc` document comes from the directory at `plc_url`, which must be an
+/// address with no path, such as `https://plc.directory`. A `did:web` document
+/// comes from the DID's own host, over HTTPS. A client from [`http_client`]
+/// does not follow it elsewhere.
+pub async fn did_document(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<DidDocument> {
+    document_with(Capped(http.clone()), did, plc_url).await
+}
+
+/// Far more than any real DID document, which may come from a stranger's host.
+const DOCUMENT_LIMIT: usize = 64 * 1024;
+
+/// Sends a request and reads no more than [`DOCUMENT_LIMIT`] of the reply.
+struct Capped(reqwest::Client);
+
+impl HttpClient for Capped {
+    async fn send_http(
+        &self,
+        request: Request<Vec<u8>>,
+    ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
+    {
+        let mut response = self.0.execute(request.try_into()?).await?;
+        let status = response.status();
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > DOCUMENT_LIMIT {
+                return Err(format!("the reply is over {DOCUMENT_LIMIT} bytes").into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Response::builder().status(status).body(body)?)
+    }
+}
+
+/// [`did_document`] over any transport.
+async fn document_with<T>(transport: T, did: &str, plc_url: &str) -> Result<DidDocument>
+where
+    T: HttpClient + Send + Sync + 'static,
+{
+    let origin = if let Some(host) = did.strip_prefix("did:web:") {
+        // The host becomes part of a URL, so nothing but a hostname will do.
+        if !is_hostname(host) {
+            bail!("{did} is not a did:web hostname");
+        }
+        String::new()
+    } else if did.starts_with("did:plc:") {
+        plc_origin(plc_url)?
+    } else {
+        bail!("Only did:plc and did:web accounts are supported, not {did}");
+    };
+    let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
+    let resolver = CommonDidResolver::new(CommonDidResolverConfig {
+        plc_directory_url: origin,
+        http_client: Arc::new(transport),
+    });
+    let document = resolver
+        .resolve(&did)
+        .await
+        .with_context(|| format!("Could not read the DID document for {}", did.as_str()))?;
+    if document.id != did.as_str() {
+        bail!(
+            "The DID document for {} is for {}",
+            did.as_str(),
+            document.id
+        );
+    }
+    Ok(document)
+}
+
+/// The PDS in `did`'s document. The password goes there.
+fn pds_in(did: &str, document: DidDocument) -> Result<String> {
+    let pds = document
+        .service
+        .unwrap_or_default()
+        .into_iter()
+        .find(|service| service.r#type == "AtprotoPersonalDataServer")
+        .map(|service| service.service_endpoint)
+        .ok_or_else(|| anyhow!("No PDS listed for {did}"))?;
+    if did.starts_with("did:web:") && !pds.starts_with("https://") {
+        bail!("The PDS for {did} is not an https address: {pds}");
+    }
+    Ok(pds)
+}
+
+/// A dotted DNS name: no port, path, user or IP address.
+fn is_hostname(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() > 1
+        && labels.iter().all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        && labels
+            .last()
+            .is_some_and(|tld| tld.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// The directory's origin. atrium-identity replaces any path on the directory
+/// URL, so a path is refused rather than silently dropped.
+fn plc_origin(plc_url: &str) -> Result<String> {
+    let trimmed = plc_url.trim_end_matches('/');
+    let authority = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    if authority.contains('/') {
+        bail!("COLIBRI_BOT_PLC_URL must be the directory's address with no path, such as https://plc.directory");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Splits `did#service` into its DID and service id.
+fn split_proxy(proxy: &str) -> Result<(Did, &str)> {
+    let (did, service) = proxy
+        .split_once('#')
+        .ok_or_else(|| anyhow!("atproto-proxy needs did#service, got {proxy}"))?;
+    let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid proxy DID {did}: {e}"))?;
+    Ok((did, service))
+}
+
+/// How long to wait to connect, and for a whole request and its reply. Without
+/// a limit one hung server stalls everything behind it.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The HTTP client every request goes through, trusting `ca_file` too if given.
+pub fn http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
+    http_client_within(ca_file, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
+}
+
+fn http_client_within(
+    ca_file: Option<&str>,
+    connect: Duration,
+    total: Duration,
+) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .user_agent("clyde")
+        .connect_timeout(connect)
+        .timeout(total)
+        .redirect(redirects());
+    Ok(crate::tls::http_builder(builder, ca_file)?.build()?)
+}
+
+const DID_WEB_PATH: &str = "/.well-known/did.json";
+
+/// The usual redirect rules, except that a DID document is never followed
+/// elsewhere. Its host may be a stranger's, who could otherwise send Clyde to
+/// any address it can reach.
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let asked = attempt.previous().first();
+        if asked.is_some_and(|url| url.path() == DID_WEB_PATH) {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        }
+    })
+}
+
+/// A procedure that was sent but timed out waiting for its reply, so it may or
+/// may not have been carried out.
+#[derive(Debug)]
+pub struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// Whether `error` is an [`Unanswered`] procedure. Repeating one that creates
+/// something could create it twice.
+pub fn may_have_happened(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Unanswered>().is_some()
+}
+
+/// Whether the request timed out after a connection was made.
+fn timed_out_after_connecting<E: std::fmt::Debug>(error: &XrpcError<E>) -> bool {
+    let XrpcError::HttpClient(inner) = error else {
+        return false;
+    };
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(inner.as_ref());
+    while let Some(current) = cause {
+        if let Some(e) = current.downcast_ref::<reqwest::Error>() {
+            return e.is_timeout() && !e.is_connect();
+        }
+        cause = current.source();
+    }
+    false
+}
+
+/// The reason a request failed: the error code from the body, or the status.
+fn describe(error: &XrpcError<NoTypedError>) -> String {
+    if let XrpcError::XrpcResponse(response) = error {
+        let code = match &response.error {
+            Some(XrpcErrorKind::Custom(never)) => match *never {},
+            Some(XrpcErrorKind::Undefined(body)) => body.error.as_deref(),
+            None => None,
+        };
+        if let Some(code) = code {
+            return code.to_string();
+        }
+        return response.status.to_string();
+    }
+    explain(error)
+}
+
+/// The error and, for a failed request, what caused it, such as a certificate
+/// error. Atrium does not link the transport error as a source, and reqwest's
+/// message leaves its own cause out, so the chain is walked from the inner error.
+fn explain<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> String {
+    let mut text = error.to_string();
+    let mut source = match error {
+        XrpcError::HttpClient(inner) => inner.source(),
+        _ => None,
+    };
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text = format!("{text}: {cause_text}");
+        }
+        source = cause.source();
+    }
+    text
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Debug, Clone)]
+    pub struct Seen {
+        pub path: String,
+        pub auth: String,
+        pub proxy: Option<String>,
+        pub content_type: Option<String>,
+        pub body_len: usize,
+    }
+
+    /// A fake PDS. `app.test.query` rejects the first access token as expired,
+    /// so a working call proves Atrium refreshed and retried.
+    pub async fn fake_pds() -> (String, Arc<Mutex<Vec<Seen>>>) {
+        fake_pds_advertising(None).await
+    }
+
+    pub async fn fake_pds_advertising(advertised: Option<&str>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        fake_pds_with(advertised, Refresh::Works).await
+    }
+
+    /// What the fake PDS does when the session is refreshed.
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Refresh {
+        Works,
+        /// It fails, and signing in again gives a working token.
+        Fails,
+        /// It fails, and so does every later sign-in.
+        FailsForGood,
+    }
+
+    pub async fn fake_pds_with(
+        advertised: Option<&str>,
+        refresh: Refresh,
+    ) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let endpoint = advertised
+            .map(str::to_string)
+            .unwrap_or_else(|| base.clone());
+        let (b, log) = (endpoint, seen.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (b, log) = (b.clone(), log.clone());
+                tokio::spawn(async move {
+                    let (path, headers, body_len) = read_request(&mut stream).await;
+                    let auth = headers.get("authorization").cloned().unwrap_or_default();
+                    log.lock().unwrap().push(Seen {
+                        path: path.clone(),
+                        auth: auth.clone(),
+                        proxy: headers.get("atproto-proxy").cloned(),
+                        content_type: headers.get("content-type").cloned(),
+                        body_len,
+                    });
+                    let sign_ins = log
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.path.ends_with("createSession"))
+                        .count();
+                    let (status, body) = match refresh {
+                        Refresh::Works => route(&b, &path, &auth),
+                        _ if path.ends_with("refreshSession") => ("502 Bad Gateway", String::new()),
+                        Refresh::Fails if path.ends_with("createSession") && sign_ins > 1 => (
+                            "200 OK",
+                            session_json(&b, "access-2", "refresh-2").to_string(),
+                        ),
+                        Refresh::FailsForGood
+                            if path.ends_with("createSession") && sign_ins > 1 =>
+                        {
+                            ("502 Bad Gateway", String::new())
+                        }
+                        _ if auth.is_empty() && !path.ends_with("createSession") => (
+                            "401 Unauthorized",
+                            json!({"error": "AuthMissing"}).to_string(),
+                        ),
+                        _ => route(&b, &path, &auth),
+                    };
+                    write_response(&mut stream, status, &body).await;
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    fn route(base: &str, path: &str, auth: &str) -> (&'static str, String) {
+        let json = |v: Value| v.to_string();
+        match path {
+            "/xrpc/com.atproto.server.createSession" => {
+                ("200 OK", json(session_json(base, "access-1", "refresh-1")))
+            }
+            "/xrpc/com.atproto.server.refreshSession" if auth == "Bearer refresh-1" => {
+                ("200 OK", json(session_json(base, "access-2", "refresh-2")))
+            }
+            _ if auth == "Bearer access-1" => (
+                "400 Bad Request",
+                json(json!({"error": "ExpiredToken", "message": "expired"})),
+            ),
+            "/xrpc/app.test.query" => ("200 OK", json(json!({"ok": true}))),
+            "/xrpc/com.atproto.repo.uploadBlob" => {
+                ("200 OK", json(json!({"blob": {"$type": "blob"}})))
+            }
+            "/xrpc/app.test.empty" => ("200 OK", String::new()),
+            "/xrpc/app.test.blank" => ("200 OK", " ".to_string()),
+            "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
+            _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
+        }
+    }
+
+    /// A PDS that signs anyone in, answers `app.test.query`, and says nothing
+    /// to anything else.
+    pub async fn silent_pds() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let b = base.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let base = b.clone();
+                tokio::spawn(async move {
+                    let (path, _, _) = read_request(&mut stream).await;
+                    if path.ends_with("createSession") {
+                        let body = session_json(&base, "access-1", "refresh-1").to_string();
+                        write_response(&mut stream, "200 OK", &body).await;
+                    } else if path.ends_with("app.test.query") {
+                        write_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    pub fn session_json(base: &str, access: &str, refresh: &str) -> Value {
+        json!({
+            "accessJwt": access,
+            "refreshJwt": refresh,
+            "did": "did:plc:test",
+            "handle": "test.invalid",
+            "didDoc": {
+                "id": "did:plc:test",
+                "service": [{
+                    "id": "#atproto_pds",
+                    "type": "AtprotoPersonalDataServer",
+                    "serviceEndpoint": base,
+                }],
+            },
+        })
+    }
+
+    /// Reads one request: its path without the query string, and lowercased headers.
+    pub async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>, usize) {
+        let (target, headers, length) = read_request_target(stream).await;
+        let path = target.split('?').next().unwrap_or_default().to_string();
+        (path, headers, length)
+    }
+
+    /// As `read_request`, keeping the query string.
+    pub async fn read_request_target(
+        stream: &mut TcpStream,
+    ) -> (String, HashMap<String, String>, usize) {
+        let mut buf = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 1024];
+            let n = stream.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            if n == 0 {
+                break buf.len();
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.lines();
+        let path = lines
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or_default()
+            .to_string();
+        let headers: HashMap<String, String> = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            .collect();
+        let length: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        while buf.len() < header_end + 4 + length {
+            let mut chunk = [0u8; 4096];
+            let n = stream.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        (path, headers, length)
+    }
+
+    pub async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
+        let content_type = if body.is_empty() {
+            ""
+        } else {
+            "content-type: application/json\r\n"
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{content_type}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.ok();
+    }
+
+    pub async fn signed_in(base: &str) -> PdsSession {
+        let (pds, _) = PdsSession::sign_in(reqwest::Client::new(), base, "test.invalid", "pw")
+            .await
+            .unwrap();
+        pds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A fake PLC directory: one DID document, with `services` as its service list.
+    async fn fake_plc(services: Value) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let document = json!({"id": "did:plc:test", "service": services}).to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let document = document.clone();
+                tokio::spawn(async move {
+                    let (path, _, _) = read_request(&mut stream).await;
+                    if path == "/did:plc:test" {
+                        write_response(&mut stream, "200 OK", &document).await;
+                    } else {
+                        write_response(&mut stream, "404 Not Found", "{}").await;
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn the_pds_comes_from_the_did_document() {
+        let plc = fake_plc(json!([{
+            "id": "#atproto_pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://pds.example",
+        }]))
+        .await;
+        let pds = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap();
+        assert_eq!(pds, "https://pds.example");
+    }
+
+    #[tokio::test]
+    async fn a_document_without_a_pds_is_an_error() {
+        let plc = fake_plc(json!([])).await;
+        let err = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("No PDS listed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_did_is_an_error() {
+        let plc = fake_plc(json!([])).await;
+        let err = pds_for(&reqwest::Client::new(), "did:plc:missing", &plc)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Could not read the DID document"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_pds_is_matched_by_type_not_by_service_id() {
+        let plc = fake_plc(json!([{
+            "id": "#pds",
+            "type": "AtprotoPersonalDataServer",
+            "serviceEndpoint": "https://pds.example",
+        }]))
+        .await;
+        let pds = pds_for(&reqwest::Client::new(), "did:plc:test", &plc)
+            .await
+            .unwrap();
+        assert_eq!(pds, "https://pds.example");
+    }
+
+    /// Answers every request with one document, and records where it was sent.
+    struct FakeWeb {
+        document: Value,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl HttpClient for FakeWeb {
+        async fn send_http(
+            &self,
+            request: Request<Vec<u8>>,
+        ) -> std::result::Result<
+            Response<Vec<u8>>,
+            Box<dyn std::error::Error + Send + Sync + 'static>,
+        > {
+            self.seen.lock().unwrap().push(request.uri().to_string());
+            Ok(Response::builder()
+                .status(200)
+                .body(self.document.to_string().into_bytes())?)
+        }
+    }
+
+    async fn web_pds(did: &str, id: &str, endpoint: &str) -> (Result<String>, Vec<String>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let web = FakeWeb {
+            document: json!({"id": id, "service": [{
+                "id": "#atproto_pds",
+                "type": "AtprotoPersonalDataServer",
+                "serviceEndpoint": endpoint,
+            }]}),
+            seen: seen.clone(),
+        };
+        let pds = document_with(web, did, "https://plc.directory")
+            .await
+            .and_then(|document| pds_in(did, document));
+        let seen = seen.lock().unwrap().clone();
+        (pds, seen)
+    }
+
+    #[tokio::test]
+    async fn a_did_web_document_comes_from_its_own_host() {
+        let did = "did:web:example.org";
+        let (pds, seen) = web_pds(did, did, "https://pds.example").await;
+        assert_eq!(pds.unwrap(), "https://pds.example");
+        assert_eq!(seen, ["https://example.org/.well-known/did.json"]);
+    }
+
+    #[tokio::test]
+    async fn a_document_for_another_did_or_a_plain_http_pds_is_refused() {
+        let did = "did:web:example.org";
+        let (pds, _) = web_pds(did, "did:web:other.example", "https://pds.example").await;
+        assert!(pds.unwrap_err().to_string().contains("is for"));
+        let (pds, _) = web_pds(did, did, "http://pds.example").await;
+        assert!(pds.unwrap_err().to_string().contains("not an https"));
+    }
+
+    #[tokio::test]
+    async fn only_a_hostname_did_web_is_ever_requested() {
+        for bad in [
+            "did:web:localhost",
+            "did:web:127.0.0.1",
+            "did:web:example.org%3A8080",
+            "did:web:example.org:users:a",
+            "did:web:example.org/path",
+            "did:web:user@example.org",
+            "did:key:z6Mk",
+        ] {
+            let (pds, seen) = web_pds(bad, bad, "https://pds.example").await;
+            assert!(pds.is_err(), "{bad}");
+            assert!(seen.is_empty(), "{bad} sent {seen:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plc_url_with_a_path_is_refused() {
+        let err = pds_for(
+            &reqwest::Client::new(),
+            "did:plc:test",
+            "https://example.org/plc",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no path"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_refreshed_and_the_request_retried() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
+        let seen = seen.lock().unwrap().clone();
+        let refresh = seen
+            .iter()
+            .find(|r| r.path.ends_with("refreshSession"))
+            .expect("the session was refreshed");
+        assert_eq!(refresh.auth, "Bearer refresh-1");
+        assert!(seen
+            .iter()
+            .any(|r| r.path.ends_with("app.test.query") && r.auth == "Bearer access-2"));
+        assert!(seen.iter().all(|r| r.proxy.is_none()));
+    }
+
+    #[tokio::test]
+    async fn proxied_calls_name_the_service_and_pds_calls_do_not() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let queries: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path.ends_with("app.test.query"))
+            .collect();
+        assert!(!queries.is_empty());
+        assert!(queries.iter().all(|r| r.proxy.as_deref() == Some(proxy)));
+    }
+
+    #[tokio::test]
+    async fn a_blob_upload_sends_its_bytes_again_after_a_refresh() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds.upload_blob(vec![7u8; 8192], "image/png").await.unwrap();
+        assert!(out["blob"].is_object());
+        let seen = seen.lock().unwrap().clone();
+        let uploads: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path.ends_with("uploadBlob"))
+            .collect();
+        assert_eq!(uploads.len(), 2, "expired, then retried after the refresh");
+        assert!(uploads.iter().all(|r| r.body_len == 8192));
+        assert!(uploads
+            .iter()
+            .all(|r| r.content_type.as_deref() == Some("image/png")));
+        assert_eq!(uploads[1].auth, "Bearer access-2");
+    }
+
+    fn count(seen: &std::sync::Mutex<Vec<Seen>>, path_end: &str) -> usize {
+        let seen = seen.lock().unwrap();
+        seen.iter().filter(|r| r.path.ends_with(path_end)).count()
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_signs_in_again_and_sends_the_request_again() {
+        let (base, seen) = fake_pds_with(None, Refresh::Fails).await;
+        let pds = signed_in(&base).await;
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
+        assert_eq!(count(&seen, "createSession"), 2);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_is_not_repeated_on_every_request() {
+        let (base, seen) = fake_pds_with(None, Refresh::FailsForGood).await;
+        let pds = signed_in(&base).await;
+        for _ in 0..3 {
+            pds.query("app.test.query", &json!({}), None)
+                .await
+                .unwrap_err();
+        }
+        assert_eq!(
+            count(&seen, "createSession"),
+            2,
+            "the first, then one retry"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pds_call_after_a_proxied_one_has_no_proxy_header() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
+            .await
+            .unwrap();
+        pds.procedure("app.test.empty", &json!({}), None)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let last = seen.last().unwrap();
+        assert!(last.path.ends_with("app.test.empty"));
+        assert_eq!(last.proxy, None);
+    }
+
+    #[test]
+    fn an_outage_keeps_the_wait_short() {
+        let mut state = SignInAgain::new();
+        let failure = |cause| {
+            Some(Failure {
+                reason: "no".into(),
+                cause,
+            })
+        };
+        for _ in 0..10 {
+            state.record(failure(Cause::Unreachable));
+        }
+        assert_eq!(state.wait, FIRST_WAIT);
+        for _ in 0..10 {
+            state.record(failure(Cause::Broken));
+        }
+        assert_eq!(state.wait, LONGEST_BROKEN_WAIT);
+    }
+
+    #[tokio::test]
+    async fn concurrent_calls_share_one_refresh() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let params = json!({});
+        let (a, b) = tokio::join!(
+            pds.query("app.test.query", &params, None),
+            pds.query("app.test.query", &params, None),
+        );
+        assert_eq!(a.unwrap(), json!({"ok": true}));
+        assert_eq!(b.unwrap(), json!({"ok": true}));
+        let refreshes = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.path.ends_with("refreshSession"))
+            .count();
+        assert_eq!(refreshes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_pds_override_with_an_upper_case_scheme_works() {
+        let (base, _) = fake_pds().await;
+        PdsSession::sign_in(
+            reqwest::Client::new(),
+            &base.to_uppercase(),
+            "test.invalid",
+            "pw",
+        )
+        .await
+        .expect("schemes are case-insensitive");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_sent_says_why() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let err = PdsSession::sign_in(reqwest::Client::new(), &base, "test.invalid", "pw")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Connection refused"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_json_write_declares_its_content_type() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        pds.procedure("app.test.empty", &json!({"a": 1}), None)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let write = seen
+            .iter()
+            .find(|r| r.path.ends_with("app.test.empty"))
+            .expect("the write reached the server");
+        assert_eq!(write.content_type.as_deref(), Some("application/json"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_success_body_is_an_empty_object() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds
+            .procedure("app.test.empty", &json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_success_labelled_json_with_a_blank_body_is_an_empty_object() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds
+            .procedure("app.test.blank", &json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_names_the_method_and_the_error_code() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let err = pds
+            .query("app.test.missing", &json!({}), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "app.test.missing failed: RecordNotFound");
+    }
+
+    #[tokio::test]
+    async fn requests_stay_on_the_configured_pds_whatever_the_did_document_says() {
+        let (base, seen) = fake_pds_advertising(Some("https://elsewhere.invalid")).await;
+        let pds = signed_in(&base).await;
+        // Refreshes too, which hands Atrium the other endpoint a second time.
+        pds.query("app.test.query", &json!({}), None).await.unwrap();
+        pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(count(&seen, "app.test.query"), 3);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_during_a_proxied_call_is_not_proxied() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let refresh = seen
+            .iter()
+            .find(|r| r.path.ends_with("refreshSession"))
+            .expect("the session was refreshed");
+        assert_eq!(refresh.proxy, None);
+    }
+
+    #[test]
+    fn the_wait_to_sign_in_again_doubles_while_it_keeps_failing() {
+        let mut state = SignInAgain::new();
+        assert!(state.is_due());
+        let failure = |cause| {
+            Some(Failure {
+                reason: "no".into(),
+                cause,
+            })
+        };
+        state.record(failure(Cause::Refused));
+        assert!(!state.is_due());
+        assert_eq!(state.wait, FIRST_WAIT);
+        state.record(failure(Cause::Refused));
+        assert_eq!(state.wait, FIRST_WAIT * 2);
+        for _ in 0..10 {
+            state.record(failure(Cause::Refused));
+        }
+        assert_eq!(state.wait, LONGEST_REFUSED_WAIT);
+        // A passing fault does not throw that away.
+        state.record(failure(Cause::Broken));
+        state.record(failure(Cause::Unreachable));
+        assert_eq!(state.wait, LONGEST_REFUSED_WAIT);
+        state.record(None);
+        assert_eq!(state.wait, FIRST_WAIT);
+    }
+
+    #[test]
+    fn split_proxy_separates_the_did_and_the_service() {
+        let (did, service) = split_proxy("did:web:appview.example#colibri_appview").unwrap();
+        assert_eq!(did.as_str(), "did:web:appview.example");
+        assert_eq!(service, "colibri_appview");
+    }
+
+    #[test]
+    fn split_proxy_rejects_a_value_without_a_service() {
+        assert!(split_proxy("did:web:appview.example").is_err());
+    }
+
+    use super::test_support::silent_pds;
+
+    #[tokio::test]
+    async fn a_hung_call_times_out_and_the_session_carries_on() {
+        let base = silent_pds().await;
+        let limit = Duration::from_millis(500);
+        let http = http_client_within(None, limit, limit).unwrap();
+        let (pds, _) = PdsSession::sign_in(http, &base, "bot.test", "password")
+            .await
+            .unwrap();
+
+        let none = json!({});
+        let query = pds.query("app.test.hang", &none, None);
+        let err = tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .expect("the client's own limit ends the call")
+            .unwrap_err();
+        assert!(!may_have_happened(&err), "a query changes nothing: {err}");
+
+        let err = pds
+            .procedure("app.test.hang", &json!({}), None)
+            .await
+            .unwrap_err();
+        assert!(may_have_happened(&err), "{err}");
+
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn a_did_web_redirect_is_never_requested() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = paths.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (path, _, _) = read_request(&mut stream).await;
+                seen.lock().unwrap().push(path);
+                let moved = "HTTP/1.1 302 Found\r\nLocation: /other\r\n\
+                             Content-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(moved.as_bytes()).await.unwrap();
+            }
+        });
+        let http = http_client(None).unwrap();
+        let url = format!("{base}{DID_WEB_PATH}");
+        let reply = http.get(url).send().await.unwrap();
+        assert_eq!(reply.status(), 302);
+        assert_eq!(*paths.lock().unwrap(), [DID_WEB_PATH]);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_did_document_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            let body = " ".repeat(DOCUMENT_LIMIT + 1);
+            write_response(&mut stream, "200 OK", &body).await;
+        });
+        let err = did_document(&reqwest::Client::new(), "did:plc:test", &base)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("bytes"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_gets_no_answer_counts_as_broken() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let limit = Duration::from_millis(200);
+        let http = http_client_within(None, limit, limit).unwrap();
+        let error: XrpcError<NoTypedError> = XrpcError::HttpClient(Box::new(
+            http.get(&url).send().await.expect_err("nothing answers"),
+        ));
+        assert!(matches!(Cause::of(&error), Cause::Broken));
+    }
+}

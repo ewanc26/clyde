@@ -12,7 +12,8 @@ pub const REACTION_COLLECTION: &str = "social.colibri.beta.reaction";
 
 #[derive(Debug, Clone)]
 pub struct Session {
-    pub jwt: String,
+    /// The Atrium-backed PDS session. `None` only in tests that never reach the network.
+    pub client: Option<crate::atp::PdsSession>,
     pub did: String,
     pub pds: String,
     pub appview_did: String,
@@ -79,45 +80,6 @@ pub struct ChannelMessage {
     pub has_link: bool,
 }
 
-#[derive(Deserialize)]
-struct SessionReply {
-    #[serde(rename = "accessJwt")]
-    access_jwt: Option<String>,
-    did: Option<String>,
-    error: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DidDocument {
-    #[serde(default)]
-    service: Vec<DidService>,
-}
-
-#[derive(Deserialize)]
-struct DidService {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(rename = "serviceEndpoint")]
-    endpoint: String,
-}
-
-/// The PDS listed in a DID's document on the PLC directory.
-pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
-    let doc: DidDocument = http
-        .get(format!("{plc_url}/{did}"))
-        .send()
-        .await?
-        .error_for_status()
-        .with_context(|| format!("Could not read the DID document for {did}"))?
-        .json()
-        .await?;
-    doc.service
-        .into_iter()
-        .find(|s| s.kind == "AtprotoPersonalDataServer")
-        .map(|s| s.endpoint)
-        .ok_or_else(|| anyhow!("No PDS listed for {did}"))
-}
-
 /// Signs in with the account's password and returns the session.
 pub async fn login(
     http: &reqwest::Client,
@@ -134,112 +96,85 @@ pub async fn login(
     };
     let pds = match pds_url {
         Some(url) => url.trim_end_matches('/').to_string(),
-        None => pds_for(http, &did, plc_url).await?,
+        None => crate::atp::pds_for(http, &did, plc_url).await?,
     };
-    let reply: SessionReply = http
-        .post(format!("{pds}/xrpc/com.atproto.server.createSession"))
-        .json(&json!({ "identifier": did, "password": password }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    match (reply.access_jwt, reply.did) {
-        (Some(jwt), Some(did)) => Ok(Session {
-            jwt,
-            did,
-            pds,
-            appview_did: DEFAULT_APPVIEW_DID.into(),
-            dry_run: false,
-        }),
-        _ => bail!(
-            "Sign-in failed ({})",
-            reply.error.unwrap_or_else(|| "no session returned".into())
-        ),
-    }
+    let (client, out) = crate::atp::PdsSession::sign_in(http.clone(), &pds, &did, password).await?;
+    Ok(Session {
+        client: Some(client),
+        did: out.did.to_string(),
+        pds,
+        appview_did: DEFAULT_APPVIEW_DID.into(),
+        dry_run: false,
+    })
 }
 
-/// A query or procedure on the PDS (no proxy header).
+/// The signed-in PDS session.
+fn signed_in(s: &Session) -> Result<&crate::atp::PdsSession> {
+    s.client
+        .as_ref()
+        .ok_or_else(|| anyhow!("Not signed in to the PDS"))
+}
+
+/// A query on the account's own PDS.
 pub async fn pds_get(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     s: &Session,
     nsid: &str,
     query: &[(&str, String)],
 ) -> Result<Value> {
-    let reply = http
-        .get(format!("{}/xrpc/{nsid}", s.pds))
-        .bearer_auth(&s.jwt)
-        .query(query)
-        .send()
-        .await?;
-    check(reply, nsid).await
+    signed_in(s)?.query(nsid, &query_value(query), None).await
 }
 
 /// A call to the Colibri AppView, proxied through the account's PDS.
 pub async fn appview_get(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     s: &Session,
     nsid: &str,
     query: &[(&str, String)],
 ) -> Result<Value> {
-    let reply = http
-        .get(format!("{}/xrpc/{nsid}", s.pds))
-        .bearer_auth(&s.jwt)
-        .header("atproto-proxy", &s.appview_did)
-        .query(query)
-        .send()
-        .await?;
-    check(reply, nsid).await
+    signed_in(s)?
+        .query(nsid, &query_value(query), Some(&s.appview_did))
+        .await
 }
 
 pub async fn appview_post(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     s: &Session,
     nsid: &str,
     body: &Value,
 ) -> Result<Value> {
-    let reply = http
-        .post(format!("{}/xrpc/{nsid}", s.pds))
-        .bearer_auth(&s.jwt)
-        .header("atproto-proxy", &s.appview_did)
-        .json(body)
-        .send()
-        .await?;
-    check(reply, nsid).await
+    signed_in(s)?
+        .procedure(nsid, body, Some(&s.appview_did))
+        .await
 }
 
 /// A procedure on the PDS itself (no proxy header), such as a repo write.
 pub async fn pds_post(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     s: &Session,
     nsid: &str,
     body: &Value,
 ) -> Result<Value> {
-    let reply = http
-        .post(format!("{}/xrpc/{nsid}", s.pds))
-        .bearer_auth(&s.jwt)
-        .json(body)
-        .send()
-        .await?;
-    check(reply, nsid).await
+    signed_in(s)?.procedure(nsid, body, None).await
 }
 
-async fn check(reply: reqwest::Response, nsid: &str) -> Result<Value> {
-    let status = reply.status();
-    let text = reply.text().await?;
-    let value: Value = if text.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(&text).unwrap_or(json!({}))
-    };
-    if !status.is_success() {
-        let reason = value
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| status.to_string());
-        bail!("{nsid} failed: {reason}");
-    }
-    Ok(value)
+/// Query pairs as a JSON object, which the transport sends as the query string.
+/// Keys must be unique: a repeated key would keep only its last value.
+fn query_value(query: &[(&str, String)]) -> Value {
+    debug_assert!(
+        {
+            let mut keys: Vec<_> = query.iter().map(|(k, _)| *k).collect();
+            keys.sort_unstable();
+            keys.windows(2).all(|w| w[0] != w[1])
+        },
+        "query keys must be unique"
+    );
+    Value::Object(
+        query
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), Value::String(v.clone())))
+            .collect(),
+    )
 }
 
 /// Every member of a space, following pagination.
@@ -442,7 +377,17 @@ pub async fn post_message_ref_with_facets(
             "value": value,
         }],
     });
-    let reply = appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    let reply = match appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await
+    {
+        Ok(reply) => reply,
+        // The record key is ours, so the message can be tracked either way.
+        // Reporting a failure would invite a retry, which could post it twice.
+        Err(e) if crate::atp::may_have_happened(&e) => {
+            eprintln!("[clyde] {e}; the message may have been posted, so it counts as sent");
+            Value::Null
+        }
+        Err(e) => return Err(e),
+    };
     let uri = reply["results"][0]["uri"]
         .as_str()
         .filter(|u| !u.is_empty())
@@ -1048,7 +993,7 @@ mod tests {
 
     fn session(pds: String, dry_run: bool) -> Session {
         Session {
-            jwt: "t".into(),
+            client: None,
             did: "did:plc:bot".into(),
             pds,
             appview_did: DEFAULT_APPVIEW_DID.into(),
@@ -1261,20 +1206,32 @@ mod tests {
 
     #[tokio::test]
     async fn live_session_sends_the_role_write() {
-        let (url, server) = counting_server().await;
-        let http = reqwest::Client::new();
+        let (base, seen) = crate::atp::test_support::fake_pds().await;
+        let client = crate::atp::test_support::signed_in(&base).await;
+        let session = Session {
+            client: Some(client),
+            did: "did:plc:bot".into(),
+            pds: base,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run: false,
+        };
         let result = set_member_roles(
-            &http,
-            &session(url, false),
+            &reqwest::Client::new(),
+            &session,
             "did:plc:space",
             "did:plc:m",
             &["r".into()],
         )
         .await;
-        assert!(result.is_err(), "the stub answers 500, so the write fails");
-        assert_eq!(
-            server.await.unwrap(),
-            1,
+        assert!(
+            result.is_err(),
+            "the fake PDS answers 404, so the write fails"
+        );
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.path.contains("setMemberRoles")),
             "a live session must reach the server"
         );
     }
@@ -1294,5 +1251,26 @@ mod vote_tests {
         assert_eq!(reaction_votes_from_value(&page, "👍", "did:plc:bot"), 2);
         assert_eq!(reaction_votes_from_value(&page, "👎", "did:plc:bot"), 0);
         assert_eq!(reaction_votes_from_value(&page, "⭐", "did:plc:bot"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_post_counts_as_sent() {
+        let base = crate::atp::test_support::silent_pds().await;
+        let limit = std::time::Duration::from_millis(500);
+        let http = reqwest::Client::builder().timeout(limit).build().unwrap();
+        let (client, _) = crate::atp::PdsSession::sign_in(http.clone(), &base, "bot.test", "pw")
+            .await
+            .unwrap();
+        let s = Session {
+            client: Some(client),
+            did: "did:plc:test".into(),
+            pds: base,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run: false,
+        };
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let posted = post_message_ref(&http, &s, channel, "hello").await.unwrap();
+        assert_eq!(posted.write, Write::Applied);
+        assert!(posted.uri.ends_with(&posted.rkey), "{}", posted.uri);
     }
 }

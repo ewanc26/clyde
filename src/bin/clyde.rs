@@ -5,8 +5,8 @@
 //!   clyde set-avatar   set the bot's profile picture to the Clyde logo
 //!   clyde doctor       check the setup: sign-in, membership, permissions, settings, sockets (changes nothing)
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
-//!   clyde mod ACTION DID [REASON] warn, kick, ban, unban or softban a member and log a case
-//!   clyde mod warns [DID] | removewarn RKEY | clearwarns DID
+//!   clyde mod ACTION MEMBER [REASON] warn, kick, ban, unban or softban a member and log a case
+//!   clyde mod warns [MEMBER] | removewarn RKEY | clearwarns MEMBER
 //!   clyde automod      watch text channels and log or act on automod hits
 //!   clyde command list|add|remove custom !name replies
 //!   clyde trigger list|add|remove keyword triggers
@@ -48,10 +48,19 @@ fn log(message: &str) {
 }
 
 fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
-    Ok(
-        clyde::tls::http_builder(reqwest::Client::builder().user_agent("clyde"), ca_file)?
-            .build()?,
-    )
+    clyde::atp::http_client(ca_file)
+}
+
+/// A ban that was sent but never answered counts as made, so that what undoes
+/// it (the unban of a softban or tempban) still happens.
+fn assume_banned(result: Result<Write>) -> Result<Write> {
+    match result {
+        Err(e) if clyde::atp::may_have_happened(&e) => {
+            log(&format!("{e}; carrying on as if the member was banned"));
+            Ok(Write::Applied)
+        }
+        other => other,
+    }
 }
 
 #[tokio::main]
@@ -367,12 +376,14 @@ async fn log_to_channel(
 /// Posts a welcome message if the space has a welcome channel set.
 async fn welcome_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
-        Ok(Some(stored)) => match welcome::welcome(&bot.client, &bot.session, &stored, did).await {
-            Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not welcome {did}: {e}")),
-        },
+        Ok(Some(stored)) => {
+            match welcome::welcome(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
+                Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
+                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
+                Ok(None) => {}
+                Err(e) => log(&format!("could not welcome {did}: {e}")),
+            }
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for the welcome: {e}")),
     }
@@ -384,7 +395,8 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
         .insert(did.to_string(), std::time::Instant::now());
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::announce_ban(&bot.client, &bot.session, &stored, did).await {
+            match welcome::announce_ban(&bot.client, &bot.session, &stored, bot.lookup(), did).await
+            {
                 Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
                 Ok(Some(Write::DryRun)) => {
                     log(&format!("[dry run] would post the ban message for {did}"))
@@ -402,7 +414,7 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
 async fn farewell_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::farewell(&bot.client, &bot.session, &stored, did).await {
+            match welcome::farewell(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
                 Ok(Some(Write::Applied)) => log(&format!("said goodbye to {did}")),
                 Ok(Some(Write::DryRun)) => log(&format!("[dry run] would say goodbye to {did}")),
                 Ok(None) => {}
@@ -443,8 +455,18 @@ async fn announce_livestream(
     }
 }
 
-/// `clyde mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]`.
-/// `clyde mod warns [DID]`, `clyde mod removewarn RKEY` and `clyde mod clearwarns DID`.
+/// The DID a `mod` command acts on, saying which account a handle turned out to be.
+async fn mod_member(client: &reqwest::Client, bsky_api: &str, member: &str) -> Result<String> {
+    let did = bluesky::member_did(client, bsky_api, member).await?;
+    if did != member {
+        log(&format!("{member} is {did}"));
+    }
+    Ok(did)
+}
+
+/// `clyde mod warn|kick|ban|unban|softban MEMBER [REASON...] [--hide-messages]`.
+/// `clyde mod warns [MEMBER]`, `clyde mod removewarn RKEY` and `clyde mod clearwarns MEMBER`.
+/// `MEMBER` is a handle or a DID.
 /// Performs the action (kick, ban, unban, softban; warn is case-only), then writes a case
 /// record to the bot's repo. Every step honours COLIBRI_BOT_DRY_RUN.
 async fn mod_command(args: &[String]) -> Result<()> {
@@ -468,12 +490,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
     // Notes and warning management work on existing records.
     match rest.first().map(|s| s.as_str()) {
         Some("notes") => {
-            let subject = rest.get(1).map(|s| s.as_str());
-            if let Some(did) = subject {
-                if !did.starts_with("did:") {
-                    bail!("the member must be given as a DID");
-                }
-            }
+            let subject = match rest.get(1) {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let subject = subject.as_deref();
             let all = notes::list(&client, &session).await?;
             let mut found = false;
             for stored in all.iter().filter(|n| n.note.space == space) {
@@ -495,20 +516,19 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("addnote") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-                bail!("usage: clyde mod addnote DID NOTE...")
+            let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod addnote MEMBER NOTE...")
             };
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
             let note_text = rest[2..]
                 .iter()
                 .map(|s| s.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             if note_text.trim().is_empty() {
-                bail!("usage: clyde mod addnote DID NOTE...");
+                bail!("usage: clyde mod addnote MEMBER NOTE...");
             }
+            let did = mod_member(&client, &cfg.bsky_api, member).await?;
+            let did = did.as_str();
             let note = notes::Note {
                 space: space.clone(),
                 subject: did.to_string(),
@@ -543,12 +563,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("warns") => {
-            let subject = rest.get(1).map(|s| s.as_str());
-            if let Some(did) = subject {
-                if !did.starts_with("did:") {
-                    bail!("the member must be given as a DID");
-                }
-            }
+            let subject = match rest.get(1) {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let subject = subject.as_deref();
             let all = cases::list(&client, &session).await?;
             let mut found = false;
             for stored in all
@@ -595,12 +614,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("clearwarns") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-                bail!("usage: clyde mod clearwarns DID")
+            let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod clearwarns MEMBER")
             };
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
+            let did = mod_member(&client, &cfg.bsky_api, member).await?;
+            let did = did.as_str();
             let all = cases::list(&client, &session).await?;
             let targets: Vec<cases::StoredCase> = all
                 .into_iter()
@@ -638,7 +656,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
 
     if rest.first().map(|s| s.as_str()) == Some("purge") {
         let purge_args: Vec<&str> = rest.iter().skip(1).map(|s| s.as_str()).collect();
-        return purge_command(&client, &session, &purge_args).await;
+        return purge_command(&client, &session, &cfg.bsky_api, &purge_args).await;
     }
     match rest.first().map(|s| s.as_str()) {
         Some("lockdown") => {
@@ -657,16 +675,15 @@ async fn mod_command(args: &[String]) -> Result<()> {
     }
 
     if rest.first().map(|s| s.as_str()) == Some("tempban") {
-        let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-            bail!("usage: clyde mod tempban DID DURATION [REASON...] [--hide-messages]")
+        let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+            bail!("usage: clyde mod tempban MEMBER DURATION [REASON...] [--hide-messages]")
         };
-        if !did.starts_with("did:") {
-            bail!("the member must be given as a DID");
-        }
         let Some(raw_duration) = rest.get(2).map(|s| s.as_str()) else {
             bail!("tempban needs a duration, like 2h30m or 7d")
         };
         let seconds = duration::parse_duration(raw_duration)?;
+        let did = mod_member(&client, &cfg.bsky_api, member).await?;
+        let did = did.as_str();
         let reason = Some(
             rest[3..]
                 .iter()
@@ -676,10 +693,37 @@ async fn mod_command(args: &[String]) -> Result<()> {
         )
         .filter(|r| !r.is_empty());
         let reason_ref = reason.as_deref();
-        match colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await? {
+        // Read the schedule before banning: if it cannot be read, the unban could
+        // not be saved, so nothing should happen.
+        let path = schedule_path(&cfg);
+        schedule::Schedule::load(&path)
+            .with_context(|| format!("could not load schedule from {}", path.display()))?;
+        let banned = colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await;
+        match assume_banned(banned)? {
             Write::Applied => log(&format!("tempban applied to {did} for {raw_duration}")),
             Write::DryRun => log(&format!("[dry run] would tempban {did} for {raw_duration}")),
         }
+        let now = schedule::now_secs();
+        let task = schedule::Task {
+            id: schedule::new_task_id(),
+            due_at: now.saturating_add(seconds),
+            space: space.clone(),
+            subject: did.to_string(),
+            action: schedule::TaskAction::Unban,
+            created_at: now,
+        };
+        // A failure here is reported after the case is written, so the ban is on record.
+        let scheduled = if session.dry_run {
+            log(&format!(
+                "[dry run] would schedule an unban for {did} in {raw_duration}"
+            ));
+            Ok(())
+        } else {
+            // Read it again: it may have changed while the ban was in flight.
+            schedule::Schedule::load(&path)
+                .and_then(|mut sched| sched.upsert(task))
+                .map(|_| log(&format!("scheduled an unban for {did} in {raw_duration}")))
+        };
         let case = cases::Case {
             space: space.clone(),
             action: cases::CaseAction::Tempban,
@@ -709,26 +753,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
             }
             Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
         }
-        let now = schedule::now_secs();
-        let task = schedule::Task {
-            id: schedule::new_task_id(),
-            due_at: now.saturating_add(seconds),
-            space: space.clone(),
-            subject: did.to_string(),
-            action: schedule::TaskAction::Unban,
-            created_at: now,
-        };
-        if session.dry_run {
-            log(&format!(
-                "[dry run] would schedule an unban for {did} in {raw_duration}"
-            ));
-        } else {
-            let path = schedule_path(&cfg);
-            let mut sched = schedule::Schedule::load(&path)
-                .with_context(|| format!("could not load schedule from {}", path.display()))?;
-            sched.upsert(task)?;
-            log(&format!("scheduled an unban for {did} in {raw_duration}"));
-        }
+        scheduled
+            .with_context(|| format!("{did} is banned but no unban is scheduled; unban by hand"))?;
         return Ok(());
     }
 
@@ -738,11 +764,9 @@ async fn mod_command(args: &[String]) -> Result<()> {
         (Some("ban"), Some(d)) => (cases::CaseAction::Ban, d.to_string()),
         (Some("unban"), Some(d)) => (cases::CaseAction::Unban, d.to_string()),
         (Some("softban"), Some(d)) => (cases::CaseAction::Softban, d.to_string()),
-        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban|tempban DID [REASON...] [--hide-messages] | warns [DID] | removewarn RKEY | clearwarns DID | notes [DID] | addnote DID NOTE... | removenote RKEY | purge CHANNEL [--author DID] [--links] [--limit N] | lockdown CHANNEL | unlockdown CHANNEL"),
+        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban|tempban MEMBER [REASON...] [--hide-messages] | warns [MEMBER] | removewarn RKEY | clearwarns MEMBER | notes [MEMBER] | addnote MEMBER NOTE... | removenote RKEY | purge CHANNEL [--author MEMBER] [--links] [--limit N] | lockdown CHANNEL | unlockdown CHANNEL"),
     };
-    if !subject.starts_with("did:") {
-        bail!("the member must be given as a DID");
-    }
+    let subject = mod_member(&client, &cfg.bsky_api, &subject).await?;
     let reason = Some(
         rest[2..]
             .iter()
@@ -773,9 +797,15 @@ async fn mod_command(args: &[String]) -> Result<()> {
             colibri::unban(&client, &session, &space, &subject, reason_ref).await?
         }
         cases::CaseAction::Softban => {
-            let banned =
-                colibri::ban(&client, &session, &space, &subject, reason_ref, true).await?;
+            let banned = colibri::ban(&client, &session, &space, &subject, reason_ref, true).await;
+            let unsure = banned.as_ref().is_err_and(clyde::atp::may_have_happened);
+            let banned = assume_banned(banned)?;
             let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
+            if unsure {
+                log(&format!(
+                    "the ban of {subject} was not confirmed and may land after the unban; check they are not still banned"
+                ));
+            }
             if banned == Write::DryRun || unbanned == Write::DryRun {
                 Write::DryRun
             } else {
@@ -898,6 +928,10 @@ async fn enforce_warn_threshold(
         ),
     };
     let verb = threshold.punishment.describe();
+    let performed = match threshold.punishment {
+        warns::Punishment::Kick => performed,
+        _ => assume_banned(performed),
+    };
     match performed {
         Ok(Write::Applied) => log(&format!("{verb} applied to {subject}: {reason}")),
         Ok(Write::DryRun) => log(&format!("[dry run] would {verb} {subject}: {reason}")),
@@ -968,10 +1002,15 @@ async fn enforce_warn_threshold(
     }
 }
 
-/// `clyde mod purge CHANNEL [--author DID] [--links] [--limit N]`.
+/// `clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]`.
 /// Hides matching messages in a channel with the AppView's `hidden` label.
-async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str]) -> Result<()> {
-    let usage = "usage: clyde mod purge CHANNEL [--author DID] [--links] [--limit N]";
+async fn purge_command(
+    client: &reqwest::Client,
+    session: &Session,
+    bsky_api: &str,
+    args: &[&str],
+) -> Result<()> {
+    let usage = "usage: clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]";
     let mut channel: Option<&str> = None;
     let mut author: Option<String> = None;
     let mut links_only = false;
@@ -980,11 +1019,10 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
     while let Some(arg) = it.next() {
         match *arg {
             "--author" => {
-                let did = it.next().ok_or_else(|| anyhow!("--author needs a DID"))?;
-                if !did.starts_with("did:") {
-                    bail!("--author must be a DID");
-                }
-                author = Some((*did).to_string());
+                let member = it
+                    .next()
+                    .ok_or_else(|| anyhow!("--author needs a handle or DID"))?;
+                author = Some(mod_member(client, bsky_api, member).await?);
             }
             "--links" => links_only = true,
             "--limit" => {
@@ -1224,6 +1262,10 @@ async fn automod_listen() -> Result<()> {
                             client: &client,
                             session: &session,
                             space: &cfg.space_did,
+                            lookup: welcome::Lookup {
+                                bsky_api: &cfg.bsky_api,
+                                plc_url: &cfg.plc_url,
+                            },
                             channel_names: &channel_names,
                             welcome_message: welcome_message.as_deref(),
                             commands: &commands,
@@ -1816,7 +1858,6 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `clyde temprole add DID DURATION ROLE... | list | cancel ID`.
 /// `clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]`: adds or
 /// removes one role for every member (or every member holding `--has`). Without
 /// `--yes` it only prints the plan. A failure on one member is logged and the run
@@ -1967,6 +2008,7 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `clyde temprole add MEMBER DURATION ROLE... | list | cancel ID`.
 async fn temp_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
@@ -1981,7 +2023,7 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde temprole add DID DURATION ROLE... | list | cancel ID";
+    let usage = "usage: clyde temprole add MEMBER DURATION ROLE... | list | cancel ID";
     let path = schedule_path(&cfg);
     let mut sched = schedule::Schedule::load(&path)
         .with_context(|| format!("could not load schedule from {}", path.display()))?;
@@ -2026,11 +2068,9 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
             }
             Ok(())
         }
-        [sub, did, raw_duration, role @ ..] if sub == "add" && !role.is_empty() => {
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
+        [sub, member, raw_duration, role @ ..] if sub == "add" && !role.is_empty() => {
             let seconds = duration::parse_duration(raw_duration)?;
+            let did = &mod_member(&client, &cfg.bsky_api, member).await?;
             let role_name = role.join(" ");
             let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
             let role_key = grant::find_role_key(&roles, &role_name)?;
@@ -2588,7 +2628,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
     .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [DID] --yes";
+    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [MEMBER] --yes";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
@@ -2671,13 +2711,11 @@ async fn levels_command(args: &[String]) -> Result<()> {
             if targets.len() > 1 {
                 bail!("{usage}");
             }
-            let did = targets.first().map(|d| d.as_str());
-            if did.is_some_and(|d| !d.starts_with("did:")) {
-                bail!(
-                    "levels reset takes a member DID, got \"{}\"",
-                    did.unwrap_or_default()
-                );
-            }
+            let did = match targets.first() {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let did = did.as_deref();
             let who = did
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "every member".to_string());
@@ -2977,7 +3015,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--birthday-channel CHANNEL] [--birthday-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--birthday-channel CHANNEL] [--birthday-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member MEMBER]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member MEMBER]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
             let [_, role, list, flags @ ..] = args else {
                 bail!("{usage}")
             };
@@ -3083,7 +3121,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.automod_ignore_channels.push(channel);
                         }
                     }
-                    ("--automod-ignore-member", Some(did)) => {
+                    ("--automod-ignore-member", Some(member)) => {
+                        let did = mod_member(&client, &cfg.bsky_api, &member).await?;
                         if !stored.automod_ignore_members.contains(&did) {
                             stored.automod_ignore_members.push(did);
                         }
@@ -3103,7 +3142,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.log_ignore_channels.push(channel);
                         }
                     }
-                    ("--log-ignore-member", Some(did)) => {
+                    ("--log-ignore-member", Some(member)) => {
+                        let did = mod_member(&client, &cfg.bsky_api, &member).await?;
                         if !stored.log_ignore_members.contains(&did) {
                             stored.log_ignore_members.push(did);
                         }
@@ -3332,6 +3372,7 @@ struct Bot {
     role_names: HashMap<String, String>,
     list_uri: String,
     bsky_api: String,
+    plc_url: String,
     /// Custom `!name` replies, read when clyde starts.
     commands: Vec<settings::Command>,
     /// Keyword triggers, read when clyde starts.
@@ -3496,6 +3537,13 @@ fn messages_path(cfg: &Config) -> std::path::PathBuf {
 }
 
 impl Bot {
+    fn lookup(&self) -> welcome::Lookup<'_> {
+        welcome::Lookup {
+            bsky_api: &self.bsky_api,
+            plc_url: &self.plc_url,
+        }
+    }
+
     fn role_label(&self, rkey: &str) -> String {
         self.role_names
             .get(rkey)
@@ -4229,7 +4277,12 @@ async fn run_due_birthdays(bot: &mut Bot) {
             log(&format!("could not record a birthday for {did}: {e}"));
             continue;
         }
-        let (body, facets) = birthdays::message(bot.birthday_message.as_deref(), &bot.space, &did);
+        let template = bot
+            .birthday_message
+            .as_deref()
+            .unwrap_or(birthdays::DEFAULT_MESSAGE);
+        let name = welcome::member_name(&bot.client, bot.lookup(), Some(template), &did).await;
+        let (body, facets) = birthdays::message(Some(template), &bot.space, &did, &name);
         match colibri::post_message_with_facets(&bot.client, &bot.session, &channel, &body, &facets)
             .await
         {
@@ -4734,6 +4787,7 @@ struct CommandState<'a> {
     space: &'a str,
     channel_names: &'a HashMap<String, String>,
     welcome_message: Option<&'a str>,
+    lookup: welcome::Lookup<'a>,
     commands: &'a [settings::Command],
     triggers: &'a [settings::Trigger],
     levels_enabled: bool,
@@ -4822,8 +4876,11 @@ async fn render_command_reply(
             Err(e) => log(&format!("could not read channels for a reply: {e}")),
         }
     }
+    let author_name =
+        welcome::member_name(state.client, state.lookup, Some(template), author).await;
     let ctx = commands::ReplyContext {
         author,
+        author_name: &author_name,
         space: state.space,
         channel,
         channel_name: state.channel_names.get(channel).map(String::as_str),
@@ -4903,6 +4960,14 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
     }
 }
 
+/// The DID of a member named in a chat command by handle or DID.
+async fn named_member(state: &CommandState<'_>, member: &str) -> Result<String> {
+    let lookup = bluesky::member_did(state.client, state.lookup.bsky_api, member);
+    tokio::time::timeout(welcome::HANDLE_LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_| anyhow!("looking up {member} took too long"))?
+}
+
 async fn run_utility_command(
     state: &CommandState<'_>,
     author: &str,
@@ -4917,10 +4982,15 @@ async fn run_utility_command(
             option_env!("CLYDE_COMMIT"),
         )),
         Cmd::TestGreet { target } => {
-            let did = target.as_deref().unwrap_or(author);
+            if target.as_deref().is_some_and(|t| !utility::is_member(t)) {
+                return Ok("Usage: !testgreet [MEMBER]".into());
+            }
+            let did = &named_member(state, target.as_deref().unwrap_or(author)).await?;
+            let name =
+                welcome::member_name(state.client, state.lookup, state.welcome_message, did).await;
             Ok(format!(
                 "Test welcome: {}",
-                welcome::preview(state.space, state.welcome_message, did)
+                welcome::preview(state.space, state.welcome_message, did, &name)
             ))
         }
         Cmd::Roles => {
@@ -4928,12 +4998,16 @@ async fn run_utility_command(
             Ok(utility::format_roles(&roles))
         }
         Cmd::MemberInfo { target } => {
-            let did = target.as_deref().unwrap_or(author);
+            if target.as_deref().is_some_and(|t| !utility::is_member(t)) {
+                return Ok("Usage: !userinfo [MEMBER]".into());
+            }
+            let shown = target.as_deref().unwrap_or(author);
+            let did = &named_member(state, shown).await?;
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
-            Ok(match members.iter().find(|m| m.did == did) {
-                Some(member) => utility::format_member_info(did, &member.roles, &roles),
-                None => format!("{did} is not a member of this space."),
+            Ok(match members.iter().find(|m| m.did == *did) {
+                Some(member) => utility::format_member_info(shown, &member.roles, &roles),
+                None => format!("{shown} is not a member of this space."),
             })
         }
         Cmd::SpaceInfo => {
@@ -4951,12 +5025,14 @@ async fn run_utility_command(
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             match target {
                 None => Ok(utility::format_roles(&roles)),
-                Some(did) => {
+                Some(shown) if !utility::is_member(&shown) => Ok(utility::ROLE_USAGE.into()),
+                Some(shown) => {
+                    let did = named_member(state, &shown).await?;
                     let members =
                         colibri::list_members(state.client, state.session, state.space).await?;
                     Ok(match members.iter().find(|m| m.did == did) {
-                        Some(member) => utility::format_member_info(&did, &member.roles, &roles),
-                        None => format!("{did} is not a member of this space."),
+                        Some(member) => utility::format_member_info(&shown, &member.roles, &roles),
+                        None => format!("{shown} is not a member of this space."),
                     })
                 }
             }
@@ -4966,13 +5042,15 @@ async fn run_utility_command(
             target,
             roles,
         } => {
+            let shown = target;
             let all_roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
             let Some(caller) = members.iter().find(|m| m.did == author) else {
                 return Ok("You are not a member of this space.".into());
             };
+            let target = named_member(state, &shown).await?;
             let Some(target_member) = members.iter().find(|m| m.did == target) else {
-                return Ok(format!("{target} is not a member of this space."));
+                return Ok(format!("{shown} is not a member of this space."));
             };
             let resolved = match utility::resolve_roles(&all_roles, &roles) {
                 Ok(resolved) => resolved,
@@ -4995,7 +5073,7 @@ async fn run_utility_command(
                 Err(e) => return Ok(e),
             };
             if plan.added.is_empty() && plan.removed.is_empty() {
-                return Ok(format!("No role changes needed for {target}."));
+                return Ok(format!("No role changes needed for {shown}."));
             }
             let summary = utility::format_role_change(&plan);
             match colibri::set_member_roles(
@@ -5007,11 +5085,11 @@ async fn run_utility_command(
             )
             .await
             {
-                Ok(Write::Applied) => Ok(format!("Updated roles for {target}: {summary}")),
+                Ok(Write::Applied) => Ok(format!("Updated roles for {shown}: {summary}")),
                 Ok(Write::DryRun) => Ok(format!(
-                    "[dry run] Would update roles for {target}: {summary}"
+                    "[dry run] Would update roles for {shown}: {summary}"
                 )),
-                Err(e) => Ok(format!("Could not update roles for {target}: {e}")),
+                Err(e) => Ok(format!("Could not update roles for {shown}: {e}")),
             }
         }
         Cmd::RoleUsage => Ok(utility::ROLE_USAGE.into()),
@@ -5019,11 +5097,17 @@ async fn run_utility_command(
             if !state.levels_enabled {
                 return Ok("Levels are disabled in this space.".into());
             }
-            let did = target.as_deref().unwrap_or(author);
-            if !did.starts_with("did:") {
-                return Ok("Rank usage: !rank [DID]".into());
+            let member = target.as_deref().unwrap_or(author);
+            if !utility::is_member(member) {
+                return Ok("Rank usage: !rank [MEMBER]".into());
             }
-            Ok(levels::rank_reply(state.levels_store, state.space, did))
+            let did = named_member(state, member).await?;
+            Ok(levels::rank_reply(
+                state.levels_store,
+                state.space,
+                &did,
+                member,
+            ))
         }
         Cmd::Leaderboard => {
             if !state.levels_enabled {
@@ -5358,6 +5442,7 @@ async fn run_space(cfg: Config) -> Result<()> {
         role_names,
         list_uri,
         bsky_api: cfg.bsky_api.clone(),
+        plc_url: cfg.plc_url.clone(),
         commands,
         triggers,
         channels,
@@ -5596,6 +5681,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             client: &bot.client,
                             session: &bot.session,
                             space: &bot.space,
+                            lookup: bot.lookup(),
                             channel_names: &bot.channel_names,
                             welcome_message: bot.welcome_message.as_deref(),
                             commands: &bot.commands,

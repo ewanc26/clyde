@@ -5,8 +5,9 @@
 
 use crate::colibri::Role;
 use crate::settings::Command;
+use atrium_api::types::string::Handle;
 
-pub const ROLE_USAGE: &str = "Usage: !role add|remove DID ROLE... | !role list [DID]";
+pub const ROLE_USAGE: &str = "Usage: !role add|remove MEMBER ROLE... | !role list [MEMBER]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleAction {
@@ -85,6 +86,11 @@ fn is_did(value: &str) -> bool {
     value.starts_with("did:") && value.len() > 4
 }
 
+/// Whether a command argument names a member: a DID, or a handle with or without `@`.
+pub fn is_member(value: &str) -> bool {
+    is_did(value) || Handle::new(value.strip_prefix('@').unwrap_or(value).to_string()).is_ok()
+}
+
 fn parse_role(after: &str) -> UtilityCommand {
     let Some((sub, rest)) = split_first_word(after) else {
         return UtilityCommand::RoleUsage;
@@ -97,7 +103,7 @@ fn parse_role(after: &str) -> UtilityCommand {
             let Some((target, roles_text)) = split_first_word(rest.trim_start()) else {
                 return UtilityCommand::RoleUsage;
             };
-            if !is_did(target) {
+            if !is_member(target) {
                 return UtilityCommand::RoleUsage;
             }
             let roles = split_role_args(roles_text);
@@ -165,7 +171,7 @@ pub fn source_text(version: &str, commit: Option<&str>) -> String {
 /// Built-in commands plus the space's custom commands, for `!help`.
 pub fn help_text(commands: &[Command]) -> String {
     let mut lines = vec![
-        "Built-ins: !ping, !help, !userinfo [DID], !roles, !spaceinfo, !testgreet [DID], !role add|remove DID ROLE..., !role list [DID], !rank [DID], !leaderboard, !source".to_string(),
+        "Built-ins: !ping, !help, !userinfo [MEMBER], !roles, !spaceinfo, !testgreet [MEMBER], !role add|remove MEMBER ROLE..., !role list [MEMBER], !rank [MEMBER], !leaderboard, !source".to_string(),
     ];
     if commands.is_empty() {
         lines.push("No custom commands are set for this space.".into());
@@ -738,5 +744,24 @@ mod tests {
         assert!(with.contains("https://github.com/ewanc26/clyde/tree/abc123def456"));
         let without = source_text("0.1.0", None);
         assert!(without.ends_with("Source: https://github.com/ewanc26/clyde"));
+    }
+
+    #[test]
+    fn members_are_named_by_handle_or_did() {
+        for value in ["did:plc:abc", "ada.test", "@ada.test"] {
+            assert!(is_member(value), "{value}");
+        }
+        for value in ["did:", "ada", "@", "Moderator"] {
+            assert!(!is_member(value), "{value}");
+        }
+        assert_eq!(
+            parse("!role add @ada.test Helper"),
+            Some(UtilityCommand::RoleChange {
+                action: RoleAction::Add,
+                target: "@ada.test".into(),
+                roles: vec!["Helper".into()],
+            })
+        );
+        assert_eq!(parse("!role add Helper"), Some(UtilityCommand::RoleUsage));
     }
 }

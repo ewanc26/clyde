@@ -1199,7 +1199,7 @@ mod tests {
         let http = reqwest::Client::new();
         // Points nowhere: a dry run must not connect.
         let s = Session {
-            jwt: "t".into(),
+            client: None,
             did: "did:plc:bot".into(),
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),

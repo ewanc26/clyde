@@ -289,10 +289,12 @@ async fn listen_url(
     ca_file: Option<&str>,
 ) -> Result<()> {
     let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-    let (socket, _) =
-        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
-            .await
-            .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
+    let handshake =
+        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector));
+    let (socket, _) = tokio::time::timeout(crate::atp::REQUEST_TIMEOUT, handshake)
+        .await
+        .map_err(|_| anyhow!("jetstream connect timed out"))?
+        .map_err(|e| anyhow!("jetstream connect failed: {e}"))?;
     let (_writer, mut reader) = socket.split();
 
     while let Some(frame) = reader.next().await {

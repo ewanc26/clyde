@@ -3,6 +3,7 @@
 
 pub mod announce;
 pub mod announced;
+pub mod atp;
 pub mod automod;
 pub mod avatar;
 pub mod birthdays;

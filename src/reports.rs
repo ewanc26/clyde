@@ -170,7 +170,7 @@ mod tests {
     async fn send_honours_dry_run_and_missing_channel() {
         let http = reqwest::Client::new();
         let s = Session {
-            jwt: "t".into(),
+            client: None,
             did: "did:plc:bot".into(),
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
