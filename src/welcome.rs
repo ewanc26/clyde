@@ -3,8 +3,15 @@
 
 use crate::colibri::{self, Session, Write};
 use crate::settings::SpaceSettings;
-use crate::template;
+use crate::{bluesky, template};
 use anyhow::Result;
+use std::time::Duration;
+
+/// What a greeting calls a member whose handle cannot be found. Never their DID.
+pub const UNKNOWN_MEMBER: &str = "a member";
+
+/// How long a greeting waits for a handle before going ahead without one.
+const HANDLE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The greeting posted for a new member when no custom template is set.
 pub fn welcome_text() -> &'static str {
@@ -14,13 +21,32 @@ pub fn welcome_text() -> &'static str {
 /// The farewell posted when a member leaves and no custom template is set.
 pub const DEFAULT_FAREWELL: &str = "👋 {user} left the space.";
 
+/// The name to give `template` for a member: their handle, looked up only when
+/// the template can use it. Falls back to [`UNKNOWN_MEMBER`].
+pub async fn member_name(
+    http: &reqwest::Client,
+    bsky_api: &str,
+    template: Option<&str>,
+    did: &str,
+) -> String {
+    let wanted = template.is_some_and(|t| t.contains("user") || t.contains("mention"));
+    if wanted {
+        let lookup = bluesky::handle_of(http, bsky_api, did);
+        if let Ok(Some(handle)) = tokio::time::timeout(HANDLE_LOOKUP_TIMEOUT, lookup).await {
+            return handle;
+        }
+    }
+    UNKNOWN_MEMBER.to_string()
+}
+
 /// Renders a greeting template with the variables available in this context.
-pub fn render(template: &str, space: &str, did: &str) -> String {
+/// `{user}` and `{mention}` are `name`; only `{did}` is the DID.
+pub fn render(template: &str, space: &str, did: &str, name: &str) -> String {
     template::render(
         template,
         &[
-            ("user", did),
-            ("mention", did),
+            ("user", name),
+            ("mention", name),
             ("did", did),
             ("space", space),
             ("server", space),
@@ -29,33 +55,44 @@ pub fn render(template: &str, space: &str, did: &str) -> String {
 }
 
 /// The welcome message for a member, custom template or the default.
-pub fn welcome_for(settings: &SpaceSettings, did: &str) -> String {
-    preview(&settings.space, settings.welcome_message.as_deref(), did)
+pub fn welcome_for(settings: &SpaceSettings, did: &str, name: &str) -> String {
+    preview(
+        &settings.space,
+        settings.welcome_message.as_deref(),
+        did,
+        name,
+    )
 }
 
 /// Renders a welcome preview for `!testgreet` without posting to the welcome channel.
-pub fn preview(space: &str, welcome_message: Option<&str>, did: &str) -> String {
+pub fn preview(space: &str, welcome_message: Option<&str>, did: &str, name: &str) -> String {
     match welcome_message {
-        Some(custom) => render(custom, space, did),
+        Some(custom) => render(custom, space, did, name),
         None => welcome_text().to_string(),
     }
 }
 
 /// The farewell message for a member, custom template or the default.
-pub fn farewell_for(settings: &SpaceSettings, did: &str) -> String {
-    let custom = settings
+pub fn farewell_for(settings: &SpaceSettings, did: &str, name: &str) -> String {
+    render(farewell_template(settings), &settings.space, did, name)
+}
+
+fn farewell_template(settings: &SpaceSettings) -> &str {
+    settings
         .farewell_message
         .as_deref()
-        .unwrap_or(DEFAULT_FAREWELL);
-    render(custom, &settings.space, did)
+        .unwrap_or(DEFAULT_FAREWELL)
 }
 
 pub const DEFAULT_BAN: &str = "🔨 {user} was banned.";
 
 /// The message for a ban: the custom ban message, or the default.
-pub fn ban_for(settings: &SpaceSettings, did: &str) -> String {
-    let custom = settings.ban_message.as_deref().unwrap_or(DEFAULT_BAN);
-    render(custom, &settings.space, did)
+pub fn ban_for(settings: &SpaceSettings, did: &str, name: &str) -> String {
+    render(ban_template(settings), &settings.space, did, name)
+}
+
+fn ban_template(settings: &SpaceSettings) -> &str {
+    settings.ban_message.as_deref().unwrap_or(DEFAULT_BAN)
 }
 
 /// Posts the ban message to the farewell channel. `None` means there is no farewell channel.
@@ -63,13 +100,16 @@ pub async fn announce_ban(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
+    bsky_api: &str,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.farewell_channel else {
         return Ok(None);
     };
+    let name = member_name(http, bsky_api, Some(ban_template(settings)), did).await;
+    let text = ban_for(settings, did, &name);
     Ok(Some(
-        colibri::post_message(http, session, channel, &ban_for(settings, did)).await?,
+        colibri::post_message(http, session, channel, &text).await?,
     ))
 }
 
@@ -78,13 +118,16 @@ pub async fn welcome(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
+    bsky_api: &str,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.welcome_channel else {
         return Ok(None);
     };
+    let name = member_name(http, bsky_api, settings.welcome_message.as_deref(), did).await;
+    let text = welcome_for(settings, did, &name);
     Ok(Some(
-        colibri::post_message(http, session, channel, &welcome_for(settings, did)).await?,
+        colibri::post_message(http, session, channel, &text).await?,
     ))
 }
 
@@ -93,13 +136,16 @@ pub async fn farewell(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
+    bsky_api: &str,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.farewell_channel else {
         return Ok(None);
     };
+    let name = member_name(http, bsky_api, Some(farewell_template(settings)), did).await;
+    let text = farewell_for(settings, did, &name);
     Ok(Some(
-        colibri::post_message(http, session, channel, &farewell_for(settings, did)).await?,
+        colibri::post_message(http, session, channel, &text).await?,
     ))
 }
 
@@ -108,9 +154,9 @@ mod tests {
     #[test]
     fn ban_message_uses_the_custom_text_or_the_default() {
         let mut s = settings();
-        assert_eq!(ban_for(&s, "did:plc:x"), "🔨 did:plc:x was banned.");
+        assert_eq!(ban_for(&s, "did:plc:x", "x.test"), "🔨 x.test was banned.");
         s.ban_message = Some("Removed: {user}".into());
-        assert_eq!(ban_for(&s, "did:plc:x"), "Removed: did:plc:x");
+        assert_eq!(ban_for(&s, "did:plc:x", "x.test"), "Removed: x.test");
     }
 
     use super::*;
@@ -193,30 +239,38 @@ mod tests {
         let mut s = settings();
         s.welcome_message = Some("Welcome {user} to {space}!".into());
         assert_eq!(
-            welcome_for(&s, "did:plc:a"),
-            "Welcome did:plc:a to did:plc:space!"
+            welcome_for(&s, "did:plc:a", "a.test"),
+            "Welcome a.test to did:plc:space!"
         );
         s.farewell_message = Some("Bye {mention}".into());
-        assert_eq!(farewell_for(&s, "did:plc:a"), "Bye did:plc:a");
+        assert_eq!(farewell_for(&s, "did:plc:a", "a.test"), "Bye a.test");
     }
 
     #[test]
     fn defaults_apply_without_custom_templates() {
         let s = settings();
-        assert_eq!(welcome_for(&s, "did:plc:a"), welcome_text());
+        assert_eq!(welcome_for(&s, "did:plc:a", "a.test"), welcome_text());
         assert_eq!(
-            farewell_for(&s, "did:plc:a"),
-            "👋 did:plc:a left the space."
+            farewell_for(&s, "did:plc:a", "a.test"),
+            "👋 a.test left the space."
         );
     }
 
     #[test]
     fn preview_renders_custom_templates_or_the_default() {
         assert_eq!(
-            preview("did:plc:s", Some("Hi {user} in {space}"), "did:plc:a"),
-            "Hi did:plc:a in did:plc:s"
+            preview(
+                "did:plc:s",
+                Some("Hi {user} ({did}) in {space}"),
+                "did:plc:a",
+                "a.test"
+            ),
+            "Hi a.test (did:plc:a) in did:plc:s"
         );
-        assert_eq!(preview("did:plc:s", None, "did:plc:a"), welcome_text());
+        assert_eq!(
+            preview("did:plc:s", None, "did:plc:a", "a.test"),
+            welcome_text()
+        );
     }
 
     #[tokio::test]
@@ -230,7 +284,9 @@ mod tests {
             dry_run: true,
         };
         assert_eq!(
-            farewell(&http, &s, &settings(), "did:plc:a").await.unwrap(),
+            farewell(&http, &s, &settings(), NO_API, "did:plc:a")
+                .await
+                .unwrap(),
             None
         );
     }
@@ -251,12 +307,69 @@ mod tests {
         cfg.farewell_channel =
             Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into());
         assert_eq!(
-            welcome(&http, &s, &cfg, "did:plc:a").await.unwrap(),
+            welcome(&http, &s, &cfg, NO_API, "did:plc:a").await.unwrap(),
             Some(Write::DryRun)
         );
         assert_eq!(
-            farewell(&http, &s, &cfg, "did:plc:a").await.unwrap(),
+            farewell(&http, &s, &cfg, NO_API, "did:plc:a")
+                .await
+                .unwrap(),
             Some(Write::DryRun)
         );
+    }
+
+    use crate::atp::test_support::{read_request_target, write_response};
+
+    /// An address nothing listens on, so a lookup fails at once.
+    const NO_API: &str = "http://127.0.0.1:1";
+
+    /// A one-shot public AppView that answers `getProfile` with `body`.
+    async fn profile_server(status: &'static str, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request_target(&mut socket).await;
+            write_response(&mut socket, status, body).await;
+        });
+        base
+    }
+
+    async fn name(status: &'static str, body: &'static str) -> String {
+        let api = profile_server(status, body).await;
+        member_name(
+            &reqwest::Client::new(),
+            &api,
+            Some("Hi {user}"),
+            "did:plc:a",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_member_is_named_by_handle_and_never_by_did() {
+        let found = r#"{"did":"did:plc:a","handle":"a.test"}"#;
+        assert_eq!(name("200 OK", found).await, "a.test");
+        let invalid = r#"{"did":"did:plc:a","handle":"handle.invalid"}"#;
+        assert_eq!(name("200 OK", invalid).await, UNKNOWN_MEMBER);
+        let odd = r#"{"did":"did:plc:a","handle":"did:plc:a"}"#;
+        assert_eq!(name("200 OK", odd).await, UNKNOWN_MEMBER);
+        let missing = r#"{"error":"InvalidRequest"}"#;
+        assert_eq!(name("400 Bad Request", missing).await, UNKNOWN_MEMBER);
+    }
+
+    #[tokio::test]
+    async fn a_template_without_the_member_looks_nothing_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        member_name(
+            &reqwest::Client::new(),
+            &api,
+            Some("Welcome to {space}!"),
+            "did:plc:a",
+        )
+        .await;
+        let wait = tokio::time::timeout(Duration::from_millis(200), listener.accept());
+        assert!(wait.await.is_err(), "no lookup expected");
     }
 }
