@@ -358,38 +358,79 @@ pub async fn public_query<T: DeserializeOwned>(
     decoded.with_context(|| format!("{nsid} returned an unexpected reply"))
 }
 
-/// The PDS listed in a `did:plc` account's document, resolved through atrium-identity.
+/// The PDS listed in an account's DID document, resolved through atrium-identity.
 ///
-/// Only the PLC directory is contacted: `did:web` is refused, so a configured
-/// DID never sends the caller to an arbitrary host. `plc_url` must be the
-/// directory's address with no path, such as `https://plc.directory`.
-/// `http` carries any custom CA roots.
+/// A `did:plc` document comes from the directory at `plc_url`, which must be an
+/// address with no path, such as `https://plc.directory`. A `did:web` document
+/// comes from the DID's own host, over HTTPS. `http` carries any custom CA roots.
 pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
-    if !did.starts_with("did:plc:") {
-        bail!("Only did:plc accounts can sign in here, not {did}");
-    }
-    let origin = plc_origin(plc_url)?;
+    let transport = ReqwestClientBuilder::new(plc_url)
+        .client(http.clone())
+        .build();
+    pds_with(transport, did, plc_url).await
+}
+
+/// [`pds_for`] over any transport.
+async fn pds_with<T>(transport: T, did: &str, plc_url: &str) -> Result<String>
+where
+    T: HttpClient + Send + Sync + 'static,
+{
+    let web = did.starts_with("did:web:");
+    let origin = if let Some(host) = did.strip_prefix("did:web:") {
+        // The host becomes part of a URL, so nothing but a hostname will do.
+        if !is_hostname(host) {
+            bail!("{did} is not a did:web hostname");
+        }
+        String::new()
+    } else if did.starts_with("did:plc:") {
+        plc_origin(plc_url)?
+    } else {
+        bail!("Only did:plc and did:web accounts can sign in, not {did}");
+    };
     let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
     let resolver = CommonDidResolver::new(CommonDidResolverConfig {
-        plc_directory_url: origin.clone(),
-        http_client: Arc::new(
-            ReqwestClientBuilder::new(&origin)
-                .client(http.clone())
-                .build(),
-        ),
+        plc_directory_url: origin,
+        http_client: Arc::new(transport),
     });
     let document = resolver
         .resolve(&did)
         .await
         .with_context(|| format!("Could not read the DID document for {}", did.as_str()))?;
-    document
+    // The password goes to the PDS this names, so it must be this account's.
+    if document.id != did.as_str() {
+        bail!(
+            "The DID document for {} is for {}",
+            did.as_str(),
+            document.id
+        );
+    }
+    let pds = document
         .service
         .as_deref()
         .unwrap_or_default()
         .iter()
         .find(|service| service.r#type == "AtprotoPersonalDataServer")
         .map(|service| service.service_endpoint.clone())
-        .ok_or_else(|| anyhow!("No PDS listed for {}", did.as_str()))
+        .ok_or_else(|| anyhow!("No PDS listed for {}", did.as_str()))?;
+    if web && !pds.starts_with("https://") {
+        bail!(
+            "The PDS for {} is not an https address: {pds}",
+            did.as_str()
+        );
+    }
+    Ok(pds)
+}
+
+/// A dotted DNS name: no port, path, user or IP address.
+fn is_hostname(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() > 1
+        && labels.iter().all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        && labels
+            .last()
+            .is_some_and(|tld| tld.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 /// The directory's origin. atrium-identity replaces any path on the directory
@@ -726,17 +767,74 @@ mod tests {
         assert_eq!(pds, "https://pds.example");
     }
 
+    /// Answers every request with one document, and records where it was sent.
+    struct FakeWeb {
+        document: Value,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl HttpClient for FakeWeb {
+        async fn send_http(
+            &self,
+            request: Request<Vec<u8>>,
+        ) -> std::result::Result<
+            Response<Vec<u8>>,
+            Box<dyn std::error::Error + Send + Sync + 'static>,
+        > {
+            self.seen.lock().unwrap().push(request.uri().to_string());
+            Ok(Response::builder()
+                .status(200)
+                .body(self.document.to_string().into_bytes())?)
+        }
+    }
+
+    async fn web_pds(did: &str, id: &str, endpoint: &str) -> (Result<String>, Vec<String>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let web = FakeWeb {
+            document: json!({"id": id, "service": [{
+                "id": "#atproto_pds",
+                "type": "AtprotoPersonalDataServer",
+                "serviceEndpoint": endpoint,
+            }]}),
+            seen: seen.clone(),
+        };
+        let pds = pds_with(web, did, "https://plc.directory").await;
+        let seen = seen.lock().unwrap().clone();
+        (pds, seen)
+    }
+
     #[tokio::test]
-    async fn did_web_accounts_are_refused_without_a_request() {
-        let err = pds_for(
-            &reqwest::Client::new(),
-            "did:web:example.org",
-            "https://plc.directory",
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("Only did:plc"), "{err}");
+    async fn a_did_web_document_comes_from_its_own_host() {
+        let did = "did:web:example.org";
+        let (pds, seen) = web_pds(did, did, "https://pds.example").await;
+        assert_eq!(pds.unwrap(), "https://pds.example");
+        assert_eq!(seen, ["https://example.org/.well-known/did.json"]);
+    }
+
+    #[tokio::test]
+    async fn a_document_for_another_did_or_a_plain_http_pds_is_refused() {
+        let did = "did:web:example.org";
+        let (pds, _) = web_pds(did, "did:web:other.example", "https://pds.example").await;
+        assert!(pds.unwrap_err().to_string().contains("is for"));
+        let (pds, _) = web_pds(did, did, "http://pds.example").await;
+        assert!(pds.unwrap_err().to_string().contains("not an https"));
+    }
+
+    #[tokio::test]
+    async fn only_a_hostname_did_web_is_ever_requested() {
+        for bad in [
+            "did:web:localhost",
+            "did:web:127.0.0.1",
+            "did:web:example.org%3A8080",
+            "did:web:example.org:users:a",
+            "did:web:example.org/path",
+            "did:web:user@example.org",
+            "did:key:z6Mk",
+        ] {
+            let (pds, seen) = web_pds(bad, bad, "https://pds.example").await;
+            assert!(pds.is_err(), "{bad}");
+            assert!(seen.is_empty(), "{bad} sent {seen:?}");
+        }
     }
 
     #[tokio::test]
