@@ -367,12 +367,14 @@ async fn log_to_channel(
 /// Posts a welcome message if the space has a welcome channel set.
 async fn welcome_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
-        Ok(Some(stored)) => match welcome::welcome(&bot.client, &bot.session, &stored, did).await {
-            Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
-            Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
-            Ok(None) => {}
-            Err(e) => log(&format!("could not welcome {did}: {e}")),
-        },
+        Ok(Some(stored)) => {
+            match welcome::welcome(&bot.client, &bot.session, &stored, &bot.bsky_api, did).await {
+                Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
+                Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
+                Ok(None) => {}
+                Err(e) => log(&format!("could not welcome {did}: {e}")),
+            }
+        }
         Ok(None) => {}
         Err(e) => log(&format!("could not read settings for the welcome: {e}")),
     }
@@ -384,7 +386,9 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
         .insert(did.to_string(), std::time::Instant::now());
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::announce_ban(&bot.client, &bot.session, &stored, did).await {
+            match welcome::announce_ban(&bot.client, &bot.session, &stored, &bot.bsky_api, did)
+                .await
+            {
                 Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
                 Ok(Some(Write::DryRun)) => {
                     log(&format!("[dry run] would post the ban message for {did}"))
@@ -402,7 +406,7 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
 async fn farewell_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::farewell(&bot.client, &bot.session, &stored, did).await {
+            match welcome::farewell(&bot.client, &bot.session, &stored, &bot.bsky_api, did).await {
                 Ok(Some(Write::Applied)) => log(&format!("said goodbye to {did}")),
                 Ok(Some(Write::DryRun)) => log(&format!("[dry run] would say goodbye to {did}")),
                 Ok(None) => {}
@@ -1224,6 +1228,7 @@ async fn automod_listen() -> Result<()> {
                             client: &client,
                             session: &session,
                             space: &cfg.space_did,
+                            bsky_api: &cfg.bsky_api,
                             channel_names: &channel_names,
                             welcome_message: welcome_message.as_deref(),
                             commands: &commands,
@@ -4734,6 +4739,7 @@ struct CommandState<'a> {
     space: &'a str,
     channel_names: &'a HashMap<String, String>,
     welcome_message: Option<&'a str>,
+    bsky_api: &'a str,
     commands: &'a [settings::Command],
     triggers: &'a [settings::Trigger],
     levels_enabled: bool,
@@ -4918,9 +4924,12 @@ async fn run_utility_command(
         )),
         Cmd::TestGreet { target } => {
             let did = target.as_deref().unwrap_or(author);
+            let name =
+                welcome::member_name(state.client, state.bsky_api, state.welcome_message, did)
+                    .await;
             Ok(format!(
                 "Test welcome: {}",
-                welcome::preview(state.space, state.welcome_message, did)
+                welcome::preview(state.space, state.welcome_message, did, &name)
             ))
         }
         Cmd::Roles => {
@@ -5596,6 +5605,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             client: &bot.client,
                             session: &bot.session,
                             space: &bot.space,
+                            bsky_api: &bot.bsky_api,
                             channel_names: &bot.channel_names,
                             welcome_message: bot.welcome_message.as_deref(),
                             commands: &bot.commands,

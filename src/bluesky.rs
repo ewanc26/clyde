@@ -4,6 +4,7 @@ use crate::atp::public_query;
 use anyhow::{bail, Context, Result};
 use atrium_api::app::bsky::{actor::get_profile, graph::get_list};
 use atrium_api::com::atproto::identity::resolve_handle;
+use atrium_api::types::string::Handle;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -142,6 +143,12 @@ pub async fn lookup_account(
     .await
     .with_context(|| format!("Could not read the profile of {identifier}"))?;
     Ok((profile.did, profile.handle))
+}
+
+/// The account's handle, or `None` when it has no usable one.
+pub async fn handle_of(http: &reqwest::Client, api: &str, did: &str) -> Option<String> {
+    let (_, handle) = lookup_account(http, api, did).await.ok()?;
+    (handle != "handle.invalid" && Handle::new(handle.clone()).is_ok()).then_some(handle)
 }
 
 #[cfg(test)]
