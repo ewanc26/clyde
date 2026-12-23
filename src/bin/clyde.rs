@@ -1858,7 +1858,7 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `clyde temprole add DID DURATION ROLE... | list | cancel ID`.
+/// `clyde temprole add MEMBER DURATION ROLE... | list | cancel ID`.
 /// `clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]`: adds or
 /// removes one role for every member (or every member holding `--has`). Without
 /// `--yes` it only prints the plan. A failure on one member is logged and the run
@@ -2023,7 +2023,7 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde temprole add DID DURATION ROLE... | list | cancel ID";
+    let usage = "usage: clyde temprole add MEMBER DURATION ROLE... | list | cancel ID";
     let path = schedule_path(&cfg);
     let mut sched = schedule::Schedule::load(&path)
         .with_context(|| format!("could not load schedule from {}", path.display()))?;
@@ -2068,11 +2068,9 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
             }
             Ok(())
         }
-        [sub, did, raw_duration, role @ ..] if sub == "add" && !role.is_empty() => {
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
+        [sub, member, raw_duration, role @ ..] if sub == "add" && !role.is_empty() => {
             let seconds = duration::parse_duration(raw_duration)?;
+            let did = &mod_member(&client, &cfg.bsky_api, member).await?;
             let role_name = role.join(" ");
             let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
             let role_key = grant::find_role_key(&roles, &role_name)?;
@@ -2630,7 +2628,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
     .await?;
     session.appview_did = cfg.appview_did.clone();
     session.dry_run = cfg.dry_run;
-    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [DID] --yes";
+    let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [MEMBER] --yes";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
     };
@@ -2713,13 +2711,11 @@ async fn levels_command(args: &[String]) -> Result<()> {
             if targets.len() > 1 {
                 bail!("{usage}");
             }
-            let did = targets.first().map(|d| d.as_str());
-            if did.is_some_and(|d| !d.starts_with("did:")) {
-                bail!(
-                    "levels reset takes a member DID, got \"{}\"",
-                    did.unwrap_or_default()
-                );
-            }
+            let did = match targets.first() {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let did = did.as_deref();
             let who = did
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "every member".to_string());
@@ -3019,7 +3015,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
             None => log("no settings stored for this space"),
         },
         Some("set") => {
-            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--birthday-channel CHANNEL] [--birthday-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member DID]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member DID]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
+            let usage = "usage: clyde settings set ROLE LIST_AT_URI [--announce CHANNEL] [--welcome CHANNEL] [--welcome-message TEXT] [--farewell CHANNEL] [--farewell-message TEXT] [--ban-message TEXT] [--birthday-channel CHANNEL] [--birthday-message TEXT] [--log CHANNEL] [--log-message-channel CHANNEL] [--log-member-channel CHANNEL] [--log-join-channel CHANNEL] [--log-server-channel CHANNEL] [--log-ignore-channel CHANNEL]... [--log-ignore-member MEMBER]... [--log-ignore-prefix PREFIX]... [--log-messages true|false] [--automod-ignore-channel CHANNEL]... [--automod-ignore-member MEMBER]... [--automod-ignore-role NAME]... [--automod-ignore-moderators true|false] [--warn-threshold N] [--warn-action kick|ban|tempban] [--warn-tempban DURATION] [--warn-window DURATION] [--automod-caps true|false] [--spam-max N] [--spam-window-secs N] [--automod-links true|false] [--automod-duplicates N] [--automod-mentions N] [--join-role NAME]... [--sticky-roles true|false] [--sticky-blacklist NAME]... [--automod-action log|hide|warn|kick|ban] [--automod-word WORD]... [--suggestions CHANNEL] [--suggestions-log CHANNEL] [--suggestions-anonymous true|false] [--reports CHANNEL] [--starboard CHANNEL] [--starboard-emoji EMOJI] [--starboard-threshold N] [--levels true|false] [--levels-xp-min N] [--levels-xp-max N] [--levels-cooldown SECONDS] [--levels-ignore-channel CHANNEL]... [--levels-ignore-role NAME]... [--levels-multiplier-channel CHANNEL=PERCENT]... [--levels-multiplier-role NAME=PERCENT]...";
             let [_, role, list, flags @ ..] = args else {
                 bail!("{usage}")
             };
@@ -3125,7 +3121,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.automod_ignore_channels.push(channel);
                         }
                     }
-                    ("--automod-ignore-member", Some(did)) => {
+                    ("--automod-ignore-member", Some(member)) => {
+                        let did = mod_member(&client, &cfg.bsky_api, &member).await?;
                         if !stored.automod_ignore_members.contains(&did) {
                             stored.automod_ignore_members.push(did);
                         }
@@ -3145,7 +3142,8 @@ async fn settings_command(args: &[String]) -> Result<()> {
                             stored.log_ignore_channels.push(channel);
                         }
                     }
-                    ("--log-ignore-member", Some(did)) => {
+                    ("--log-ignore-member", Some(member)) => {
+                        let did = mod_member(&client, &cfg.bsky_api, &member).await?;
                         if !stored.log_ignore_members.contains(&did) {
                             stored.log_ignore_members.push(did);
                         }
@@ -4279,7 +4277,12 @@ async fn run_due_birthdays(bot: &mut Bot) {
             log(&format!("could not record a birthday for {did}: {e}"));
             continue;
         }
-        let (body, facets) = birthdays::message(bot.birthday_message.as_deref(), &bot.space, &did);
+        let template = bot
+            .birthday_message
+            .as_deref()
+            .unwrap_or(birthdays::DEFAULT_MESSAGE);
+        let name = welcome::member_name(&bot.client, bot.lookup(), Some(template), &did).await;
+        let (body, facets) = birthdays::message(Some(template), &bot.space, &did, &name);
         match colibri::post_message_with_facets(&bot.client, &bot.session, &channel, &body, &facets)
             .await
         {
@@ -4873,8 +4876,11 @@ async fn render_command_reply(
             Err(e) => log(&format!("could not read channels for a reply: {e}")),
         }
     }
+    let author_name =
+        welcome::member_name(state.client, state.lookup, Some(template), author).await;
     let ctx = commands::ReplyContext {
         author,
+        author_name: &author_name,
         space: state.space,
         channel,
         channel_name: state.channel_names.get(channel).map(String::as_str),
@@ -4954,6 +4960,11 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
     }
 }
 
+/// The DID of a member named in a chat command by handle or DID.
+async fn named_member(state: &CommandState<'_>, member: &str) -> Result<String> {
+    bluesky::member_did(state.client, state.lookup.bsky_api, member).await
+}
+
 async fn run_utility_command(
     state: &CommandState<'_>,
     author: &str,
@@ -4968,7 +4979,7 @@ async fn run_utility_command(
             option_env!("CLYDE_COMMIT"),
         )),
         Cmd::TestGreet { target } => {
-            let did = target.as_deref().unwrap_or(author);
+            let did = &named_member(state, target.as_deref().unwrap_or(author)).await?;
             let name =
                 welcome::member_name(state.client, state.lookup, state.welcome_message, did).await;
             Ok(format!(
@@ -4981,12 +4992,13 @@ async fn run_utility_command(
             Ok(utility::format_roles(&roles))
         }
         Cmd::MemberInfo { target } => {
-            let did = target.as_deref().unwrap_or(author);
+            let shown = target.as_deref().unwrap_or(author);
+            let did = &named_member(state, shown).await?;
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
-            Ok(match members.iter().find(|m| m.did == did) {
-                Some(member) => utility::format_member_info(did, &member.roles, &roles),
-                None => format!("{did} is not a member of this space."),
+            Ok(match members.iter().find(|m| m.did == *did) {
+                Some(member) => utility::format_member_info(shown, &member.roles, &roles),
+                None => format!("{shown} is not a member of this space."),
             })
         }
         Cmd::SpaceInfo => {
@@ -5004,12 +5016,13 @@ async fn run_utility_command(
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             match target {
                 None => Ok(utility::format_roles(&roles)),
-                Some(did) => {
+                Some(shown) => {
+                    let did = named_member(state, &shown).await?;
                     let members =
                         colibri::list_members(state.client, state.session, state.space).await?;
                     Ok(match members.iter().find(|m| m.did == did) {
-                        Some(member) => utility::format_member_info(&did, &member.roles, &roles),
-                        None => format!("{did} is not a member of this space."),
+                        Some(member) => utility::format_member_info(&shown, &member.roles, &roles),
+                        None => format!("{shown} is not a member of this space."),
                     })
                 }
             }
@@ -5019,13 +5032,15 @@ async fn run_utility_command(
             target,
             roles,
         } => {
+            let shown = target;
+            let target = named_member(state, &shown).await?;
             let all_roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
             let Some(caller) = members.iter().find(|m| m.did == author) else {
                 return Ok("You are not a member of this space.".into());
             };
             let Some(target_member) = members.iter().find(|m| m.did == target) else {
-                return Ok(format!("{target} is not a member of this space."));
+                return Ok(format!("{shown} is not a member of this space."));
             };
             let resolved = match utility::resolve_roles(&all_roles, &roles) {
                 Ok(resolved) => resolved,
@@ -5048,7 +5063,7 @@ async fn run_utility_command(
                 Err(e) => return Ok(e),
             };
             if plan.added.is_empty() && plan.removed.is_empty() {
-                return Ok(format!("No role changes needed for {target}."));
+                return Ok(format!("No role changes needed for {shown}."));
             }
             let summary = utility::format_role_change(&plan);
             match colibri::set_member_roles(
@@ -5060,11 +5075,11 @@ async fn run_utility_command(
             )
             .await
             {
-                Ok(Write::Applied) => Ok(format!("Updated roles for {target}: {summary}")),
+                Ok(Write::Applied) => Ok(format!("Updated roles for {shown}: {summary}")),
                 Ok(Write::DryRun) => Ok(format!(
-                    "[dry run] Would update roles for {target}: {summary}"
+                    "[dry run] Would update roles for {shown}: {summary}"
                 )),
-                Err(e) => Ok(format!("Could not update roles for {target}: {e}")),
+                Err(e) => Ok(format!("Could not update roles for {shown}: {e}")),
             }
         }
         Cmd::RoleUsage => Ok(utility::ROLE_USAGE.into()),
@@ -5072,11 +5087,12 @@ async fn run_utility_command(
             if !state.levels_enabled {
                 return Ok("Levels are disabled in this space.".into());
             }
-            let did = target.as_deref().unwrap_or(author);
-            if !did.starts_with("did:") {
-                return Ok("Rank usage: !rank [DID]".into());
+            let member = target.as_deref().unwrap_or(author);
+            if !utility::is_member(member) {
+                return Ok("Rank usage: !rank [MEMBER]".into());
             }
-            Ok(levels::rank_reply(state.levels_store, state.space, did))
+            let did = named_member(state, member).await?;
+            Ok(levels::rank_reply(state.levels_store, state.space, &did))
         }
         Cmd::Leaderboard => {
             if !state.levels_enabled {

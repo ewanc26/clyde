@@ -134,6 +134,8 @@ pub struct ReplyData {
 /// Everything a custom reply template can refer to.
 pub struct ReplyContext<'a> {
     pub author: &'a str,
+    /// The author's handle, for `{user}` and `{mention}`.
+    pub author_name: &'a str,
     pub space: &'a str,
     pub channel: &'a str,
     pub channel_name: Option<&'a str>,
@@ -147,8 +149,8 @@ pub struct ReplyContext<'a> {
 /// data was not fetched or is unknown are left as written.
 pub fn render_reply(template: &str, ctx: &ReplyContext<'_>) -> String {
     let mut vars: Vec<(&str, String)> = vec![
-        ("user", ctx.author.to_string()),
-        ("mention", ctx.author.to_string()),
+        ("user", ctx.author_name.to_string()),
+        ("mention", ctx.author_name.to_string()),
         ("did", ctx.author.to_string()),
         ("user.did", ctx.author.to_string()),
         ("space", ctx.space.to_string()),
@@ -290,6 +292,7 @@ mod tests {
         let roles = vec!["Members".to_string(), "Supporter".to_string()];
         let ctx = ReplyContext {
             author: "did:plc:a",
+            author_name: "ada.test",
             space: "did:plc:s",
             channel: "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a",
             channel_name: Some("general"),
@@ -299,8 +302,12 @@ mod tests {
             channel_count: Some(7),
         };
         assert_eq!(
+            render_reply("{user} {mention} {did} {user.did}", &ctx),
+            "ada.test ada.test did:plc:a did:plc:a"
+        );
+        assert_eq!(
             render_reply("Hi {user} from {space} in {channel.name}", &ctx),
-            "Hi did:plc:a from did:plc:s in general"
+            "Hi ada.test from did:plc:s in general"
         );
         assert_eq!(
             render_reply("{user.roles} ({user.role_count})", &ctx),
@@ -315,6 +322,7 @@ mod tests {
 
         let bare = ReplyContext {
             author: "did:plc:a",
+            author_name: "ada.test",
             space: "did:plc:s",
             channel: "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a",
             channel_name: None,
