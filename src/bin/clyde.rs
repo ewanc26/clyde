@@ -1858,7 +1858,6 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `clyde temprole add MEMBER DURATION ROLE... | list | cancel ID`.
 /// `clyde role bulk add|remove ROLE [--has ROLE] [--limit N] [--yes]`: adds or
 /// removes one role for every member (or every member holding `--has`). Without
 /// `--yes` it only prints the plan. A failure on one member is logged and the run
@@ -2009,6 +2008,7 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `clyde temprole add MEMBER DURATION ROLE... | list | cancel ID`.
 async fn temp_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
@@ -4962,7 +4962,10 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
 
 /// The DID of a member named in a chat command by handle or DID.
 async fn named_member(state: &CommandState<'_>, member: &str) -> Result<String> {
-    bluesky::member_did(state.client, state.lookup.bsky_api, member).await
+    let lookup = bluesky::member_did(state.client, state.lookup.bsky_api, member);
+    tokio::time::timeout(welcome::HANDLE_LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_| anyhow!("looking up {member} took too long"))?
 }
 
 async fn run_utility_command(
@@ -4979,6 +4982,9 @@ async fn run_utility_command(
             option_env!("CLYDE_COMMIT"),
         )),
         Cmd::TestGreet { target } => {
+            if target.as_deref().is_some_and(|t| !utility::is_member(t)) {
+                return Ok("Usage: !testgreet [MEMBER]".into());
+            }
             let did = &named_member(state, target.as_deref().unwrap_or(author)).await?;
             let name =
                 welcome::member_name(state.client, state.lookup, state.welcome_message, did).await;
@@ -4992,6 +4998,9 @@ async fn run_utility_command(
             Ok(utility::format_roles(&roles))
         }
         Cmd::MemberInfo { target } => {
+            if target.as_deref().is_some_and(|t| !utility::is_member(t)) {
+                return Ok("Usage: !userinfo [MEMBER]".into());
+            }
             let shown = target.as_deref().unwrap_or(author);
             let did = &named_member(state, shown).await?;
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
@@ -5016,6 +5025,7 @@ async fn run_utility_command(
             let roles = colibri::list_roles(state.client, state.session, state.space).await?;
             match target {
                 None => Ok(utility::format_roles(&roles)),
+                Some(shown) if !utility::is_member(&shown) => Ok(utility::ROLE_USAGE.into()),
                 Some(shown) => {
                     let did = named_member(state, &shown).await?;
                     let members =
@@ -5033,12 +5043,12 @@ async fn run_utility_command(
             roles,
         } => {
             let shown = target;
-            let target = named_member(state, &shown).await?;
             let all_roles = colibri::list_roles(state.client, state.session, state.space).await?;
             let members = colibri::list_members(state.client, state.session, state.space).await?;
             let Some(caller) = members.iter().find(|m| m.did == author) else {
                 return Ok("You are not a member of this space.".into());
             };
+            let target = named_member(state, &shown).await?;
             let Some(target_member) = members.iter().find(|m| m.did == target) else {
                 return Ok(format!("{shown} is not a member of this space."));
             };
@@ -5092,7 +5102,12 @@ async fn run_utility_command(
                 return Ok("Rank usage: !rank [MEMBER]".into());
             }
             let did = named_member(state, member).await?;
-            Ok(levels::rank_reply(state.levels_store, state.space, &did))
+            Ok(levels::rank_reply(
+                state.levels_store,
+                state.space,
+                &did,
+                member,
+            ))
         }
         Cmd::Leaderboard => {
             if !state.levels_enabled {
