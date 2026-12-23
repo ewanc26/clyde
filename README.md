@@ -17,7 +17,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban MEMBER DURATION`, driven by a persisted schedule file that clyde processes while running.
 - **Repeaters:** per-space scheduled messages posted to a channel on an interval (`clyde repeater list|add|edit|enable|disable|remove`), with template variables, optional rich-text facets, and persisted next-run state so restarts continue the cadence without duplicate posts.
 - **Feeds and notifications:** per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|edit|enable|disable|remove`) with optional mention/role, persisted dedupe state, RSS polling in `clyde run` and Bluesky post announcements through `clyde jetstream`.
-- **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [DID]` and `!leaderboard` chat commands, and bounded persisted state.
+- **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [MEMBER]` and `!leaderboard` chat commands, and bounded persisted state.
 - **Reminders and polls:** `!remind DURATION TEXT` (up to 30 days, 10 pending per member) mentions you in the channel when it is due; `!reminders` lists yours and `!remind cancel ID` cancels one. `!poll [DURATION] QUESTION | option | ...` posts 2 to 9 numbered reactions as public votes and, with a duration, posts the result when it ends.
 - **Birthdays:** `!birthday set MM-DD` saves your birthday (month and day only, no year) and `!birthday clear` removes it. On the day, Clyde posts in the space's `birthdayChannel` (set with `--birthday-channel`), in UTC. Birthdays are kept in a local file, `.clyde-birthdays.json`, and never in the bot's public repository. A 29 February birthday is wished on 28 February in years without one.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
@@ -95,7 +95,7 @@ cargo run --release -- rr remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]
 cargo run --release -- timedrole list
 cargo run --release -- timedrole add DELAY ROLE...
 cargo run --release -- timedrole remove ROLE...
-cargo run --release -- temprole add DID DURATION ROLE...
+cargo run --release -- temprole add MEMBER DURATION ROLE...
 cargo run --release -- temprole list
 cargo run --release -- temprole cancel ID
 cargo run --release -- role bulk add ROLE [--has ROLE] [--limit N] [--yes]
@@ -121,7 +121,7 @@ cargo run --release -- feed remove NAME
 cargo run --release -- levels list
 cargo run --release -- levels reward add LEVEL ROLE...
 cargo run --release -- levels reward remove LEVEL
-cargo run --release -- levels reset [DID] --yes   # clears saved XP for one member or the whole space
+cargo run --release -- levels reset [MEMBER] --yes   # clears saved XP for one member or the whole space
 
 # Suggestions
 cargo run --release -- suggest list
@@ -166,7 +166,7 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --log-join-channel CHANNEL               channel for join and leave logs (falls back to --log)
 --log-server-channel CHANNEL             channel for channel and role server logs (falls back to --log)
 --log-ignore-channel CHANNEL             channel whose events are not logged (repeatable)
---log-ignore-member DID                  member whose events are not logged (repeatable)
+--log-ignore-member MEMBER               member whose events are not logged (repeatable)
 --log-ignore-prefix PREFIX               message prefix that is not logged (repeatable)
 --log-messages true|false                also log every message to the message log channel
 --join-role NAME                         role granted to every joiner (repeatable)
@@ -185,7 +185,7 @@ cargo run --release -- set-avatar      # set the profile picture to the Clyde lo
 --spam-max N                             messages allowed in the spam window (1 to 100, default 5)
 --spam-window-secs N                     length of the spam window in seconds (1 to 3600, default 10)
 --automod-ignore-channel CHANNEL         channel automod skips (repeatable)
---automod-ignore-member DID              member automod skips (repeatable)
+--automod-ignore-member MEMBER           member automod skips (repeatable)
 --automod-ignore-role NAME               role whose holders automod skips (repeatable)
 --automod-ignore-moderators true|false   skip members whose roles grant role.manage
 --suggestions CHANNEL                    channel where !suggest posts suggestions
@@ -211,11 +211,11 @@ Each flag updates one setting; omitted flags keep their stored values. Repeatabl
 
 `command add` and `trigger add` replace any existing entry with the same name or phrase. `trigger add` accepts `--mode contains|exact|prefix` (default `contains`), repeatable `--channel CHANNEL` (channel space-ref) and `--role ROLE` (role name or key) restrictions, and `--rich`; adding a trigger without flags resets it to `contains` in every channel for everyone. Matching is case-insensitive: `contains` anywhere in the message, `exact` against the trimmed whole message, and `prefix` at the start. A trigger with channels only fires in those channels; a trigger with roles only fires for members holding at least one listed role.
 
-Custom command and trigger replies support these variables: `{user}` / `{mention}` / `{did}` / `{user.did}`, `{user.roles}`, `{user.role_count}`, `{space}` / `{server}`, `{channel}`, `{channel.id}`, `{channel.name}`, `{member_count}`, `{role_count}` and `{channel_count}`. They also support `{random: a ~ b}` (or comma-separated choices), `{if: condition ? then : else}` (else is optional; conditions accept `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`, `!`, parentheses and truthy values) and `{math: expression}` (integer `+ - * / %`, parentheses and variables). Branches, choices and math are expanded recursively; unknown or malformed tokens are posted unchanged. Welcome, farewell and ban templates use the same engine with their own variable set: there `{user}` and `{mention}` are the member's handle, or "a member" when it cannot be looked up, and `{did}` is their DID.
+Custom command and trigger replies support these variables: `{user}` / `{mention}` / `{did}` / `{user.did}`, `{user.roles}`, `{user.role_count}`, `{space}` / `{server}`, `{channel}`, `{channel.id}`, `{channel.name}`, `{member_count}`, `{role_count}` and `{channel_count}`. They also support `{random: a ~ b}` (or comma-separated choices), `{if: condition ? then : else}` (else is optional; conditions accept `==`, `!=`, `>`, `<`, `>=`, `<=`, `&&`, `||`, `!`, parentheses and truthy values) and `{math: expression}` (integer `+ - * / %`, parentheses and variables). Branches, choices and math are expanded recursively; unknown or malformed tokens are posted unchanged. Welcome, farewell, ban and birthday templates use the same engine with their own variable set. In all of these, custom replies included, `{user}` and `{mention}` are the member's handle (in birthday messages `{mention}` has a leading `@`), or "a member" when it cannot be looked up, and `{did}` is their DID.
 
 With `--rich`, the rendered reply is parsed as simple Markdown-like markup and posted with Colibri rich-text facets: `# `, `## `, `### ` headings, `> ` quotes, `- ` / `* ` bullet lists, `1. ` ordered items, triple-backtick fenced code blocks, plus `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`, `||spoiler||` and `[label](https://...)` links. Markup markers are removed from the posted text; unrecognised or unclosed markers stay literal. Multi-line replies can be stored by passing a quoted argument containing newlines. Without `--rich`, replies are posted as plain text.
 
-`mod warns` lists warnings for the space, or for one member when given a `MEMBER`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` commands take a `MEMBER` as a handle (with or without `@`) or a DID; records store the DID. `mod` actions take the target first, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
+`mod warns` lists warnings for the space, or for one member when given a `MEMBER`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod`, `temprole add`, `levels reset`, the `--*-ignore-member` flags and the member chat commands take a `MEMBER` as a handle (with or without `@`) or a DID; records store the DID. `mod` actions take the target first, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
 
 Logging channels are split by category: messages (creates when `--log-messages true`, plus edits and deletes), members (role changes, member updates and kick/ban/unban events), joins/leaves, and server changes (channel and role create/update/delete events). Any category without its own channel falls back to `--log`. Ignore lists suppress matching events: `--log-ignore-channel` drops events from that channel, `--log-ignore-member` drops events about that DID, and `--log-ignore-prefix` drops message logs whose text starts with the prefix. Message logs are never echoed into their own source channel. Log lines are posted as `📝 ...` and honour `COLIBRI_BOT_DRY_RUN`.
 
@@ -229,7 +229,7 @@ Repeaters are stored in the space's settings (`repeaters`); `repeater add` repla
 
 Feeds are stored in the space's settings (`feeds`); `feed add` replaces any existing feed with the same name, and `feed list` shows each feed's kind, channel, source and optional mention/role, marking paused feeds `[disabled]`. `SOURCE` is an `http(s)` URL for `rss` (RSS or Atom) or an account handle or DID for `bluesky`; `--kind` defaults to `rss` for URLs and `bluesky` otherwise. Optional `--mention TEXT` and `--role NAME` are prefixed to each announcement (`--role` as `@NAME`). `--disabled` creates a paused subscription. `feed edit` changes any combination of channel, kind, source, mention, role (`--clear-mention`/`--clear-role` remove one) and enabled state (`--enable`/`--disable`); `feed enable NAME` and `feed disable NAME` toggle it directly. Disabled feeds never post: RSS subscriptions are not polled and Bluesky accounts are not watched, while their dedupe state is kept. Unseen RSS items that arrived while a feed was disabled can be posted when it is re-enabled. `clyde run` polls RSS/Atom subscriptions on start-up and every 5 minutes: the first fetch records existing items as seen without posting, and later new items are posted oldest-first with their title, link and cleaned summary (truncated to 280 characters). `clyde jetstream` also listens for new Bluesky posts by subscribed accounts (skipping replies and empty posts) and posts them with a `bsky.app` link. Seen item IDs persist in `.clyde-feeds.json` (override with `COLIBRI_BOT_FEEDS_FILE`), capped at the newest 500 per feed, so restarts and reconnects do not duplicate posts; the Bluesky post listener keeps its cursor in `.clyde-jetstream-posts-cursor` (override with `COLIBRI_BOT_POSTS_CURSOR_FILE`). `COLIBRI_BOT_DRY_RUN` logs intended feed posts without posting and does not write the feed state file. Restart `clyde run` or `clyde jetstream` after changing feed subscriptions.
 
-Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each non-bot message 15..25 XP by default (configurable with `--levels-xp-min` and `--levels-xp-max`) with a 60-second per-member cooldown (`--levels-cooldown`). Level `n` needs `100 × n²` cumulative XP (level 1 at 100 XP, level 2 at 400, and so on). `levels reward add LEVEL ROLE...` stores a role reward, checking that the role exists in the space, and `levels reward remove LEVEL` deletes it; `levels list` shows enablement, rates and rewards. When a member levels up through a configured reward level, any missing reward role is granted in one role write while keeping their other roles; `COLIBRI_BOT_DRY_RUN` logs the intended grant without sending it and keeps XP state in memory only. XP and cooldown timestamps persist in `.clyde-levels.json` (override `COLIBRI_BOT_LEVELS_FILE`), bounded to the 10,000 most recently active member entries (the least recently active are dropped first). The `!rank [DID]` and `!leaderboard` (aliases `!lb`, `!levels`) chat commands show progress and the top 10, and answer that levels are disabled when the setting is off. Restart the bot after changing levels settings or rewards.
+Levels are opt-in with `--levels true`. When enabled, `clyde run` awards each non-bot message 15..25 XP by default (configurable with `--levels-xp-min` and `--levels-xp-max`) with a 60-second per-member cooldown (`--levels-cooldown`). Level `n` needs `100 × n²` cumulative XP (level 1 at 100 XP, level 2 at 400, and so on). `levels reward add LEVEL ROLE...` stores a role reward, checking that the role exists in the space, and `levels reward remove LEVEL` deletes it; `levels list` shows enablement, rates and rewards. When a member levels up through a configured reward level, any missing reward role is granted in one role write while keeping their other roles; `COLIBRI_BOT_DRY_RUN` logs the intended grant without sending it and keeps XP state in memory only. XP and cooldown timestamps persist in `.clyde-levels.json` (override `COLIBRI_BOT_LEVELS_FILE`), bounded to the 10,000 most recently active member entries (the least recently active are dropped first). The `!rank [MEMBER]` and `!leaderboard` (aliases `!lb`, `!levels`) chat commands show progress and the top 10, and answer that levels are disabled when the setting is off. Restart the bot after changing levels settings or rewards.
 
 XP controls: an ignored channel or role earns nothing. A multiplier scales the XP rolled for a message (a whole-number percent, because records have no floats: 150 is one and a half times). Every multiplier that applies is multiplied together and the result is kept between 10% and 500%; a scaled grant is never below 1 XP. Setting the same channel or role again replaces its multiplier. `levels reset` deletes saved XP only; it needs `--yes`, and with a DID it clears that one member. Restart Clyde after changing settings.
 
@@ -269,13 +269,13 @@ Both `clyde run` and `clyde automod` answer chat commands through the same dispa
 
 - `!ping` — replies `Pong!`.
 - `!help` — lists built-in commands and the space's custom commands.
-- `!userinfo [DID]` (also `!memberinfo`) — shows a member's roles; defaults to the author.
+- `!userinfo [MEMBER]` (also `!memberinfo`) — shows a member's roles; defaults to the author.
 - `!roles` — lists the space's roles by hierarchy.
 - `!spaceinfo` — shows member, role and text-channel counts.
-- `!testgreet [DID]` — previews the welcome message in the current channel.
-- `!role add|remove DID ROLE...` — adds or removes one or more roles (quoted or comma-separated names supported) in one `setMemberRoles` write.
-- `!role list [DID]` — lists the space's roles, or one member's roles.
-- `!rank [DID]` (alias `!level`) — shows a member's level, XP, rank and progress to the next level; defaults to the author.
+- `!testgreet [MEMBER]` — previews the welcome message in the current channel.
+- `!role add|remove MEMBER ROLE...` — adds or removes one or more roles (quoted or comma-separated names supported) in one `setMemberRoles` write.
+- `!role list [MEMBER]` — lists the space's roles, or one member's roles.
+- `!rank [MEMBER]` (alias `!level`) — shows a member's level, XP, rank and progress to the next level; defaults to the author.
 - `!leaderboard` (aliases `!lb`, `!levels`) — shows the top 10 members by XP.
 - `!source` (aliases `!license`, `!licence`) — replies with the licence and a link to the source of the running version, as the AGPL asks of a network service.
 
