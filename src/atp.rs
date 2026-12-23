@@ -158,6 +158,9 @@ impl PdsSession {
             Ok(OutputDataOrBytes::Bytes(bytes)) => {
                 Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})))
             }
+            // A success reply labelled JSON with nothing readable in it, such as an
+            // empty body. The request was carried out, so it is not a failure.
+            Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
             Err(error) => bail!("{nsid} failed: {}", describe(&error)),
         }
     }
@@ -303,6 +306,7 @@ pub(crate) mod test_support {
                 ("200 OK", json(json!({"blob": {"$type": "blob"}})))
             }
             "/xrpc/app.test.empty" => ("200 OK", String::new()),
+            "/xrpc/app.test.blank" => ("200 OK", " ".to_string()),
             "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
             _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
         }
@@ -599,6 +603,17 @@ mod tests {
         let pds = signed_in(&base).await;
         let out = pds
             .procedure("app.test.empty", &json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_success_labelled_json_with_a_blank_body_is_an_empty_object() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let out = pds
+            .procedure("app.test.blank", &json!({}), None)
             .await
             .unwrap();
         assert_eq!(out, json!({}));
