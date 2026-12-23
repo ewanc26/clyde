@@ -375,10 +375,10 @@ pub fn format_rank(did: &str, xp: u64, rank: usize, total: usize) -> String {
     format!("{did} | Level {level} | {xp} XP | Rank #{rank} of {total}{progress}")
 }
 
-/// `!rank` reply for a member.
-pub fn rank_reply(store: &Store, space: &str, did: &str) -> String {
+/// `!rank` reply for a member, who is shown as `name`.
+pub fn rank_reply(store: &Store, space: &str, did: &str, name: &str) -> String {
     let Some(entry) = store.get(space, did) else {
-        return format!("{did} has no XP yet.");
+        return format!("{name} has no XP yet.");
     };
     let standings = store.standings(space);
     let total = standings.len();
@@ -387,7 +387,7 @@ pub fn rank_reply(store: &Store, space: &str, did: &str) -> String {
         .position(|e| e.did == did)
         .map(|index| index + 1)
         .unwrap_or(total);
-    format_rank(did, entry.xp, rank, total)
+    format_rank(name, entry.xp, rank, total)
 }
 
 /// `!leaderboard` reply showing the top entries for a space.
@@ -604,15 +604,15 @@ mod tests {
             .collect();
         assert_eq!(order, vec!["did:plc:a", "did:plc:b", "did:plc:c"]);
         assert_eq!(
-            rank_reply(&store, "did:plc:s", "did:plc:a"),
+            rank_reply(&store, "did:plc:s", "did:plc:a", "did:plc:a"),
             "did:plc:a | Level 2 | 500 XP | Rank #1 of 3 | 100/500 XP to Level 3"
         );
         assert_eq!(
-            rank_reply(&store, "did:plc:s", "did:plc:c"),
+            rank_reply(&store, "did:plc:s", "did:plc:c", "did:plc:c"),
             "did:plc:c | Level 1 | 150 XP | Rank #3 of 3 | 50/300 XP to Level 2"
         );
         assert_eq!(
-            rank_reply(&store, "did:plc:s", "did:plc:missing"),
+            rank_reply(&store, "did:plc:s", "did:plc:missing", "did:plc:missing"),
             "did:plc:missing has no XP yet."
         );
         let board = leaderboard_reply(&store, "did:plc:s", 2);

@@ -17,7 +17,7 @@ modules onto what a Colibri space bot can do.
 | Feeds / Notifications | RSS, YouTube, Twitch, announcements, repeaters | Streamplace livestream announcements via Jetstream and `announceChannel`; per-space repeaters (`clyde repeater list|add|edit|enable|disable|remove`) with interval scheduling, template variables, rich output and persisted next-run state; and per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|remove`) with optional mention/role, persisted dedupe state and dry-run support. |
 | Suggestions | Suggest, vote, approve/deny/consider/implemented, anonymous | Implemented: `!suggest`, 👍/👎 reactions, suggestion records, and `clyde suggest list|show|decide` for manual decisions (`open`, `approved`, `denied`, `considered`, `implemented`). Optional anonymous posting and decision log channel. Reactions are not tallied automatically. |
 | Starboard | Star reactions pin/echo messages into a channel | Implemented: per-space channel, emoji (default ⭐) and threshold (default 3); tracks reaction add/remove events, posts/updates/removes the starboard message, ignores the starboard channel itself, and stores mappings persistently. Source-message deletion removes the entry. |
-| Levels | XP, leaderboard, rank rewards | Implemented: opt-in per-message XP with configurable range and per-member cooldown, quadratic level curve (`100 × level²`), role rewards at configured levels, `!rank [DID]` and `!leaderboard`/`!lb` commands, persisted bounded state (`.clyde-levels.json`), and dry-run handling for role writes. |
+| Levels | XP, leaderboard, rank rewards | Implemented: opt-in per-message XP with configurable range and per-member cooldown, quadratic level curve (`100 × level²`), role rewards at configured levels, `!rank [MEMBER]` and `!leaderboard`/`!lb` commands, persisted bounded state (`.clyde-levels.json`), and dry-run handling for role writes. |
 | Utilities / Misc / Embeds / Fun / Games | Info commands, role management, tags, embeds, etc. | Built-in `!ping`, `!help`, `!userinfo`/`!memberinfo`, `!roles`, `!spaceinfo`, `!testgreet` and `!role add|remove|list` implemented with `role.manage` permission checks and a dispatcher shared by `clyde run` and `clyde automod`. |
 
 ## First parity batch (greetings, sticky roles, automod actions, triggers)
@@ -41,7 +41,7 @@ modules onto what a Colibri space bot can do.
   minute.
 - Keyword triggers (`clyde trigger list|add|remove`) and variable substitution
   in custom command/trigger replies, plus a built-in `!help`.
-- Moderation: `softban`, `warns [DID]`, `removewarn RKEY`, `clearwarns DID`.
+- Moderation: `softban`, `warns [MEMBER]`, `removewarn RKEY`, `clearwarns MEMBER`.
 - Logging: leave events, message edit/delete logging with text from a bounded
   in-memory cache.
 - Lexicon and validation updates for all new settings and the `softban` case
@@ -84,12 +84,12 @@ modules onto what a Colibri space bot can do.
   - Polls (`!poll`): numbered reactions, votes are public reactions. With a
     duration, the result is posted when it ends, excluding the bot's own starting
     reactions. Ties are listed together.
-  - Temporary roles: `clyde temprole add DID DURATION ROLE...` grants the role
+  - Temporary roles: `clyde temprole add MEMBER DURATION ROLE...` grants the role
     immediately and schedules its removal. `temprole list` shows pending role
     tasks in the space (delayed join roles and temporary-role removals);
     `temprole cancel ID` removes a pending task in the space by ID, leaving
     any role already granted in place.
-  - Tempban: `clyde mod tempban DID DURATION [REASON...] [--hide-messages]`
+  - Tempban: `clyde mod tempban MEMBER DURATION [REASON...] [--hide-messages]`
     bans the member, records a `tempban` case and schedules an unban.
   - Pending role tasks for a member are cancelled when they leave; unban tasks
     stay queued. Dry runs log the intended action without writing the schedule.
@@ -129,14 +129,14 @@ modules onto what a Colibri space bot can do.
 
 - Member notes are stored as `uk.ewancroft.clyde.note` records in the bot's
   repo, scoped to a space and member DID (1 to 1000 characters) with the
-  moderator DID and timestamp. `clyde mod notes [DID]` lists notes in the
-  space (optionally for one member), `mod addnote DID NOTE...` adds one and
+  moderator DID and timestamp. `clyde mod notes [MEMBER]` lists notes in the
+  space (optionally for one member), `mod addnote MEMBER NOTE...` adds one and
   `mod removenote RKEY` deletes one.
 - Reports use the optional `reportsChannel` setting (CLI `--reports CHANNEL`).
   When set, `!report [MESSAGE_URI] REASON...` posts the reporter, optional
   reported message URI and reason (1 to 1000 characters) to that channel.
   There is no automatic action on a report.
-- `clyde mod purge CHANNEL [--author DID] [--links] [--limit N]` reads the
+- `clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]` reads the
   channel's newest messages (limit 1 to 100, default 50), filters by author
   and/or link presence, and hides matching messages with the AppView's
   `hidden` label (`community.applyLabel`).
@@ -174,12 +174,12 @@ modules onto what a Colibri space bot can do.
 
 ## Utility commands and built-in help (issue #55)
 
-- Built-in chat commands: `!ping`, `!help`, `!userinfo [DID]` (alias
-  `!memberinfo`), `!roles`, `!spaceinfo`, `!testgreet [DID]` and `!role
-  list [DID]`. Member lookups show readable role names; `!help` lists both
+- Built-in chat commands: `!ping`, `!help`, `!userinfo [MEMBER]` (alias
+  `!memberinfo`), `!roles`, `!spaceinfo`, `!testgreet [MEMBER]` and `!role
+  list [MEMBER]`. Member lookups show readable role names; `!help` lists both
   built-ins and the space's custom commands; `!testgreet` renders the welcome
   template without posting to the welcome channel.
-- Role management: `!role add DID ROLE...` and `!role remove DID ROLE...`
+- Role management: `!role add MEMBER ROLE...` and `!role remove MEMBER ROLE...`
   accept multiple roles (whitespace or comma separated, quoted names allowed)
   and apply them in one `community.setMemberRoles` write. Callers must hold
   `role.manage` (or `community.admin` or the protected owner role), outrank the
@@ -270,7 +270,7 @@ modules onto what a Colibri space bot can do.
   no XP; `levelsMultipliers` scales XP for a channel or a role with a whole
   percent from 10 to 500 (records have no floats, so 150 means 1.5x). Matching
   multipliers multiply and the total is clamped to 10..500; a scaled grant is
-  at least 1 XP. `clyde levels reset [DID] --yes` clears saved XP for a member
+  at least 1 XP. `clyde levels reset [MEMBER] --yes` clears saved XP for a member
   or the space.
 - `clyde run` awards XP for each non-bot text message when enabled. Messages
   in a channel are eligible, and each member has an independent cooldown so
@@ -282,7 +282,7 @@ modules onto what a Colibri space bot can do.
   through configured reward levels, clyde grants any missing reward roles in a
   single `community.setMemberRoles` write, preserving existing roles. Role
   grants respect `COLIBRI_BOT_DRY_RUN` (logged as would-grant, never sent).
-- Chat commands `!rank [DID]` (alias `!level`) and `!leaderboard` (aliases
+- Chat commands `!rank [MEMBER]` (alias `!level`) and `!leaderboard` (aliases
   `!lb`, `!levels`) show a member's level, XP, rank and next-level progress and
   the top 10 members. Both answer that levels are disabled when the space has
   not enabled them. They work through the shared dispatcher in both `clyde

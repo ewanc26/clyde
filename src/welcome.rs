@@ -11,7 +11,7 @@ use std::time::Duration;
 pub const UNKNOWN_MEMBER: &str = "a member";
 
 /// How long a greeting waits for a handle before going ahead without one.
-const HANDLE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HANDLE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The greeting posted for a new member when no custom template is set.
 pub fn welcome_text() -> &'static str {
@@ -36,7 +36,7 @@ pub async fn member_name(
     template: Option<&str>,
     did: &str,
 ) -> String {
-    let wanted = template.is_some_and(|t| t.contains("user") || t.contains("mention"));
+    let wanted = template.is_some_and(uses_name);
     if wanted {
         let handle = bluesky::handle_of(http, lookup.bsky_api, lookup.plc_url, did);
         if let Ok(Some(handle)) = tokio::time::timeout(HANDLE_LOOKUP_TIMEOUT, handle).await {
@@ -44,6 +44,29 @@ pub async fn member_name(
         }
     }
     UNKNOWN_MEMBER.to_string()
+}
+
+/// Whether a template refers to `user` or `mention` inside braces, on their own
+/// or in a condition. `{user.did}` and `{user.roles}` do not need the handle.
+fn uses_name(template: &str) -> bool {
+    let mut depth = 0usize;
+    let mut word = String::new();
+    for ch in template.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '.' {
+            word.push(ch);
+            continue;
+        }
+        if depth > 0 && (word == "user" || word == "mention") {
+            return true;
+        }
+        word.clear();
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Renders a greeting template with the variables available in this context.
@@ -158,6 +181,25 @@ pub async fn farewell(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_templates_that_use_the_name_need_a_handle() {
+        for yes in [
+            "Hi {user}",
+            "{mention}!",
+            "{if: user == a ? x : y}",
+            "{random: hi {user} ~ yo}",
+        ] {
+            assert!(uses_name(yes), "{yes}");
+        }
+        for no in [
+            "Ask other users",
+            "{user.did} {user.roles}",
+            "the user {did}",
+        ] {
+            assert!(!uses_name(no), "{no}");
+        }
+    }
     #[test]
     fn ban_message_uses_the_custom_text_or_the_default() {
         let mut s = settings();
