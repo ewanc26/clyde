@@ -86,7 +86,9 @@ pub async fn set_avatar(
     .await
     {
         Ok(current) => current["value"].clone(),
-        Err(_) => json!({}),
+        Err(e) if e.to_string().contains("RecordNotFound") => json!({}),
+        // Writing on any other failure would replace the profile with only the avatar.
+        Err(e) => return Err(e.context("Could not read the current profile")),
     };
     let mut record = existing.as_object().cloned().unwrap_or_default();
     record.insert("$type".into(), json!(PROFILE_NSID));
