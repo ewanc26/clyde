@@ -19,19 +19,39 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The gap before a second attempt to sign in again. It doubles while the server
-/// keeps refusing, so a revoked password does not use up the account's daily
-/// allowance of `createSession` calls. After an outage it stays at this, so the
-/// bot is back soon after the PDS is.
+/// The gap before a second attempt to sign in again. It never shrinks until a
+/// sign-in succeeds, and grows according to why the last one failed.
 const FIRST_WAIT: Duration = Duration::from_secs(60);
-const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+/// The longest wait while the server is broken: short, so the bot is soon back,
+/// yet within a PDS's daily allowance of `createSession` calls.
+const LONGEST_BROKEN_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The longest wait while the server refuses, as it does a revoked password.
+const LONGEST_REFUSED_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// Why an attempt to sign in again failed.
+#[derive(Clone, Copy)]
+enum Cause {
+    /// No reply, so the server cannot have counted the attempt.
+    Unreachable,
+    /// A server error or an unreadable reply.
+    Broken,
+    /// The server turned the request down (4xx).
+    Refused,
+}
+
+impl Cause {
+    fn of<E: std::fmt::Debug>(error: &XrpcError<E>) -> Self {
+        match error {
+            XrpcError::HttpClient(_) => Self::Unreachable,
+            XrpcError::XrpcResponse(r) if r.status.is_client_error() => Self::Refused,
+            _ => Self::Broken,
+        }
+    }
+}
+
 struct Failure {
     reason: String,
-    /// The server turned the request down (4xx), rather than being unreachable
-    /// or broken.
-    refused: bool,
+    cause: Cause,
 }
 
 /// The state of signing in again after a lost session.
@@ -56,9 +76,14 @@ impl SignInAgain {
     }
 
     fn record(&mut self, failure: Option<Failure>) {
-        self.wait = match (&failure, &self.failure) {
-            (Some(new), Some(old)) if new.refused && old.refused => {
-                (self.wait * 2).min(LONGEST_WAIT)
+        self.wait = match &failure {
+            Some(new) if self.failure.is_some() => {
+                let longest = match new.cause {
+                    Cause::Unreachable => self.wait,
+                    Cause::Broken => LONGEST_BROKEN_WAIT,
+                    Cause::Refused => LONGEST_REFUSED_WAIT,
+                };
+                (self.wait * 2).min(longest).max(self.wait)
             }
             _ => FIRST_WAIT,
         };
@@ -228,7 +253,7 @@ impl PdsSession {
             .await
             .err()
             .map(|e| Failure {
-                refused: matches!(&e, XrpcError::XrpcResponse(r) if r.status.is_client_error()),
+                cause: Cause::of(&e),
                 reason: explain(&e),
             });
         let signed_in = failure.is_none();
@@ -828,6 +853,25 @@ mod tests {
         assert_eq!(last.proxy, None);
     }
 
+    #[test]
+    fn an_outage_keeps_the_wait_short() {
+        let mut state = SignInAgain::new();
+        let failure = |cause| {
+            Some(Failure {
+                reason: "no".into(),
+                cause,
+            })
+        };
+        for _ in 0..10 {
+            state.record(failure(Cause::Unreachable));
+        }
+        assert_eq!(state.wait, FIRST_WAIT);
+        for _ in 0..10 {
+            state.record(failure(Cause::Broken));
+        }
+        assert_eq!(state.wait, LONGEST_BROKEN_WAIT);
+    }
+
     #[tokio::test]
     async fn concurrent_calls_share_one_refresh() {
         let (base, seen) = fake_pds().await;
@@ -849,7 +893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pds_override_with_an_upper_case_host_works() {
+    async fn a_pds_override_with_an_upper_case_scheme_works() {
         let (base, _) = fake_pds().await;
         PdsSession::sign_in(
             reqwest::Client::new(),
@@ -858,7 +902,7 @@ mod tests {
             "pw",
         )
         .await
-        .expect("hosts are case-insensitive");
+        .expect("schemes are case-insensitive");
     }
 
     #[tokio::test]
@@ -952,25 +996,25 @@ mod tests {
     fn the_wait_to_sign_in_again_doubles_while_it_keeps_failing() {
         let mut state = SignInAgain::new();
         assert!(state.is_due());
-        let failure = |refused| {
+        let failure = |cause| {
             Some(Failure {
                 reason: "no".into(),
-                refused,
+                cause,
             })
         };
-        state.record(failure(true));
+        state.record(failure(Cause::Refused));
         assert!(!state.is_due());
         assert_eq!(state.wait, FIRST_WAIT);
-        state.record(failure(true));
+        state.record(failure(Cause::Refused));
         assert_eq!(state.wait, FIRST_WAIT * 2);
         for _ in 0..10 {
-            state.record(failure(true));
+            state.record(failure(Cause::Refused));
         }
-        assert_eq!(state.wait, LONGEST_WAIT);
-        // An unreachable or broken server does not lengthen the wait.
-        state.record(failure(false));
-        state.record(failure(false));
-        assert_eq!(state.wait, FIRST_WAIT);
+        assert_eq!(state.wait, LONGEST_REFUSED_WAIT);
+        // A passing fault does not throw that away.
+        state.record(failure(Cause::Broken));
+        state.record(failure(Cause::Unreachable));
+        assert_eq!(state.wait, LONGEST_REFUSED_WAIT);
         state.record(None);
         assert_eq!(state.wait, FIRST_WAIT);
     }

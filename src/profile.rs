@@ -35,6 +35,18 @@ pub async fn avatar_png(
     Ok((account, png))
 }
 
+/// The profile to build on, from the reply to `getRecord`. A missing record is
+/// fine and starts an empty one. Any other failure stops, because writing would
+/// replace the profile with only the avatar.
+fn existing_profile(reply: Result<Value>) -> Result<Value> {
+    match reply {
+        Ok(current) if current["value"].is_object() => Ok(current["value"].clone()),
+        Ok(_) => bail!("Could not read the current profile: the reply held no record"),
+        Err(e) if e.to_string().contains("RecordNotFound") => Ok(json!({})),
+        Err(e) => Err(e.context("Could not read the current profile")),
+    }
+}
+
 /// Sets the Clyde logo as the profile picture. With `dry_run`, signs in, then
 /// returns `None` without uploading or writing anything.
 pub async fn set_avatar(
@@ -72,25 +84,19 @@ pub async fn set_avatar(
         .unwrap_or_default()
         .to_string();
 
-    // A missing profile record is fine: start from an empty one.
-    let existing = match pds_get(
-        http,
-        &session,
-        "com.atproto.repo.getRecord",
-        &[
-            ("repo", session.did.clone()),
-            ("collection", PROFILE_NSID.into()),
-            ("rkey", "self".into()),
-        ],
-    )
-    .await
-    {
-        Ok(current) if current["value"].is_object() => current["value"].clone(),
-        Ok(_) => bail!("Could not read the current profile: the reply held no record"),
-        Err(e) if e.to_string().contains("RecordNotFound") => json!({}),
-        // Writing on any other failure would replace the profile with only the avatar.
-        Err(e) => return Err(e.context("Could not read the current profile")),
-    };
+    let existing = existing_profile(
+        pds_get(
+            http,
+            &session,
+            "com.atproto.repo.getRecord",
+            &[
+                ("repo", session.did.clone()),
+                ("collection", PROFILE_NSID.into()),
+                ("rkey", "self".into()),
+            ],
+        )
+        .await,
+    )?;
     let mut record = existing.as_object().cloned().unwrap_or_default();
     record.insert("$type".into(), json!(PROFILE_NSID));
     record.insert("avatar".into(), blob);
@@ -122,5 +128,15 @@ mod tests {
         let width = u32::from_be_bytes(LOGO_PNG[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(LOGO_PNG[20..24].try_into().unwrap());
         assert_eq!((width, height), (AVATAR_SIZE as u32, AVATAR_SIZE as u32));
+    }
+
+    #[test]
+    fn only_a_missing_record_starts_an_empty_profile() {
+        let found = existing_profile(Ok(json!({"value": {"displayName": "Clyde"}})));
+        assert_eq!(found.unwrap(), json!({"displayName": "Clyde"}));
+        let missing = existing_profile(Err(anyhow::anyhow!("failed: RecordNotFound")));
+        assert_eq!(missing.unwrap(), json!({}));
+        assert!(existing_profile(Ok(json!({}))).is_err());
+        assert!(existing_profile(Err(anyhow::anyhow!("failed: 502 Bad Gateway"))).is_err());
     }
 }
