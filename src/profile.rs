@@ -47,6 +47,16 @@ fn existing_profile(reply: Result<Value>) -> Result<Value> {
     }
 }
 
+/// Who `set-avatar` says it acted for. The public Bluesky profile is only used
+/// for this, and not every account has one (a `did:web` bot need not), so the
+/// identifier that signed in stands in for the handle.
+fn named(found: Result<AvatarAccount>, did: &str, identifier: &str) -> AvatarAccount {
+    found.unwrap_or_else(|_| AvatarAccount {
+        did: did.to_string(),
+        handle: identifier.to_string(),
+    })
+}
+
 /// Sets the Clyde logo as the profile picture. With `dry_run`, signs in, then
 /// returns `None` without uploading or writing anything.
 pub async fn set_avatar(
@@ -64,7 +74,11 @@ pub async fn set_avatar(
         None,
     )
     .await?;
-    let account = account_for(http, &session.did).await?;
+    let account = named(
+        account_for(http, &session.did).await,
+        &session.did,
+        identifier,
+    );
     if dry_run {
         return Ok((account, None));
     }
@@ -128,6 +142,17 @@ mod tests {
         let width = u32::from_be_bytes(LOGO_PNG[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(LOGO_PNG[20..24].try_into().unwrap());
         assert_eq!((width, height), (AVATAR_SIZE as u32, AVATAR_SIZE as u32));
+    }
+
+    #[test]
+    fn an_account_without_a_public_profile_is_named_by_how_it_signed_in() {
+        let account = named(
+            Err(anyhow::anyhow!("Profile not found")),
+            "did:web:bot.example",
+            "bot.example",
+        );
+        assert_eq!(account.did, "did:web:bot.example");
+        assert_eq!(account.handle, "bot.example");
     }
 
     #[test]
