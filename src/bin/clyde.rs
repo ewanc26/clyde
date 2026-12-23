@@ -5,8 +5,8 @@
 //!   clyde set-avatar   set the bot's profile picture to the Clyde logo
 //!   clyde doctor       check the setup: sign-in, membership, permissions, settings, sockets (changes nothing)
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
-//!   clyde mod ACTION DID [REASON] warn, kick, ban, unban or softban a member and log a case
-//!   clyde mod warns [DID] | removewarn RKEY | clearwarns DID
+//!   clyde mod ACTION MEMBER [REASON] warn, kick, ban, unban or softban a member and log a case
+//!   clyde mod warns [MEMBER] | removewarn RKEY | clearwarns MEMBER
 //!   clyde automod      watch text channels and log or act on automod hits
 //!   clyde command list|add|remove custom !name replies
 //!   clyde trigger list|add|remove keyword triggers
@@ -447,8 +447,18 @@ async fn announce_livestream(
     }
 }
 
-/// `clyde mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]`.
-/// `clyde mod warns [DID]`, `clyde mod removewarn RKEY` and `clyde mod clearwarns DID`.
+/// The DID a `mod` command acts on, saying which account a handle turned out to be.
+async fn mod_member(client: &reqwest::Client, bsky_api: &str, member: &str) -> Result<String> {
+    let did = bluesky::member_did(client, bsky_api, member).await?;
+    if did != member {
+        log(&format!("{member} is {did}"));
+    }
+    Ok(did)
+}
+
+/// `clyde mod warn|kick|ban|unban|softban MEMBER [REASON...] [--hide-messages]`.
+/// `clyde mod warns [MEMBER]`, `clyde mod removewarn RKEY` and `clyde mod clearwarns MEMBER`.
+/// `MEMBER` is a handle or a DID.
 /// Performs the action (kick, ban, unban, softban; warn is case-only), then writes a case
 /// record to the bot's repo. Every step honours COLIBRI_BOT_DRY_RUN.
 async fn mod_command(args: &[String]) -> Result<()> {
@@ -472,12 +482,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
     // Notes and warning management work on existing records.
     match rest.first().map(|s| s.as_str()) {
         Some("notes") => {
-            let subject = rest.get(1).map(|s| s.as_str());
-            if let Some(did) = subject {
-                if !did.starts_with("did:") {
-                    bail!("the member must be given as a DID");
-                }
-            }
+            let subject = match rest.get(1) {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let subject = subject.as_deref();
             let all = notes::list(&client, &session).await?;
             let mut found = false;
             for stored in all.iter().filter(|n| n.note.space == space) {
@@ -499,20 +508,19 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("addnote") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-                bail!("usage: clyde mod addnote DID NOTE...")
+            let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod addnote MEMBER NOTE...")
             };
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
             let note_text = rest[2..]
                 .iter()
                 .map(|s| s.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             if note_text.trim().is_empty() {
-                bail!("usage: clyde mod addnote DID NOTE...");
+                bail!("usage: clyde mod addnote MEMBER NOTE...");
             }
+            let did = mod_member(&client, &cfg.bsky_api, member).await?;
+            let did = did.as_str();
             let note = notes::Note {
                 space: space.clone(),
                 subject: did.to_string(),
@@ -547,12 +555,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("warns") => {
-            let subject = rest.get(1).map(|s| s.as_str());
-            if let Some(did) = subject {
-                if !did.starts_with("did:") {
-                    bail!("the member must be given as a DID");
-                }
-            }
+            let subject = match rest.get(1) {
+                Some(member) => Some(mod_member(&client, &cfg.bsky_api, member).await?),
+                None => None,
+            };
+            let subject = subject.as_deref();
             let all = cases::list(&client, &session).await?;
             let mut found = false;
             for stored in all
@@ -599,12 +606,11 @@ async fn mod_command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         Some("clearwarns") => {
-            let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-                bail!("usage: clyde mod clearwarns DID")
+            let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+                bail!("usage: clyde mod clearwarns MEMBER")
             };
-            if !did.starts_with("did:") {
-                bail!("the member must be given as a DID");
-            }
+            let did = mod_member(&client, &cfg.bsky_api, member).await?;
+            let did = did.as_str();
             let all = cases::list(&client, &session).await?;
             let targets: Vec<cases::StoredCase> = all
                 .into_iter()
@@ -642,7 +648,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
 
     if rest.first().map(|s| s.as_str()) == Some("purge") {
         let purge_args: Vec<&str> = rest.iter().skip(1).map(|s| s.as_str()).collect();
-        return purge_command(&client, &session, &purge_args).await;
+        return purge_command(&client, &session, &cfg.bsky_api, &purge_args).await;
     }
     match rest.first().map(|s| s.as_str()) {
         Some("lockdown") => {
@@ -661,16 +667,15 @@ async fn mod_command(args: &[String]) -> Result<()> {
     }
 
     if rest.first().map(|s| s.as_str()) == Some("tempban") {
-        let Some(did) = rest.get(1).map(|s| s.as_str()) else {
-            bail!("usage: clyde mod tempban DID DURATION [REASON...] [--hide-messages]")
+        let Some(member) = rest.get(1).map(|s| s.as_str()) else {
+            bail!("usage: clyde mod tempban MEMBER DURATION [REASON...] [--hide-messages]")
         };
-        if !did.starts_with("did:") {
-            bail!("the member must be given as a DID");
-        }
         let Some(raw_duration) = rest.get(2).map(|s| s.as_str()) else {
             bail!("tempban needs a duration, like 2h30m or 7d")
         };
         let seconds = duration::parse_duration(raw_duration)?;
+        let did = mod_member(&client, &cfg.bsky_api, member).await?;
+        let did = did.as_str();
         let reason = Some(
             rest[3..]
                 .iter()
@@ -742,11 +747,9 @@ async fn mod_command(args: &[String]) -> Result<()> {
         (Some("ban"), Some(d)) => (cases::CaseAction::Ban, d.to_string()),
         (Some("unban"), Some(d)) => (cases::CaseAction::Unban, d.to_string()),
         (Some("softban"), Some(d)) => (cases::CaseAction::Softban, d.to_string()),
-        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban|tempban DID [REASON...] [--hide-messages] | warns [DID] | removewarn RKEY | clearwarns DID | notes [DID] | addnote DID NOTE... | removenote RKEY | purge CHANNEL [--author DID] [--links] [--limit N] | lockdown CHANNEL | unlockdown CHANNEL"),
+        _ => bail!("usage: clyde mod warn|kick|ban|unban|softban|tempban MEMBER [REASON...] [--hide-messages] | warns [MEMBER] | removewarn RKEY | clearwarns MEMBER | notes [MEMBER] | addnote MEMBER NOTE... | removenote RKEY | purge CHANNEL [--author MEMBER] [--links] [--limit N] | lockdown CHANNEL | unlockdown CHANNEL"),
     };
-    if !subject.starts_with("did:") {
-        bail!("the member must be given as a DID");
-    }
+    let subject = mod_member(&client, &cfg.bsky_api, &subject).await?;
     let reason = Some(
         rest[2..]
             .iter()
@@ -972,10 +975,15 @@ async fn enforce_warn_threshold(
     }
 }
 
-/// `clyde mod purge CHANNEL [--author DID] [--links] [--limit N]`.
+/// `clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]`.
 /// Hides matching messages in a channel with the AppView's `hidden` label.
-async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str]) -> Result<()> {
-    let usage = "usage: clyde mod purge CHANNEL [--author DID] [--links] [--limit N]";
+async fn purge_command(
+    client: &reqwest::Client,
+    session: &Session,
+    bsky_api: &str,
+    args: &[&str],
+) -> Result<()> {
+    let usage = "usage: clyde mod purge CHANNEL [--author MEMBER] [--links] [--limit N]";
     let mut channel: Option<&str> = None;
     let mut author: Option<String> = None;
     let mut links_only = false;
@@ -984,11 +992,10 @@ async fn purge_command(client: &reqwest::Client, session: &Session, args: &[&str
     while let Some(arg) = it.next() {
         match *arg {
             "--author" => {
-                let did = it.next().ok_or_else(|| anyhow!("--author needs a DID"))?;
-                if !did.starts_with("did:") {
-                    bail!("--author must be a DID");
-                }
-                author = Some((*did).to_string());
+                let member = it
+                    .next()
+                    .ok_or_else(|| anyhow!("--author needs a handle or DID"))?;
+                author = Some(mod_member(client, bsky_api, member).await?);
             }
             "--links" => links_only = true,
             "--limit" => {

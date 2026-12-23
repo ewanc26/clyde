@@ -14,7 +14,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Join and sticky roles:** per-space `joinRoles` apply to every joiner; `stickyRoles` restores a member's roles if they rejoin within 30 days (with an optional role-name blacklist).
 - **Greetings:** welcome and farewell templates with `{user}`, `{space}` and `{random: a ~ b}` variables, posted on join and leave.
 - **Reaction roles:** bindings on panel messages with five modes (`normal`, `reversed`, `verify`, `unique`, `binding`); `clyde rr list|add|panel|remove` creates panels and bindings.
-- **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban DID DURATION`, driven by a persisted schedule file that clyde processes while running.
+- **Timed roles and temporary moderation:** delayed join roles (`timedRoles`), temporary roles (`clyde temprole add|list|cancel`) and `clyde mod tempban MEMBER DURATION`, driven by a persisted schedule file that clyde processes while running.
 - **Repeaters:** per-space scheduled messages posted to a channel on an interval (`clyde repeater list|add|edit|enable|disable|remove`), with template variables, optional rich-text facets, and persisted next-run state so restarts continue the cadence without duplicate posts.
 - **Feeds and notifications:** per-space RSS/Atom and Bluesky account feed subscriptions (`clyde feed list|add|edit|enable|disable|remove`) with optional mention/role, persisted dedupe state, RSS polling in `clyde run` and Bluesky post announcements through `clyde jetstream`.
 - **Levels and XP:** opt-in per-message XP with configurable range and cooldown, role rewards at configured levels (`clyde levels`), `!rank [DID]` and `!leaderboard` chat commands, and bounded persisted state.
@@ -129,15 +129,15 @@ cargo run --release -- suggest show ID
 cargo run --release -- suggest decide ID STATUS [REASON...]
 
 # Moderation
-cargo run --release -- mod warn|kick|ban|unban|softban DID [REASON...] [--hide-messages]
-cargo run --release -- mod tempban DID DURATION [REASON...] [--hide-messages]
-cargo run --release -- mod warns [DID]
+cargo run --release -- mod warn|kick|ban|unban|softban MEMBER [REASON...] [--hide-messages]
+cargo run --release -- mod tempban MEMBER DURATION [REASON...] [--hide-messages]
+cargo run --release -- mod warns [MEMBER]
 cargo run --release -- mod removewarn RKEY
 cargo run --release -- mod clearwarns DID
-cargo run --release -- mod notes [DID]
-cargo run --release -- mod addnote DID NOTE...
+cargo run --release -- mod notes [MEMBER]
+cargo run --release -- mod addnote MEMBER NOTE...
 cargo run --release -- mod removenote RKEY
-cargo run --release -- mod purge CHANNEL [--author DID] [--links] [--limit N]
+cargo run --release -- mod purge CHANNEL [--author MEMBER] [--links] [--limit N]
 cargo run --release -- mod lockdown CHANNEL
 cargo run --release -- mod unlockdown CHANNEL
 
@@ -215,13 +215,13 @@ Custom command and trigger replies support these variables: `{user}` / `{mention
 
 With `--rich`, the rendered reply is parsed as simple Markdown-like markup and posted with Colibri rich-text facets: `# `, `## `, `### ` headings, `> ` quotes, `- ` / `* ` bullet lists, `1. ` ordered items, triple-backtick fenced code blocks, plus `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`, `||spoiler||` and `[label](https://...)` links. Markup markers are removed from the posted text; unrecognised or unclosed markers stay literal. Multi-line replies can be stored by passing a quoted argument containing newlines. Without `--rich`, replies are posted as plain text.
 
-`mod warns` lists warnings for the space, or for one member when given a `DID`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` actions take the target as a `DID`, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
+`mod warns` lists warnings for the space, or for one member when given a `MEMBER`. `--hide-messages` hides the member's messages when used with `ban` or `tempban`. `mod` commands take a `MEMBER` as a handle (with or without `@`) or a DID; records store the DID. `mod` actions take the target first, followed by an optional reason; `tempban` takes a duration (`30s`, `2h30m`, `7d`, `1w`) before the reason.
 
 Logging channels are split by category: messages (creates when `--log-messages true`, plus edits and deletes), members (role changes, member updates and kick/ban/unban events), joins/leaves, and server changes (channel and role create/update/delete events). Any category without its own channel falls back to `--log`. Ignore lists suppress matching events: `--log-ignore-channel` drops events from that channel, `--log-ignore-member` drops events about that DID, and `--log-ignore-prefix` drops message logs whose text starts with the prefix. Message logs are never echoed into their own source channel. Log lines are posted as `📝 ...` and honour `COLIBRI_BOT_DRY_RUN`.
 
 Warning thresholds: with `--warn-threshold N` and `--warn-action kick|ban|tempban` (plus `--warn-tempban DURATION` for `tempban`), every Nth warning a member has inside the optional `--warn-window` (manual `mod warn` or the automod `warn` action) is followed by that action and its own case. It acts on the 3rd, 6th, 9th warning and so on, not on every warning after the 3rd, so a member who is kicked, rejoins and is warned once more is not punished again for the same warnings. Removing or clearing warnings lowers the count. Dry runs log what would happen.
 
-`mod notes [DID]` lists member notes for the space (optionally filtered to one member); `mod addnote DID NOTE...` saves a note and `mod removenote RKEY` deletes one by record key. `!report [MESSAGE_URI] REASON...` posts a report to the channel set with `--reports`. `mod purge CHANNEL` hides the channel's newest matching messages (`--author DID`, `--links`, `--limit 1..100`, default 50) using Colibri's `hidden` label. `mod lockdown CHANNEL` and `mod unlockdown CHANNEL` deny or restore `message.send` for the default role on that channel. Requires a bot role with moderation/label and channel management permissions.
+`mod notes [MEMBER]` lists member notes for the space (optionally filtered to one member); `mod addnote MEMBER NOTE...` saves a note and `mod removenote RKEY` deletes one by record key. `!report [MESSAGE_URI] REASON...` posts a report to the channel set with `--reports`. `mod purge CHANNEL` hides the channel's newest matching messages (`--author MEMBER`, `--links`, `--limit 1..100`, default 50) using Colibri's `hidden` label. `mod lockdown CHANNEL` and `mod unlockdown CHANNEL` deny or restore `message.send` for the default role on that channel. Requires a bot role with moderation/label and channel management permissions.
 
 Durations are used by `tempban`, `timedrole add`, `temprole add` and `repeater add`, with `s`, `m`, `h`, `d` and `w` units alone or combined (`30s`, `2h30m`, `7d`). Pending scheduled tasks (delayed join roles, temporary-role removals and tempban unbans) live in `.clyde-schedule.json` (override with `COLIBRI_BOT_SCHEDULE_FILE`) and are processed by `clyde run` every 15 seconds and on start-up. `!suggest` requires `suggestionsChannel` to be set and stores suggestions in the bot repo; `clyde suggest decide` updates them. Starboard mappings live in `.clyde-starboard.json` (override with `COLIBRI_BOT_STARBOARD_FILE`); the starboard is active when `starboardChannel` is set.
 
