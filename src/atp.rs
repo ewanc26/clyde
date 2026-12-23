@@ -10,20 +10,92 @@ use atrium_api::types::string::Did;
 use atrium_common::resolver::Resolver;
 use atrium_identity::did::{CommonDidResolver, CommonDidResolverConfig};
 use atrium_xrpc::error::XrpcErrorKind;
-use atrium_xrpc::http::Method;
+use atrium_xrpc::http::{Method, Request, Response};
 use atrium_xrpc::types::{InputDataOrBytes, OutputDataOrBytes};
-use atrium_xrpc::{Error as XrpcError, XrpcClient, XrpcRequest};
+use atrium_xrpc::{Error as XrpcError, HttpClient, XrpcClient, XrpcRequest};
 use atrium_xrpc_client::reqwest::{ReqwestClient, ReqwestClientBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The shortest gap between two attempts to sign in again, well inside a PDS's
-/// limit on `createSession`.
-const SIGN_IN_AGAIN_AFTER: Duration = Duration::from_secs(60);
+/// The gap before a second attempt to sign in again. It doubles after each
+/// failure, so a revoked password does not use up the account's daily allowance
+/// of `createSession` calls.
+const FIRST_WAIT: Duration = Duration::from_secs(60);
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
-type Xrpc = CredentialSession<MemorySessionStore, ReqwestClient>;
+/// The state of signing in again after a lost session.
+struct SignInAgain {
+    last_attempt: Option<Instant>,
+    wait: Duration,
+    /// Why the last attempt failed, to report alongside the failed request.
+    failure: Option<String>,
+}
+
+impl SignInAgain {
+    fn new() -> Self {
+        Self {
+            last_attempt: None,
+            wait: FIRST_WAIT,
+            failure: None,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        self.last_attempt.is_none_or(|at| at.elapsed() >= self.wait)
+    }
+
+    fn record(&mut self, failure: Option<String>) {
+        self.wait = match (&failure, &self.failure) {
+            (Some(_), Some(_)) => (self.wait * 2).min(LONGEST_WAIT),
+            _ => FIRST_WAIT,
+        };
+        self.failure = failure;
+        self.last_attempt = Some(Instant::now());
+    }
+}
+
+type Xrpc = CredentialSession<MemorySessionStore, Pinned>;
+
+/// The HTTP client under a session. Atrium moves a session to whatever endpoint
+/// the account's DID document names; this keeps every request, and so the
+/// password and tokens, on the configured PDS.
+struct Pinned {
+    inner: ReqwestClient,
+    pds: String,
+}
+
+impl HttpClient for Pinned {
+    async fn send_http(
+        &self,
+        mut request: Request<Vec<u8>>,
+    ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
+    {
+        let uri = request.uri().to_string();
+        if let Some(at) = uri.rfind("/xrpc/") {
+            *request.uri_mut() = format!("{}{}", self.pds, &uri[at..]).parse()?;
+        }
+        // Atrium refreshes through the client that made the failed call, so a
+        // proxied call would otherwise send the refresh token with this header.
+        if request.uri().path().ends_with(REFRESH_PATH) {
+            request.headers_mut().remove("atproto-proxy");
+        }
+        let mut response = self.inner.send_http(request).await?;
+        // With this header Atrium discards the body, and so the error code that
+        // says whether the token has expired.
+        response.headers_mut().remove("www-authenticate");
+        Ok(response)
+    }
+}
+
+impl XrpcClient for Pinned {
+    fn base_uri(&self) -> String {
+        self.pds.clone()
+    }
+}
+
+const REFRESH_PATH: &str = "/xrpc/com.atproto.server.refreshSession";
 
 /// The typed error for every call. It can never be built, so an error body always
 /// comes back untyped, which is the form Atrium checks for `ExpiredToken`.
@@ -44,8 +116,7 @@ pub struct PdsSession {
     /// Kept to sign in again if the session is lost.
     credentials: Arc<(String, String)>,
     /// Serialises requests, so two callers never refresh the session at once.
-    /// Holds the time of the last attempt to sign in again.
-    gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    gate: Arc<tokio::sync::Mutex<SignInAgain>>,
 }
 
 impl std::fmt::Debug for PdsSession {
@@ -60,38 +131,31 @@ impl PdsSession {
     /// Signs in to `pds` with a handle or DID and an app password.
     ///
     /// `http` is the caller's client, so custom CA roots (sandboxes) carry over.
-    /// Atrium takes the PDS endpoint from the account's DID document. If that
-    /// differs from `pds`, the sign-in fails rather than sending requests
-    /// somewhere else.
+    /// Every request goes to `pds`, whatever the account's DID document names, so
+    /// an entryway, alias or port-forward works.
     pub async fn sign_in(
         http: reqwest::Client,
         pds: &str,
         identifier: &str,
         password: &str,
     ) -> Result<(Self, AtpSession)> {
-        let xrpc = ReqwestClientBuilder::new(pds).client(http).build();
+        let pds = pds.trim_end_matches('/');
+        let xrpc = Pinned {
+            inner: ReqwestClientBuilder::new(pds).client(http).build(),
+            pds: pds.to_string(),
+        };
         let agent = CredentialSession::new(xrpc, MemorySessionStore::default());
         let output = agent
             .login(identifier, password)
             .await
-            .map_err(|e| anyhow!("Sign-in failed: {e}"))?;
-        let endpoint = agent.get_endpoint().await;
-        if !endpoint
-            .trim_end_matches('/')
-            .eq_ignore_ascii_case(pds.trim_end_matches('/'))
-        {
-            bail!(
-                "The account's PDS is {endpoint}, but the configured PDS is {pds}. \
-                 Remove the PDS override or point it at the account's PDS."
-            );
-        }
+            .map_err(|e| anyhow!("Sign-in failed: {}", with_causes(&e)))?;
         let did = output.did.to_string();
         Ok((
             Self {
                 xrpc: Arc::new(agent),
                 did,
                 credentials: Arc::new((identifier.to_string(), password.to_string())),
-                gate: Arc::new(tokio::sync::Mutex::new(None)),
+                gate: Arc::new(tokio::sync::Mutex::new(SignInAgain::new())),
             },
             output,
         ))
@@ -141,15 +205,21 @@ impl PdsSession {
         self.send(nsid, &request, None).await
     }
 
-    /// Signs in again, at most once per `SIGN_IN_AGAIN_AFTER`. A failure is left
-    /// for the request itself to report.
-    async fn sign_in_again(&self, last_attempt: &mut Option<Instant>) -> bool {
-        if last_attempt.is_some_and(|at| at.elapsed() < SIGN_IN_AGAIN_AFTER) {
+    /// Signs in again if an attempt is due. Returns whether there is a new session.
+    async fn sign_in_again(&self, state: &mut SignInAgain) -> bool {
+        if !state.is_due() {
             return false;
         }
-        *last_attempt = Some(Instant::now());
         let (identifier, password) = &*self.credentials;
-        self.xrpc.login(identifier, password).await.is_ok()
+        let failure = self
+            .xrpc
+            .login(identifier, password)
+            .await
+            .err()
+            .map(|e| with_causes(&e));
+        let signed_in = failure.is_none();
+        state.record(failure);
+        signed_in
     }
 
     /// Sends once through Atrium, which refreshes and retries an expired token.
@@ -180,18 +250,18 @@ impl PdsSession {
         request: &XrpcRequest<Value, Value>,
         proxy: Option<&str>,
     ) -> Result<Value> {
-        let mut last_attempt = self.gate.lock().await;
+        let mut again = self.gate.lock().await;
         // Atrium drops the whole session when a refresh fails, even for a passing
         // network fault, and nothing else would bring it back.
         if self.xrpc.get_session().await.is_none() {
-            self.sign_in_again(&mut last_attempt).await;
+            self.sign_in_again(&mut again).await;
         }
         let mut result = self.dispatch(request, proxy).await?;
         // The session went during this request: the server refused the token, so
         // nothing was carried out and it is safe to send again.
         if result.is_err()
             && self.xrpc.get_session().await.is_none()
-            && self.sign_in_again(&mut last_attempt).await
+            && self.sign_in_again(&mut again).await
         {
             result = self.dispatch(request, proxy).await?;
         }
@@ -203,7 +273,15 @@ impl PdsSession {
             // A success reply labelled JSON with nothing readable in it, such as an
             // empty body. The request was carried out, so it is not a failure.
             Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
-            Err(error) => bail!("{nsid} failed: {}", describe(&error)),
+            Err(error) => {
+                let reason = describe(&error);
+                match &again.failure {
+                    Some(failure) if self.xrpc.get_session().await.is_none() => {
+                        bail!("{nsid} failed: {reason} (signing in again failed: {failure})")
+                    }
+                    _ => bail!("{nsid} failed: {reason}"),
+                }
+            }
         }
     }
 }
@@ -305,7 +383,22 @@ fn describe(error: &XrpcError<NoTypedError>) -> String {
         }
         return response.status.to_string();
     }
-    error.to_string()
+    with_causes(error)
+}
+
+/// The error and what caused it, such as the certificate error behind a failed
+/// request.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text = format!("{text}: {cause_text}");
+        }
+        source = cause.source();
+    }
+    text
 }
 
 #[cfg(test)]
@@ -797,13 +890,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pds_override_that_differs_from_the_did_document_is_refused() {
-        let (base, _) = fake_pds_advertising(Some("https://elsewhere.invalid")).await;
-        let err = PdsSession::sign_in(reqwest::Client::new(), &base, "test.invalid", "pw")
+    async fn requests_stay_on_the_configured_pds_whatever_the_did_document_says() {
+        let (base, seen) = fake_pds_advertising(Some("https://elsewhere.invalid")).await;
+        let pds = signed_in(&base).await;
+        // Refreshes too, which hands Atrium the other endpoint a second time.
+        pds.query("app.test.query", &json!({}), None).await.unwrap();
+        pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(count(&seen, "app.test.query"), 3);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_during_a_proxied_call_is_not_proxied() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("configured PDS"), "{err}");
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let refresh = seen
+            .iter()
+            .find(|r| r.path.ends_with("refreshSession"))
+            .expect("the session was refreshed");
+        assert_eq!(refresh.proxy, None);
+    }
+
+    #[test]
+    fn the_wait_to_sign_in_again_doubles_while_it_keeps_failing() {
+        let mut state = SignInAgain::new();
+        assert!(state.is_due());
+        state.record(Some("no".into()));
+        assert!(!state.is_due());
+        assert_eq!(state.wait, FIRST_WAIT);
+        state.record(Some("no".into()));
+        assert_eq!(state.wait, FIRST_WAIT * 2);
+        for _ in 0..10 {
+            state.record(Some("no".into()));
+        }
+        assert_eq!(state.wait, LONGEST_WAIT);
+        state.record(None);
+        assert_eq!(state.wait, FIRST_WAIT);
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub async fn login(
     })
 }
 
-/// A query or procedure on the PDS (no proxy header).
+/// The signed-in PDS session.
 fn signed_in(s: &Session) -> Result<&crate::atp::PdsSession> {
     s.client
         .as_ref()
