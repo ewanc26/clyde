@@ -16,6 +16,11 @@ use atrium_xrpc::{Error as XrpcError, XrpcClient, XrpcRequest};
 use atrium_xrpc_client::reqwest::{ReqwestClient, ReqwestClientBuilder};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The shortest gap between two attempts to sign in again, well inside a PDS's
+/// limit on `createSession`.
+const SIGN_IN_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 type Xrpc = CredentialSession<MemorySessionStore, ReqwestClient>;
 
@@ -35,8 +40,11 @@ impl std::fmt::Display for NoTypedError {
 pub struct PdsSession {
     xrpc: Arc<Xrpc>,
     did: String,
+    /// Kept to sign in again if the session is lost.
+    credentials: Arc<(String, String)>,
     /// Serialises requests, so two callers never refresh the session at once.
-    gate: Arc<tokio::sync::Mutex<()>>,
+    /// Holds the time of the last attempt to sign in again.
+    gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
 impl std::fmt::Debug for PdsSession {
@@ -81,7 +89,8 @@ impl PdsSession {
             Self {
                 xrpc: Arc::new(agent),
                 did,
-                gate: Arc::new(tokio::sync::Mutex::new(())),
+                credentials: Arc::new((identifier.to_string(), password.to_string())),
+                gate: Arc::new(tokio::sync::Mutex::new(None)),
             },
             output,
         ))
@@ -131,19 +140,28 @@ impl PdsSession {
         self.send(nsid, &request, None).await
     }
 
-    async fn send(
+    /// Signs in again, at most once per `SIGN_IN_AGAIN_AFTER`. A failure is left
+    /// for the request itself to report.
+    async fn sign_in_again(&self, last_attempt: &mut Option<Instant>) -> bool {
+        if last_attempt.is_some_and(|at| at.elapsed() < SIGN_IN_AGAIN_AFTER) {
+            return false;
+        }
+        *last_attempt = Some(Instant::now());
+        let (identifier, password) = &*self.credentials;
+        self.xrpc.login(identifier, password).await.is_ok()
+    }
+
+    /// Sends once through Atrium, which refreshes and retries an expired token.
+    async fn dispatch(
         &self,
-        nsid: &str,
         request: &XrpcRequest<Value, Value>,
         proxy: Option<&str>,
-    ) -> Result<Value> {
-        let _turn = self.gate.lock().await;
-        // Atrium retries once after refreshing the session when the token has expired.
-        let result = match proxy {
+    ) -> Result<std::result::Result<OutputDataOrBytes<Value>, XrpcError<NoTypedError>>> {
+        Ok(match proxy {
             Some(proxy) => {
                 let (did, service) = split_proxy(proxy)?;
-                let proxied = self.xrpc.clone_with_proxy(did, service);
-                proxied
+                self.xrpc
+                    .clone_with_proxy(did, service)
                     .send_xrpc::<Value, Value, Value, NoTypedError>(request)
                     .await
             }
@@ -152,7 +170,30 @@ impl PdsSession {
                     .send_xrpc::<Value, Value, Value, NoTypedError>(request)
                     .await
             }
-        };
+        })
+    }
+
+    async fn send(
+        &self,
+        nsid: &str,
+        request: &XrpcRequest<Value, Value>,
+        proxy: Option<&str>,
+    ) -> Result<Value> {
+        let mut last_attempt = self.gate.lock().await;
+        // Atrium drops the whole session when a refresh fails, even for a passing
+        // network fault, and nothing else would bring it back.
+        if self.xrpc.get_session().await.is_none() {
+            self.sign_in_again(&mut last_attempt).await;
+        }
+        let mut result = self.dispatch(request, proxy).await?;
+        // The session went during this request: the server refused the token, so
+        // nothing was carried out and it is safe to send again.
+        if result.is_err()
+            && self.xrpc.get_session().await.is_none()
+            && self.sign_in_again(&mut last_attempt).await
+        {
+            result = self.dispatch(request, proxy).await?;
+        }
         match result {
             Ok(OutputDataOrBytes::Data(value)) => Ok(value),
             Ok(OutputDataOrBytes::Bytes(bytes)) => {
@@ -260,6 +301,23 @@ pub(crate) mod test_support {
     }
 
     pub async fn fake_pds_advertising(advertised: Option<&str>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        fake_pds_with(advertised, Refresh::Works).await
+    }
+
+    /// What the fake PDS does when the session is refreshed.
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Refresh {
+        Works,
+        /// It fails, and signing in again gives a working token.
+        Fails,
+        /// It fails, and so does every later sign-in.
+        FailsForGood,
+    }
+
+    pub async fn fake_pds_with(
+        advertised: Option<&str>,
+        refresh: Refresh,
+    ) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -280,7 +338,30 @@ pub(crate) mod test_support {
                         content_type: headers.get("content-type").cloned(),
                         body_len,
                     });
-                    let (status, body) = route(&b, &path, &auth);
+                    let sign_ins = log
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.path.ends_with("createSession"))
+                        .count();
+                    let (status, body) = match refresh {
+                        Refresh::Works => route(&b, &path, &auth),
+                        _ if path.ends_with("refreshSession") => ("502 Bad Gateway", String::new()),
+                        Refresh::Fails if path.ends_with("createSession") && sign_ins > 1 => (
+                            "200 OK",
+                            session_json(&b, "access-2", "refresh-2").to_string(),
+                        ),
+                        Refresh::FailsForGood
+                            if path.ends_with("createSession") && sign_ins > 1 =>
+                        {
+                            ("502 Bad Gateway", String::new())
+                        }
+                        _ if auth.is_empty() && !path.ends_with("createSession") => (
+                            "401 Unauthorized",
+                            json!({"error": "AuthMissing"}).to_string(),
+                        ),
+                        _ => route(&b, &path, &auth),
+                    };
                     write_response(&mut stream, status, &body).await;
                 });
             }
@@ -547,6 +628,53 @@ mod tests {
             .iter()
             .all(|r| r.content_type.as_deref() == Some("image/png")));
         assert_eq!(uploads[1].auth, "Bearer access-2");
+    }
+
+    fn count(seen: &std::sync::Mutex<Vec<Seen>>, path_end: &str) -> usize {
+        let seen = seen.lock().unwrap();
+        seen.iter().filter(|r| r.path.ends_with(path_end)).count()
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_signs_in_again_and_sends_the_request_again() {
+        let (base, seen) = fake_pds_with(None, Refresh::Fails).await;
+        let pds = signed_in(&base).await;
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
+        assert_eq!(count(&seen, "createSession"), 2);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_is_not_repeated_on_every_request() {
+        let (base, seen) = fake_pds_with(None, Refresh::FailsForGood).await;
+        let pds = signed_in(&base).await;
+        for _ in 0..3 {
+            pds.query("app.test.query", &json!({}), None)
+                .await
+                .unwrap_err();
+        }
+        assert_eq!(
+            count(&seen, "createSession"),
+            2,
+            "the first, then one retry"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pds_call_after_a_proxied_one_has_no_proxy_header() {
+        let (base, seen) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let proxy = "did:web:appview.test#colibri_appview";
+        pds.query("app.test.query", &json!({}), Some(proxy))
+            .await
+            .unwrap();
+        pds.procedure("app.test.empty", &json!({}), None)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let last = seen.last().unwrap();
+        assert!(last.path.ends_with("app.test.empty"));
+        assert_eq!(last.proxy, None);
     }
 
     #[tokio::test]
