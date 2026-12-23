@@ -13,11 +13,12 @@ crc32fast = "1"
 flate2 = "1"
 futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-atrium-api = { version = "0.27", default-features = false, features = ["agent", "bluesky"] }
-atrium-xrpc = "0.12"
-atrium-common = "0.1"
-atrium-identity = "0.3"
-atrium-xrpc-client = { version = "0.5", default-features = false, features = ["reqwest"] }
+# Atrium is pre-1.0, so each crate is pinned to an exact version.
+atrium-api = { version = "=0.27.0", default-features = false, features = ["agent", "bluesky"] }
+atrium-xrpc = "=0.12.4"
+atrium-common = "=0.1.4"
+atrium-identity = "=0.3.0"
+atrium-xrpc-client = { version = "=0.5.15", default-features = false, features = ["reqwest"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 webpki-roots = "1"
