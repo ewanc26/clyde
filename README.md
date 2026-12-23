@@ -300,7 +300,7 @@ It keeps the rest of the profile record as it is. With `COLIBRI_BOT_DRY_RUN=true
 The bot can also render a deterministic avatar from its account details (the DID and the lower-cased handle). This writes a PNG and changes nothing on the account:
 
 ```sh
-COLIBRI_BOT_HANDLE=did:plc:... cargo run --release -- avatar avatar.png
+COLIBRI_BOT_HANDLE=bot.example.test cargo run --release -- avatar avatar.png
 ```
 
 ## Testing
