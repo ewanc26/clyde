@@ -145,6 +145,23 @@ pub async fn lookup_account(
     Ok((profile.did, profile.handle))
 }
 
+/// The DID of a member an operator named by handle or DID. A DID is taken as
+/// given; a handle may start with `@`.
+pub async fn member_did(http: &reqwest::Client, api: &str, member: &str) -> Result<String> {
+    if member.starts_with("did:") {
+        return Ok(member.to_string());
+    }
+    let handle = member.strip_prefix('@').unwrap_or(member);
+    if Handle::new(handle.to_string()).is_err() {
+        bail!("the member must be given as a handle or DID, not \"{member}\"");
+    }
+    let did = resolve_handle(http, api, handle).await?;
+    if !did.starts_with("did:") {
+        bail!("\"{handle}\" did not resolve to a DID");
+    }
+    Ok(did)
+}
+
 /// The account's handle, or `None` when it has no usable one.
 pub async fn handle_of(http: &reqwest::Client, api: &str, did: &str) -> Option<String> {
     let (_, handle) = lookup_account(http, api, did).await.ok()?;
@@ -249,5 +266,30 @@ mod tests {
             "Could not resolve handle \"missing.test\": \
              com.atproto.identity.resolveHandle failed: InvalidRequest"
         );
+    }
+
+    #[tokio::test]
+    async fn a_member_is_a_did_as_given_or_a_resolved_handle() {
+        let http = reqwest::Client::new();
+        let nowhere = "http://127.0.0.1:1";
+        let did = member_did(&http, nowhere, "did:plc:a").await.unwrap();
+        assert_eq!(did, "did:plc:a");
+        assert!(member_did(&http, nowhere, "nonsense").await.is_err());
+        assert!(member_did(&http, nowhere, "a.test").await.is_err());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (target, ..) = read_request_target(&mut socket).await;
+            write_response(&mut socket, "200 OK", r#"{"did":"did:plc:b"}"#).await;
+            target
+        });
+        let did = member_did(&http, &api, "@b.test").await.unwrap();
+        assert_eq!(did, "did:plc:b");
+        assert!(server
+            .await
+            .unwrap()
+            .ends_with("resolveHandle?handle=b.test"));
     }
 }
