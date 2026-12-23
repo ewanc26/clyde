@@ -85,7 +85,8 @@ pub async fn set_avatar(
     )
     .await
     {
-        Ok(current) => current["value"].clone(),
+        Ok(current) if current["value"].is_object() => current["value"].clone(),
+        Ok(_) => bail!("Could not read the current profile: the reply held no record"),
         Err(e) if e.to_string().contains("RecordNotFound") => json!({}),
         // Writing on any other failure would replace the profile with only the avatar.
         Err(e) => return Err(e.context("Could not read the current profile")),

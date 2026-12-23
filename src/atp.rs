@@ -19,18 +19,27 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The gap before a second attempt to sign in again. It doubles after each
-/// failure, so a revoked password does not use up the account's daily allowance
-/// of `createSession` calls.
+/// The gap before a second attempt to sign in again. It doubles while the server
+/// keeps refusing, so a revoked password does not use up the account's daily
+/// allowance of `createSession` calls. After an outage it stays at this, so the
+/// bot is back soon after the PDS is.
 const FIRST_WAIT: Duration = Duration::from_secs(60);
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// Why an attempt to sign in again failed.
+struct Failure {
+    reason: String,
+    /// The server turned the request down (4xx), rather than being unreachable
+    /// or broken.
+    refused: bool,
+}
 
 /// The state of signing in again after a lost session.
 struct SignInAgain {
     last_attempt: Option<Instant>,
     wait: Duration,
-    /// Why the last attempt failed, to report alongside the failed request.
-    failure: Option<String>,
+    /// The last failure, to report alongside the failed request.
+    failure: Option<Failure>,
 }
 
 impl SignInAgain {
@@ -46,9 +55,11 @@ impl SignInAgain {
         self.last_attempt.is_none_or(|at| at.elapsed() >= self.wait)
     }
 
-    fn record(&mut self, failure: Option<String>) {
+    fn record(&mut self, failure: Option<Failure>) {
         self.wait = match (&failure, &self.failure) {
-            (Some(_), Some(_)) => (self.wait * 2).min(LONGEST_WAIT),
+            (Some(new), Some(old)) if new.refused && old.refused => {
+                (self.wait * 2).min(LONGEST_WAIT)
+            }
             _ => FIRST_WAIT,
         };
         self.failure = failure;
@@ -148,7 +159,7 @@ impl PdsSession {
         let output = agent
             .login(identifier, password)
             .await
-            .map_err(|e| anyhow!("Sign-in failed: {}", with_causes(&e)))?;
+            .map_err(|e| anyhow!("Sign-in failed: {}", explain(&e)))?;
         let did = output.did.to_string();
         Ok((
             Self {
@@ -216,7 +227,10 @@ impl PdsSession {
             .login(identifier, password)
             .await
             .err()
-            .map(|e| with_causes(&e));
+            .map(|e| Failure {
+                refused: matches!(&e, XrpcError::XrpcResponse(r) if r.status.is_client_error()),
+                reason: explain(&e),
+            });
         let signed_in = failure.is_none();
         state.record(failure);
         signed_in
@@ -277,7 +291,10 @@ impl PdsSession {
                 let reason = describe(&error);
                 match &again.failure {
                     Some(failure) if self.xrpc.get_session().await.is_none() => {
-                        bail!("{nsid} failed: {reason} (signing in again failed: {failure})")
+                        bail!(
+                            "{nsid} failed: {reason} (signing in again failed: {})",
+                            failure.reason
+                        )
                     }
                     _ => bail!("{nsid} failed: {reason}"),
                 }
@@ -383,14 +400,18 @@ fn describe(error: &XrpcError<NoTypedError>) -> String {
         }
         return response.status.to_string();
     }
-    with_causes(error)
+    explain(error)
 }
 
-/// The error and what caused it, such as the certificate error behind a failed
-/// request.
-fn with_causes(error: &dyn std::error::Error) -> String {
+/// The error and, for a failed request, what caused it, such as a certificate
+/// error. Atrium does not link the transport error as a source, and reqwest's
+/// message leaves its own cause out, so the chain is walked from the inner error.
+fn explain<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> String {
     let mut text = error.to_string();
-    let mut source = error.source();
+    let mut source = match error {
+        XrpcError::HttpClient(inner) => inner.source(),
+        _ => None,
+    };
     while let Some(cause) = source {
         let cause_text = cause.to_string();
         if !text.contains(&cause_text) {
@@ -828,7 +849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pds_override_in_different_case_still_matches() {
+    async fn a_pds_override_with_an_upper_case_host_works() {
         let (base, _) = fake_pds().await;
         PdsSession::sign_in(
             reqwest::Client::new(),
@@ -838,6 +859,18 @@ mod tests {
         )
         .await
         .expect("hosts are case-insensitive");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_sent_says_why() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let err = PdsSession::sign_in(reqwest::Client::new(), &base, "test.invalid", "pw")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Connection refused"), "{err}");
     }
 
     #[tokio::test]
@@ -919,15 +952,25 @@ mod tests {
     fn the_wait_to_sign_in_again_doubles_while_it_keeps_failing() {
         let mut state = SignInAgain::new();
         assert!(state.is_due());
-        state.record(Some("no".into()));
+        let failure = |refused| {
+            Some(Failure {
+                reason: "no".into(),
+                refused,
+            })
+        };
+        state.record(failure(true));
         assert!(!state.is_due());
         assert_eq!(state.wait, FIRST_WAIT);
-        state.record(Some("no".into()));
+        state.record(failure(true));
         assert_eq!(state.wait, FIRST_WAIT * 2);
         for _ in 0..10 {
-            state.record(Some("no".into()));
+            state.record(failure(true));
         }
         assert_eq!(state.wait, LONGEST_WAIT);
+        // An unreachable or broken server does not lengthen the wait.
+        state.record(failure(false));
+        state.record(failure(false));
+        assert_eq!(state.wait, FIRST_WAIT);
         state.record(None);
         assert_eq!(state.wait, FIRST_WAIT);
     }
