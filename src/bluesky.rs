@@ -1,7 +1,11 @@
 //! Public Bluesky reads: list membership and profile lookups. No sign-in.
 
+use crate::atp::public_query;
 use anyhow::{bail, Context, Result};
+use atrium_api::app::bsky::{actor::get_profile, graph::get_list};
+use atrium_api::com::atproto::identity::resolve_handle;
 use serde::Deserialize;
+use serde_json::json;
 
 /// Production Bluesky AppView for public reads (list members, handles).
 pub const PUBLIC_APPVIEW: &str = "https://public.api.bsky.app";
@@ -76,15 +80,14 @@ struct Subject {
 }
 
 pub async fn resolve_handle(http: &reqwest::Client, api: &str, handle: &str) -> Result<String> {
-    let body: ResolveHandle = http
-        .get(format!("{api}/xrpc/com.atproto.identity.resolveHandle"))
-        .query(&[("handle", handle)])
-        .send()
-        .await?
-        .error_for_status()
-        .with_context(|| format!("Could not resolve handle \"{handle}\""))?
-        .json()
-        .await?;
+    let body: ResolveHandle = public_query(
+        http,
+        api,
+        resolve_handle::NSID,
+        &json!({ "handle": handle }),
+    )
+    .await
+    .with_context(|| format!("Could not resolve handle \"{handle}\""))?;
     Ok(body.did)
 }
 
@@ -108,19 +111,13 @@ pub async fn fetch_list_members(
     let mut dids = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let mut query = vec![("list", list_uri.to_string()), ("limit", "100".to_string())];
+        let mut query = json!({ "list": list_uri, "limit": 100 });
         if let Some(c) = &cursor {
-            query.push(("cursor", c.clone()));
+            query["cursor"] = json!(c);
         }
-        let page: GetList = http
-            .get(format!("{api}/xrpc/app.bsky.graph.getList"))
-            .query(&query)
-            .send()
-            .await?
-            .error_for_status()
-            .with_context(|| format!("Could not read list {list_uri}"))?
-            .json()
-            .await?;
+        let page: GetList = public_query(http, api, get_list::NSID, &query)
+            .await
+            .with_context(|| format!("Could not read list {list_uri}"))?;
         dids.extend(page.items.into_iter().map(|i| i.subject.did));
         match page.cursor {
             Some(c) if !c.is_empty() => cursor = Some(c),
@@ -136,15 +133,14 @@ pub async fn lookup_account(
     api: &str,
     identifier: &str,
 ) -> Result<(String, String)> {
-    let profile: ProfileView = http
-        .get(format!("{api}/xrpc/app.bsky.actor.getProfile"))
-        .query(&[("actor", identifier)])
-        .send()
-        .await?
-        .error_for_status()
-        .with_context(|| format!("Could not read the profile of {identifier}"))?
-        .json()
-        .await?;
+    let profile: ProfileView = public_query(
+        http,
+        api,
+        get_profile::NSID,
+        &json!({ "actor": identifier }),
+    )
+    .await
+    .with_context(|| format!("Could not read the profile of {identifier}"))?;
     Ok((profile.did, profile.handle))
 }
 
@@ -174,5 +170,77 @@ mod tests {
             }
         );
         assert!(parse_list_input("https://example.com/nope").is_err());
+    }
+
+    use crate::atp::test_support::{read_request_target, write_response};
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    /// A fake public AppView. Returns its URL and the request targets it saw.
+    async fn fake_appview() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let (target, _, _) = read_request_target(&mut stream).await;
+                    log.lock().unwrap().push(target.clone());
+                    // Items carry only what is read, plus an unreadable extra field.
+                    let (status, body) = if target.contains("missing") {
+                        ("400 Bad Request", r#"{"error":"InvalidRequest"}"#)
+                    } else if target.contains("empty") {
+                        ("200 OK", "{}")
+                    } else if target.contains("cursor=next") {
+                        ("200 OK", r#"{"items":[{"subject":{"did":"did:plc:b"}}]}"#)
+                    } else {
+                        (
+                            "200 OK",
+                            r#"{"items":[{"subject":{"did":"did:plc:a","createdAt":7}}],"cursor":"next"}"#,
+                        )
+                    };
+                    write_response(&mut stream, status, body).await;
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn a_list_is_read_page_by_page() {
+        let (base, seen) = fake_appview().await;
+        let dids = fetch_list_members(&reqwest::Client::new(), &base, "at://x")
+            .await
+            .unwrap();
+        assert_eq!(dids, ["did:plc:a", "did:plc:b"]);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("/xrpc/app.bsky.graph.getList?"));
+        assert!(seen[0].contains("list=at%3A%2F%2Fx") && seen[0].contains("limit=100"));
+        assert!(seen[1].contains("cursor=next"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_items_is_an_empty_list() {
+        let (base, _) = fake_appview().await;
+        let dids = fetch_list_members(&reqwest::Client::new(), &base, "empty")
+            .await
+            .unwrap();
+        assert!(dids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_read_says_what_was_being_read_and_why() {
+        let (base, _) = fake_appview().await;
+        let err = resolve_handle(&reqwest::Client::new(), &base, "missing.test")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "Could not resolve handle \"missing.test\": \
+             com.atproto.identity.resolveHandle failed: InvalidRequest"
+        );
     }
 }

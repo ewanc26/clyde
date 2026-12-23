@@ -14,6 +14,7 @@ use atrium_xrpc::http::Method;
 use atrium_xrpc::types::{InputDataOrBytes, OutputDataOrBytes};
 use atrium_xrpc::{Error as XrpcError, XrpcClient, XrpcRequest};
 use atrium_xrpc_client::reqwest::{ReqwestClient, ReqwestClientBuilder};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -205,6 +206,36 @@ impl PdsSession {
             Err(error) => bail!("{nsid} failed: {}", describe(&error)),
         }
     }
+}
+
+/// A query on a public service, with no sign-in. The reply is decoded into `T`,
+/// which names only the fields the caller reads, so an unexpected value in any
+/// other field does not fail the call.
+pub async fn public_query<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    service: &str,
+    nsid: &str,
+    params: &Value,
+) -> Result<T> {
+    let xrpc = ReqwestClientBuilder::new(service)
+        .client(http.clone())
+        .build();
+    let request = XrpcRequest {
+        method: Method::GET,
+        nsid: nsid.to_string(),
+        parameters: Some(params.clone()),
+        input: None::<InputDataOrBytes<Value>>,
+        encoding: None,
+    };
+    let reply = xrpc
+        .send_xrpc::<Value, Value, Value, NoTypedError>(&request)
+        .await
+        .map_err(|e| anyhow!("{nsid} failed: {}", describe(&e)))?;
+    let decoded = match reply {
+        OutputDataOrBytes::Data(value) => serde_json::from_value(value),
+        OutputDataOrBytes::Bytes(bytes) => serde_json::from_slice(&bytes),
+    };
+    decoded.with_context(|| format!("{nsid} returned an unexpected reply"))
 }
 
 /// The PDS listed in a `did:plc` account's document, resolved through atrium-identity.
@@ -410,8 +441,17 @@ pub(crate) mod test_support {
         })
     }
 
-    /// Reads one request: its path and lowercased headers.
+    /// Reads one request: its path without the query string, and lowercased headers.
     pub async fn read_request(stream: &mut TcpStream) -> (String, HashMap<String, String>, usize) {
+        let (target, headers, length) = read_request_target(stream).await;
+        let path = target.split('?').next().unwrap_or_default().to_string();
+        (path, headers, length)
+    }
+
+    /// As `read_request`, keeping the query string.
+    pub async fn read_request_target(
+        stream: &mut TcpStream,
+    ) -> (String, HashMap<String, String>, usize) {
         let mut buf = Vec::new();
         let header_end = loop {
             let mut chunk = [0u8; 1024];
@@ -429,9 +469,6 @@ pub(crate) mod test_support {
         let path = lines
             .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .unwrap_or_default()
-            .split('?')
-            .next()
             .unwrap_or_default()
             .to_string();
         let headers: HashMap<String, String> = lines
