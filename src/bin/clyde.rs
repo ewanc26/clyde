@@ -696,7 +696,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
         // Read the schedule before banning: if it cannot be read, the unban could
         // not be saved, so nothing should happen.
         let path = schedule_path(&cfg);
-        let mut sched = schedule::Schedule::load(&path)
+        schedule::Schedule::load(&path)
             .with_context(|| format!("could not load schedule from {}", path.display()))?;
         let banned = colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await;
         match assume_banned(banned)? {
@@ -719,9 +719,10 @@ async fn mod_command(args: &[String]) -> Result<()> {
             ));
             Ok(())
         } else {
-            sched.upsert(task).map(|_| {
-                log(&format!("scheduled an unban for {did} in {raw_duration}"));
-            })
+            // Read it again: it may have changed while the ban was in flight.
+            schedule::Schedule::load(&path)
+                .and_then(|mut sched| sched.upsert(task))
+                .map(|_| log(&format!("scheduled an unban for {did} in {raw_duration}")))
         };
         let case = cases::Case {
             space: space.clone(),
