@@ -408,16 +408,27 @@ fn parse_reaction_target(v: &Value) -> Option<(String, String)> {
 /// Opens the socket on `host`, authenticated with a service-auth token for the events method.
 /// `ca_file` adds an extra trusted CA (sandboxes only).
 pub async fn connect(host: &str, token: &str, ca_file: Option<&str>) -> Result<Socket> {
+    connect_within(host, token, ca_file, crate::atp::REQUEST_TIMEOUT).await
+}
+
+async fn connect_within(
+    host: &str,
+    token: &str,
+    ca_file: Option<&str>,
+    limit: std::time::Duration,
+) -> Result<Socket> {
     let url = format!("wss://{host}/xrpc/{EVENTS_NSID}");
     let mut request = url.into_client_request()?;
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse()?);
     let connector = tokio_tungstenite::Connector::Rustls(crate::tls::client_config(ca_file)?);
-    let (socket, _) =
-        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
-            .await
-            .map_err(|e| anyhow!("events socket connect failed: {e}"))?;
+    let handshake =
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector));
+    let (socket, _) = tokio::time::timeout(limit, handshake)
+        .await
+        .map_err(|_| anyhow!("events socket connect timed out"))?
+        .map_err(|e| anyhow!("events socket connect failed: {e}"))?;
     Ok(socket)
 }
 
@@ -460,6 +471,17 @@ pub async fn next_frame(reader: &mut Reader) -> Option<Result<Frame>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_silent_events_host_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let limit = std::time::Duration::from_millis(200);
+        let err = connect_within(&host, "token", None, limit)
+            .await
+            .expect_err("nothing answers");
+        assert!(err.to_string().contains("timed out"), "{err}");
+    }
 
     const CHANNEL: &str = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
 

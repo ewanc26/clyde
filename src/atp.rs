@@ -321,6 +321,9 @@ impl PdsSession {
                             failure.reason
                         )
                     }
+                    _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
+                        Err(Unanswered(format!("{nsid} failed: {reason}")).into())
+                    }
                     _ => bail!("{nsid} failed: {reason}"),
                 }
             }
@@ -451,6 +454,62 @@ fn split_proxy(proxy: &str) -> Result<(Did, &str)> {
         .ok_or_else(|| anyhow!("atproto-proxy needs did#service, got {proxy}"))?;
     let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid proxy DID {did}: {e}"))?;
     Ok((did, service))
+}
+
+/// How long to wait to connect, and for a whole request and its reply. Without
+/// a limit one hung server stalls everything behind it.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The HTTP client every request goes through, trusting `ca_file` too if given.
+pub fn http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
+    http_client_within(ca_file, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
+}
+
+fn http_client_within(
+    ca_file: Option<&str>,
+    connect: Duration,
+    total: Duration,
+) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .user_agent("clyde")
+        .connect_timeout(connect)
+        .timeout(total);
+    Ok(crate::tls::http_builder(builder, ca_file)?.build()?)
+}
+
+/// A procedure that was sent but timed out waiting for its reply, so it may or
+/// may not have been carried out.
+#[derive(Debug)]
+pub struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// Whether `error` is an [`Unanswered`] procedure. Repeating one that creates
+/// something could create it twice.
+pub fn may_have_happened(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Unanswered>().is_some()
+}
+
+/// Whether the request timed out after a connection was made.
+fn timed_out_after_connecting(error: &XrpcError<NoTypedError>) -> bool {
+    let XrpcError::HttpClient(inner) = error else {
+        return false;
+    };
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(inner.as_ref());
+    while let Some(current) = cause {
+        if let Some(e) = current.downcast_ref::<reqwest::Error>() {
+            return e.is_timeout() && !e.is_connect();
+        }
+        cause = current.source();
+    }
+    false
 }
 
 /// The reason a request failed: the error code from the body, or the status.
@@ -604,7 +663,7 @@ pub(crate) mod test_support {
         }
     }
 
-    fn session_json(base: &str, access: &str, refresh: &str) -> Value {
+    pub fn session_json(base: &str, access: &str, refresh: &str) -> Value {
         json!({
             "accessJwt": access,
             "refreshJwt": refresh,
@@ -1127,5 +1186,59 @@ mod tests {
     #[test]
     fn split_proxy_rejects_a_value_without_a_service() {
         assert!(split_proxy("did:web:appview.example").is_err());
+    }
+
+    use super::test_support::session_json;
+
+    /// A PDS that signs anyone in, answers `app.test.query`, and says nothing
+    /// to anything else.
+    async fn silent_pds() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let b = base.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let base = b.clone();
+                tokio::spawn(async move {
+                    let (path, _, _) = read_request(&mut stream).await;
+                    if path.ends_with("createSession") {
+                        let body = session_json(&base, "access-1", "refresh-1").to_string();
+                        write_response(&mut stream, "200 OK", &body).await;
+                    } else if path.ends_with("app.test.query") {
+                        write_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_hung_call_times_out_and_the_session_carries_on() {
+        let base = silent_pds().await;
+        let limit = Duration::from_millis(500);
+        let http = http_client_within(None, limit, limit).unwrap();
+        let (pds, _) = PdsSession::sign_in(http, &base, "bot.test", "password")
+            .await
+            .unwrap();
+
+        let none = json!({});
+        let query = pds.query("app.test.hang", &none, None);
+        let err = tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .expect("the client's own limit ends the call")
+            .unwrap_err();
+        assert!(!may_have_happened(&err), "a query changes nothing: {err}");
+
+        let err = pds
+            .procedure("app.test.hang", &json!({}), None)
+            .await
+            .unwrap_err();
+        assert!(may_have_happened(&err), "{err}");
+
+        let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
+        assert_eq!(out, json!({"ok": true}));
     }
 }

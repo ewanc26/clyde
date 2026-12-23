@@ -48,10 +48,21 @@ fn log(message: &str) {
 }
 
 fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
-    Ok(
-        clyde::tls::http_builder(reqwest::Client::builder().user_agent("clyde"), ca_file)?
-            .build()?,
-    )
+    clyde::atp::http_client(ca_file)
+}
+
+/// For posts that are retried after a failure. One that was sent but never
+/// answered counts as posted, because a retry could post it twice.
+fn post_once(result: Result<Write>) -> Result<Write> {
+    match result {
+        Err(e) if clyde::atp::may_have_happened(&e) => {
+            log(&format!(
+                "{e}; it may have been posted, so it will not be sent again"
+            ));
+            Ok(Write::Applied)
+        }
+        other => other,
+    }
 }
 
 #[tokio::main]
@@ -4253,7 +4264,9 @@ async fn run_due_birthdays(bot: &mut Bot) {
 
 async fn fire_reminder(bot: &Bot, did: &str, channel: &str, text: &str) -> Result<()> {
     let (body, facets) = reminders::reminder_message(did, text);
-    colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await?;
+    let posted =
+        colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await;
+    post_once(posted)?;
     log(&format!("delivered a reminder for {did} in {channel}"));
     Ok(())
 }
@@ -4281,13 +4294,14 @@ async fn finish_poll(
                 .await?,
         );
     }
-    colibri::post_message(
+    let posted = colibri::post_message(
         &bot.client,
         &bot.session,
         channel,
         &polls::result_message(question, options, &counts),
     )
-    .await?;
+    .await;
+    post_once(posted)?;
     log(&format!("posted the result of poll {rkey} in {channel}"));
     Ok(())
 }
@@ -4540,7 +4554,7 @@ async fn run_due_repeaters(bot: &mut Bot) {
             )
             .await
         };
-        match result {
+        match post_once(result) {
             Ok(Write::Applied) => {
                 match bot
                     .repeater_state
@@ -4657,7 +4671,8 @@ async fn poll_rss_feed(bot: &mut Bot, feed: &settings::Feed) {
             continue;
         }
         let text = feeds::format_entry(entry, mention.as_deref());
-        match colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await {
+        let posted = colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await;
+        match post_once(posted) {
             Ok(Write::Applied) => match bot
                 .feed_state
                 .mark_seen(&bot.space, &feed.name, &entry.id, true)
