@@ -21,18 +21,25 @@ pub fn welcome_text() -> &'static str {
 /// The farewell posted when a member leaves and no custom template is set.
 pub const DEFAULT_FAREWELL: &str = "👋 {user} left the space.";
 
+/// Where to look up a member's handle.
+#[derive(Clone, Copy)]
+pub struct Lookup<'a> {
+    pub bsky_api: &'a str,
+    pub plc_url: &'a str,
+}
+
 /// The name to give `template` for a member: their handle, looked up only when
 /// the template can use it. Falls back to [`UNKNOWN_MEMBER`].
 pub async fn member_name(
     http: &reqwest::Client,
-    bsky_api: &str,
+    lookup: Lookup<'_>,
     template: Option<&str>,
     did: &str,
 ) -> String {
     let wanted = template.is_some_and(|t| t.contains("user") || t.contains("mention"));
     if wanted {
-        let lookup = bluesky::handle_of(http, bsky_api, did);
-        if let Ok(Some(handle)) = tokio::time::timeout(HANDLE_LOOKUP_TIMEOUT, lookup).await {
+        let handle = bluesky::handle_of(http, lookup.bsky_api, lookup.plc_url, did);
+        if let Ok(Some(handle)) = tokio::time::timeout(HANDLE_LOOKUP_TIMEOUT, handle).await {
             return handle;
         }
     }
@@ -100,13 +107,13 @@ pub async fn announce_ban(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
-    bsky_api: &str,
+    lookup: Lookup<'_>,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.farewell_channel else {
         return Ok(None);
     };
-    let name = member_name(http, bsky_api, Some(ban_template(settings)), did).await;
+    let name = member_name(http, lookup, Some(ban_template(settings)), did).await;
     let text = ban_for(settings, did, &name);
     Ok(Some(
         colibri::post_message(http, session, channel, &text).await?,
@@ -118,13 +125,13 @@ pub async fn welcome(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
-    bsky_api: &str,
+    lookup: Lookup<'_>,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.welcome_channel else {
         return Ok(None);
     };
-    let name = member_name(http, bsky_api, settings.welcome_message.as_deref(), did).await;
+    let name = member_name(http, lookup, settings.welcome_message.as_deref(), did).await;
     let text = welcome_for(settings, did, &name);
     Ok(Some(
         colibri::post_message(http, session, channel, &text).await?,
@@ -136,13 +143,13 @@ pub async fn farewell(
     http: &reqwest::Client,
     session: &Session,
     settings: &SpaceSettings,
-    bsky_api: &str,
+    lookup: Lookup<'_>,
     did: &str,
 ) -> Result<Option<Write>> {
     let Some(channel) = &settings.farewell_channel else {
         return Ok(None);
     };
-    let name = member_name(http, bsky_api, Some(farewell_template(settings)), did).await;
+    let name = member_name(http, lookup, Some(farewell_template(settings)), did).await;
     let text = farewell_for(settings, did, &name);
     Ok(Some(
         colibri::post_message(http, session, channel, &text).await?,
@@ -284,7 +291,7 @@ mod tests {
             dry_run: true,
         };
         assert_eq!(
-            farewell(&http, &s, &settings(), NO_API, "did:plc:a")
+            farewell(&http, &s, &settings(), NO_LOOKUP, "did:plc:a")
                 .await
                 .unwrap(),
             None
@@ -307,11 +314,13 @@ mod tests {
         cfg.farewell_channel =
             Some("at:space/did:plc:space/social.colibri.beta.channel.text/3n4xxmp2s222h".into());
         assert_eq!(
-            welcome(&http, &s, &cfg, NO_API, "did:plc:a").await.unwrap(),
+            welcome(&http, &s, &cfg, NO_LOOKUP, "did:plc:a")
+                .await
+                .unwrap(),
             Some(Write::DryRun)
         );
         assert_eq!(
-            farewell(&http, &s, &cfg, NO_API, "did:plc:a")
+            farewell(&http, &s, &cfg, NO_LOOKUP, "did:plc:a")
                 .await
                 .unwrap(),
             Some(Write::DryRun)
@@ -321,7 +330,11 @@ mod tests {
     use crate::atp::test_support::{read_request_target, write_response};
 
     /// An address nothing listens on, so a lookup fails at once.
-    const NO_API: &str = "http://127.0.0.1:1";
+    const NOWHERE: &str = "http://127.0.0.1:1";
+    const NO_LOOKUP: Lookup<'static> = Lookup {
+        bsky_api: NOWHERE,
+        plc_url: NOWHERE,
+    };
 
     /// A one-shot public AppView that answers `getProfile` with `body`.
     async fn profile_server(status: &'static str, body: &'static str) -> String {
@@ -337,9 +350,13 @@ mod tests {
 
     async fn name(status: &'static str, body: &'static str) -> String {
         let api = profile_server(status, body).await;
+        let lookup = Lookup {
+            bsky_api: &api,
+            plc_url: NOWHERE,
+        };
         member_name(
             &reqwest::Client::new(),
-            &api,
+            lookup,
             Some("Hi {user}"),
             "did:plc:a",
         )
@@ -362,14 +379,57 @@ mod tests {
     async fn a_template_without_the_member_looks_nothing_up() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
+        let lookup = Lookup {
+            bsky_api: &api,
+            plc_url: NOWHERE,
+        };
         member_name(
             &reqwest::Client::new(),
-            &api,
+            lookup,
             Some("Welcome to {space}!"),
             "did:plc:a",
         )
         .await;
         let wait = tokio::time::timeout(Duration::from_millis(200), listener.accept());
         assert!(wait.await.is_err(), "no lookup expected");
+    }
+
+    /// A public AppView with no profile for anyone, which resolves every handle
+    /// to `owner`, and a PLC directory where `did:plc:a` claims `a.test`.
+    async fn no_profile_server(owner: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (target, ..) = read_request_target(&mut socket).await;
+                let (status, body) = if target.contains("getProfile") {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"InvalidRequest"}"#.to_string(),
+                    )
+                } else if target.contains("resolveHandle") {
+                    ("200 OK", format!(r#"{{"did":"{owner}"}}"#))
+                } else {
+                    let doc = r#"{"id":"did:plc:a","alsoKnownAs":["at://a.test"]}"#;
+                    ("200 OK", doc.to_string())
+                };
+                write_response(&mut socket, status, &body).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn without_a_profile_the_document_handle_is_used_only_if_it_resolves_back() {
+        for (owner, expected) in [("did:plc:a", "a.test"), ("did:plc:other", UNKNOWN_MEMBER)] {
+            let base = no_profile_server(owner).await;
+            let lookup = Lookup {
+                bsky_api: &base,
+                plc_url: &base,
+            };
+            let http = reqwest::Client::new();
+            let name = member_name(&http, lookup, Some("{user}"), "did:plc:a").await;
+            assert_eq!(name, expected);
+        }
     }
 }

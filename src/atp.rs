@@ -6,6 +6,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use atrium_api::agent::atp_agent::{store::MemorySessionStore, AtpSession, CredentialSession};
 use atrium_api::agent::CloneWithProxy;
+use atrium_api::did_doc::DidDocument;
 use atrium_api::types::string::Did;
 use atrium_common::resolver::Resolver;
 use atrium_identity::did::{CommonDidResolver, CommonDidResolverConfig};
@@ -31,9 +32,9 @@ const LONGEST_REFUSED_WAIT: Duration = Duration::from_secs(60 * 60);
 /// Why an attempt to sign in again failed.
 #[derive(Clone, Copy)]
 enum Cause {
-    /// No reply, so the server cannot have counted the attempt.
+    /// Never reached, so the server cannot have counted the attempt.
     Unreachable,
-    /// A server error or an unreadable reply.
+    /// A server error, an unreadable reply or none in time.
     Broken,
     /// The server turned the request down (4xx).
     Refused,
@@ -42,6 +43,7 @@ enum Cause {
 impl Cause {
     fn of<E: std::fmt::Debug>(error: &XrpcError<E>) -> Self {
         match error {
+            XrpcError::HttpClient(_) if timed_out_after_connecting(error) => Self::Broken,
             XrpcError::HttpClient(_) => Self::Unreachable,
             XrpcError::XrpcResponse(r) if r.status.is_client_error() => Self::Refused,
             _ => Self::Broken,
@@ -361,24 +363,49 @@ pub async fn public_query<T: DeserializeOwned>(
     decoded.with_context(|| format!("{nsid} returned an unexpected reply"))
 }
 
-/// The PDS listed in an account's DID document, resolved through atrium-identity.
+/// The PDS listed in an account's DID document. `http` carries any custom CA
+/// roots; see [`did_document`] for where the document comes from.
+pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
+    pds_in(did, did_document(http, did, plc_url).await?)
+}
+
+/// An account's DID document, resolved through atrium-identity.
 ///
 /// A `did:plc` document comes from the directory at `plc_url`, which must be an
 /// address with no path, such as `https://plc.directory`. A `did:web` document
-/// comes from the DID's own host, over HTTPS. `http` carries any custom CA roots.
-pub async fn pds_for(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<String> {
-    let transport = ReqwestClientBuilder::new(plc_url)
-        .client(http.clone())
-        .build();
-    pds_with(transport, did, plc_url).await
+/// comes from the DID's own host, over HTTPS, without following redirects.
+pub async fn did_document(http: &reqwest::Client, did: &str, plc_url: &str) -> Result<DidDocument> {
+    document_with(Unredirected(http.clone()), did, plc_url).await
 }
 
-/// [`pds_for`] over any transport.
-async fn pds_with<T>(transport: T, did: &str, plc_url: &str) -> Result<String>
+/// Sends a request and accepts a reply only from the address asked, so that a
+/// document cannot be swapped by way of a redirect.
+struct Unredirected(reqwest::Client);
+
+impl HttpClient for Unredirected {
+    async fn send_http(
+        &self,
+        request: Request<Vec<u8>>,
+    ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
+    {
+        let request: reqwest::Request = request.try_into()?;
+        let asked = request.url().clone();
+        let response = self.0.execute(request).await?;
+        if response.url() != &asked {
+            return Err(format!("{asked} redirected, which is not followed").into());
+        }
+        let status = response.status();
+        Ok(Response::builder()
+            .status(status)
+            .body(response.bytes().await?.to_vec())?)
+    }
+}
+
+/// [`did_document`] over any transport.
+async fn document_with<T>(transport: T, did: &str, plc_url: &str) -> Result<DidDocument>
 where
     T: HttpClient + Send + Sync + 'static,
 {
-    let web = did.starts_with("did:web:");
     let origin = if let Some(host) = did.strip_prefix("did:web:") {
         // The host becomes part of a URL, so nothing but a hostname will do.
         if !is_hostname(host) {
@@ -388,7 +415,7 @@ where
     } else if did.starts_with("did:plc:") {
         plc_origin(plc_url)?
     } else {
-        bail!("Only did:plc and did:web accounts can sign in, not {did}");
+        bail!("Only did:plc and did:web accounts are supported, not {did}");
     };
     let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
     let resolver = CommonDidResolver::new(CommonDidResolverConfig {
@@ -399,7 +426,6 @@ where
         .resolve(&did)
         .await
         .with_context(|| format!("Could not read the DID document for {}", did.as_str()))?;
-    // The password goes to the PDS this names, so it must be this account's.
     if document.id != did.as_str() {
         bail!(
             "The DID document for {} is for {}",
@@ -407,19 +433,20 @@ where
             document.id
         );
     }
+    Ok(document)
+}
+
+/// The PDS in `did`'s document. The password goes there.
+fn pds_in(did: &str, document: DidDocument) -> Result<String> {
     let pds = document
         .service
-        .as_deref()
         .unwrap_or_default()
-        .iter()
+        .into_iter()
         .find(|service| service.r#type == "AtprotoPersonalDataServer")
-        .map(|service| service.service_endpoint.clone())
-        .ok_or_else(|| anyhow!("No PDS listed for {}", did.as_str()))?;
-    if web && !pds.starts_with("https://") {
-        bail!(
-            "The PDS for {} is not an https address: {pds}",
-            did.as_str()
-        );
+        .map(|service| service.service_endpoint)
+        .ok_or_else(|| anyhow!("No PDS listed for {did}"))?;
+    if did.starts_with("did:web:") && !pds.starts_with("https://") {
+        bail!("The PDS for {did} is not an https address: {pds}");
     }
     Ok(pds)
 }
@@ -498,7 +525,7 @@ pub fn may_have_happened(error: &anyhow::Error) -> bool {
 }
 
 /// Whether the request timed out after a connection was made.
-fn timed_out_after_connecting(error: &XrpcError<NoTypedError>) -> bool {
+fn timed_out_after_connecting<E: std::fmt::Debug>(error: &XrpcError<E>) -> bool {
     let XrpcError::HttpClient(inner) = error else {
         return false;
     };
@@ -661,6 +688,31 @@ pub(crate) mod test_support {
             "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
             _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
         }
+    }
+
+    /// A PDS that signs anyone in, answers `app.test.query`, and says nothing
+    /// to anything else.
+    pub async fn silent_pds() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let b = base.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let base = b.clone();
+                tokio::spawn(async move {
+                    let (path, _, _) = read_request(&mut stream).await;
+                    if path.ends_with("createSession") {
+                        let body = session_json(&base, "access-1", "refresh-1").to_string();
+                        write_response(&mut stream, "200 OK", &body).await;
+                    } else if path.ends_with("app.test.query") {
+                        write_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+        base
     }
 
     pub fn session_json(base: &str, access: &str, refresh: &str) -> Value {
@@ -857,7 +909,9 @@ mod tests {
             }]}),
             seen: seen.clone(),
         };
-        let pds = pds_with(web, did, "https://plc.directory").await;
+        let pds = document_with(web, did, "https://plc.directory")
+            .await
+            .and_then(|document| pds_in(did, document));
         let seen = seen.lock().unwrap().clone();
         (pds, seen)
     }
@@ -1188,32 +1242,7 @@ mod tests {
         assert!(split_proxy("did:web:appview.example").is_err());
     }
 
-    use super::test_support::session_json;
-
-    /// A PDS that signs anyone in, answers `app.test.query`, and says nothing
-    /// to anything else.
-    async fn silent_pds() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let b = base.clone();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let base = b.clone();
-                tokio::spawn(async move {
-                    let (path, _, _) = read_request(&mut stream).await;
-                    if path.ends_with("createSession") {
-                        let body = session_json(&base, "access-1", "refresh-1").to_string();
-                        write_response(&mut stream, "200 OK", &body).await;
-                    } else if path.ends_with("app.test.query") {
-                        write_response(&mut stream, "200 OK", r#"{"ok":true}"#).await;
-                    } else {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
-                    }
-                });
-            }
-        });
-        base
-    }
+    use super::test_support::silent_pds;
 
     #[tokio::test]
     async fn a_hung_call_times_out_and_the_session_carries_on() {
@@ -1240,5 +1269,42 @@ mod tests {
 
         let out = pds.query("app.test.query", &json!({}), None).await.unwrap();
         assert_eq!(out, json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn a_redirected_did_document_is_refused() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (path, _, _) = read_request(&mut stream).await;
+                if path == "/did:plc:test" {
+                    let moved = "HTTP/1.1 302 Found\r\nLocation: /other\r\n\
+                                 Content-Length: 0\r\nConnection: close\r\n\r\n";
+                    stream.write_all(moved.as_bytes()).await.unwrap();
+                } else {
+                    let document = r#"{"id":"did:plc:test"}"#;
+                    write_response(&mut stream, "200 OK", document).await;
+                }
+            }
+        });
+        let err = did_document(&reqwest::Client::new(), "did:plc:test", &base)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("redirected"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_gets_no_answer_counts_as_broken() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let limit = Duration::from_millis(200);
+        let http = http_client_within(None, limit, limit).unwrap();
+        let error: XrpcError<NoTypedError> = XrpcError::HttpClient(Box::new(
+            http.get(&url).send().await.expect_err("nothing answers"),
+        ));
+        assert!(matches!(Cause::of(&error), Cause::Broken));
     }
 }

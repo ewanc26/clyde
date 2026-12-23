@@ -1,6 +1,6 @@
 //! Public Bluesky reads: list membership and profile lookups. No sign-in.
 
-use crate::atp::public_query;
+use crate::atp::{did_document, public_query};
 use anyhow::{bail, Context, Result};
 use atrium_api::app::bsky::{actor::get_profile, graph::get_list};
 use atrium_api::com::atproto::identity::resolve_handle;
@@ -162,10 +162,31 @@ pub async fn member_did(http: &reqwest::Client, api: &str, member: &str) -> Resu
     Ok(did)
 }
 
-/// The account's handle, or `None` when it has no usable one.
-pub async fn handle_of(http: &reqwest::Client, api: &str, did: &str) -> Option<String> {
-    let (_, handle) = lookup_account(http, api, did).await.ok()?;
-    (handle != "handle.invalid" && Handle::new(handle.clone()).is_ok()).then_some(handle)
+/// The account's handle, or `None` when it has no usable one. The public
+/// profile is asked first. Not every account has one, so the handle its DID
+/// document claims is tried next, and believed only if it resolves back.
+pub async fn handle_of(
+    http: &reqwest::Client,
+    api: &str,
+    plc_url: &str,
+    did: &str,
+) -> Option<String> {
+    if let Ok((_, handle)) = lookup_account(http, api, did).await {
+        if usable(&handle) {
+            return Some(handle);
+        }
+    }
+    let document = did_document(http, did, plc_url).await.ok()?;
+    let handle = document
+        .also_known_as?
+        .into_iter()
+        .find_map(|name| name.strip_prefix("at://").map(str::to_string))?;
+    let resolved = resolve_handle(http, api, &handle).await.ok()?;
+    (usable(&handle) && resolved == did).then_some(handle)
+}
+
+fn usable(handle: &str) -> bool {
+    handle != "handle.invalid" && Handle::new(handle.to_string()).is_ok()
 }
 
 #[cfg(test)]

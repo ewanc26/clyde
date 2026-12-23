@@ -51,14 +51,12 @@ fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
     clyde::atp::http_client(ca_file)
 }
 
-/// For posts that are retried after a failure. One that was sent but never
-/// answered counts as posted, because a retry could post it twice.
-fn post_once(result: Result<Write>) -> Result<Write> {
+/// A ban that was sent but never answered counts as made, so that what undoes
+/// it (the unban of a softban or tempban) still happens.
+fn assume_banned(result: Result<Write>) -> Result<Write> {
     match result {
         Err(e) if clyde::atp::may_have_happened(&e) => {
-            log(&format!(
-                "{e}; it may have been posted, so it will not be sent again"
-            ));
+            log(&format!("{e}; carrying on as if the member was banned"));
             Ok(Write::Applied)
         }
         other => other,
@@ -379,7 +377,7 @@ async fn log_to_channel(
 async fn welcome_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::welcome(&bot.client, &bot.session, &stored, &bot.bsky_api, did).await {
+            match welcome::welcome(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
                 Ok(Some(Write::Applied)) => log(&format!("welcomed {did}")),
                 Ok(Some(Write::DryRun)) => log(&format!("[dry run] would welcome {did}")),
                 Ok(None) => {}
@@ -397,8 +395,7 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
         .insert(did.to_string(), std::time::Instant::now());
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::announce_ban(&bot.client, &bot.session, &stored, &bot.bsky_api, did)
-                .await
+            match welcome::announce_ban(&bot.client, &bot.session, &stored, bot.lookup(), did).await
             {
                 Ok(Some(Write::Applied)) => log(&format!("posted the ban message for {did}")),
                 Ok(Some(Write::DryRun)) => {
@@ -417,7 +414,7 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
 async fn farewell_member(bot: &Bot, did: &str) {
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
-            match welcome::farewell(&bot.client, &bot.session, &stored, &bot.bsky_api, did).await {
+            match welcome::farewell(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
                 Ok(Some(Write::Applied)) => log(&format!("said goodbye to {did}")),
                 Ok(Some(Write::DryRun)) => log(&format!("[dry run] would say goodbye to {did}")),
                 Ok(None) => {}
@@ -696,9 +693,30 @@ async fn mod_command(args: &[String]) -> Result<()> {
         )
         .filter(|r| !r.is_empty());
         let reason_ref = reason.as_deref();
-        match colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await? {
+        let banned = colibri::ban(&client, &session, &space, did, reason_ref, hide_messages).await;
+        match assume_banned(banned)? {
             Write::Applied => log(&format!("tempban applied to {did} for {raw_duration}")),
             Write::DryRun => log(&format!("[dry run] would tempban {did} for {raw_duration}")),
+        }
+        let now = schedule::now_secs();
+        let task = schedule::Task {
+            id: schedule::new_task_id(),
+            due_at: now.saturating_add(seconds),
+            space: space.clone(),
+            subject: did.to_string(),
+            action: schedule::TaskAction::Unban,
+            created_at: now,
+        };
+        if session.dry_run {
+            log(&format!(
+                "[dry run] would schedule an unban for {did} in {raw_duration}"
+            ));
+        } else {
+            let path = schedule_path(&cfg);
+            let mut sched = schedule::Schedule::load(&path)
+                .with_context(|| format!("could not load schedule from {}", path.display()))?;
+            sched.upsert(task)?;
+            log(&format!("scheduled an unban for {did} in {raw_duration}"));
         }
         let case = cases::Case {
             space: space.clone(),
@@ -728,26 +746,6 @@ async fn mod_command(args: &[String]) -> Result<()> {
                 .await;
             }
             Write::DryRun => log(&format!("[dry run] would log a case for tempban on {did}")),
-        }
-        let now = schedule::now_secs();
-        let task = schedule::Task {
-            id: schedule::new_task_id(),
-            due_at: now.saturating_add(seconds),
-            space: space.clone(),
-            subject: did.to_string(),
-            action: schedule::TaskAction::Unban,
-            created_at: now,
-        };
-        if session.dry_run {
-            log(&format!(
-                "[dry run] would schedule an unban for {did} in {raw_duration}"
-            ));
-        } else {
-            let path = schedule_path(&cfg);
-            let mut sched = schedule::Schedule::load(&path)
-                .with_context(|| format!("could not load schedule from {}", path.display()))?;
-            sched.upsert(task)?;
-            log(&format!("scheduled an unban for {did} in {raw_duration}"));
         }
         return Ok(());
     }
@@ -791,8 +789,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
             colibri::unban(&client, &session, &space, &subject, reason_ref).await?
         }
         cases::CaseAction::Softban => {
-            let banned =
-                colibri::ban(&client, &session, &space, &subject, reason_ref, true).await?;
+            let banned = colibri::ban(&client, &session, &space, &subject, reason_ref, true).await;
+            let banned = assume_banned(banned)?;
             let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
             if banned == Write::DryRun || unbanned == Write::DryRun {
                 Write::DryRun
@@ -916,6 +914,10 @@ async fn enforce_warn_threshold(
         ),
     };
     let verb = threshold.punishment.describe();
+    let performed = match threshold.punishment {
+        warns::Punishment::Kick => performed,
+        _ => assume_banned(performed),
+    };
     match performed {
         Ok(Write::Applied) => log(&format!("{verb} applied to {subject}: {reason}")),
         Ok(Write::DryRun) => log(&format!("[dry run] would {verb} {subject}: {reason}")),
@@ -1246,7 +1248,10 @@ async fn automod_listen() -> Result<()> {
                             client: &client,
                             session: &session,
                             space: &cfg.space_did,
-                            bsky_api: &cfg.bsky_api,
+                            lookup: welcome::Lookup {
+                                bsky_api: &cfg.bsky_api,
+                                plc_url: &cfg.plc_url,
+                            },
                             channel_names: &channel_names,
                             welcome_message: welcome_message.as_deref(),
                             commands: &commands,
@@ -3355,6 +3360,7 @@ struct Bot {
     role_names: HashMap<String, String>,
     list_uri: String,
     bsky_api: String,
+    plc_url: String,
     /// Custom `!name` replies, read when clyde starts.
     commands: Vec<settings::Command>,
     /// Keyword triggers, read when clyde starts.
@@ -3519,6 +3525,13 @@ fn messages_path(cfg: &Config) -> std::path::PathBuf {
 }
 
 impl Bot {
+    fn lookup(&self) -> welcome::Lookup<'_> {
+        welcome::Lookup {
+            bsky_api: &self.bsky_api,
+            plc_url: &self.plc_url,
+        }
+    }
+
     fn role_label(&self, rkey: &str) -> String {
         self.role_names
             .get(rkey)
@@ -4264,9 +4277,7 @@ async fn run_due_birthdays(bot: &mut Bot) {
 
 async fn fire_reminder(bot: &Bot, did: &str, channel: &str, text: &str) -> Result<()> {
     let (body, facets) = reminders::reminder_message(did, text);
-    let posted =
-        colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await;
-    post_once(posted)?;
+    colibri::post_message_with_facets(&bot.client, &bot.session, channel, &body, &facets).await?;
     log(&format!("delivered a reminder for {did} in {channel}"));
     Ok(())
 }
@@ -4294,14 +4305,13 @@ async fn finish_poll(
                 .await?,
         );
     }
-    let posted = colibri::post_message(
+    colibri::post_message(
         &bot.client,
         &bot.session,
         channel,
         &polls::result_message(question, options, &counts),
     )
-    .await;
-    post_once(posted)?;
+    .await?;
     log(&format!("posted the result of poll {rkey} in {channel}"));
     Ok(())
 }
@@ -4554,7 +4564,7 @@ async fn run_due_repeaters(bot: &mut Bot) {
             )
             .await
         };
-        match post_once(result) {
+        match result {
             Ok(Write::Applied) => {
                 match bot
                     .repeater_state
@@ -4671,8 +4681,7 @@ async fn poll_rss_feed(bot: &mut Bot, feed: &settings::Feed) {
             continue;
         }
         let text = feeds::format_entry(entry, mention.as_deref());
-        let posted = colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await;
-        match post_once(posted) {
+        match colibri::post_message(&bot.client, &bot.session, &feed.channel, &text).await {
             Ok(Write::Applied) => match bot
                 .feed_state
                 .mark_seen(&bot.space, &feed.name, &entry.id, true)
@@ -4761,7 +4770,7 @@ struct CommandState<'a> {
     space: &'a str,
     channel_names: &'a HashMap<String, String>,
     welcome_message: Option<&'a str>,
-    bsky_api: &'a str,
+    lookup: welcome::Lookup<'a>,
     commands: &'a [settings::Command],
     triggers: &'a [settings::Trigger],
     levels_enabled: bool,
@@ -4947,8 +4956,7 @@ async fn run_utility_command(
         Cmd::TestGreet { target } => {
             let did = target.as_deref().unwrap_or(author);
             let name =
-                welcome::member_name(state.client, state.bsky_api, state.welcome_message, did)
-                    .await;
+                welcome::member_name(state.client, state.lookup, state.welcome_message, did).await;
             Ok(format!(
                 "Test welcome: {}",
                 welcome::preview(state.space, state.welcome_message, did, &name)
@@ -5389,6 +5397,7 @@ async fn run_space(cfg: Config) -> Result<()> {
         role_names,
         list_uri,
         bsky_api: cfg.bsky_api.clone(),
+        plc_url: cfg.plc_url.clone(),
         commands,
         triggers,
         channels,
@@ -5627,7 +5636,7 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                             client: &bot.client,
                             session: &bot.session,
                             space: &bot.space,
-                            bsky_api: &bot.bsky_api,
+                            lookup: bot.lookup(),
                             channel_names: &bot.channel_names,
                             welcome_message: bot.welcome_message.as_deref(),
                             commands: &bot.commands,

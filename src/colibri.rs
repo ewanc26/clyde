@@ -377,7 +377,17 @@ pub async fn post_message_ref_with_facets(
             "value": value,
         }],
     });
-    let reply = appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await?;
+    let reply = match appview_post(http, s, "social.colibri.beta.polyfill.applyWrites", &body).await
+    {
+        Ok(reply) => reply,
+        // The record key is ours, so the message can be tracked either way.
+        // Reporting a failure would invite a retry, which could post it twice.
+        Err(e) if crate::atp::may_have_happened(&e) => {
+            eprintln!("[clyde] {e}; the message may have been posted, so it counts as sent");
+            Value::Null
+        }
+        Err(e) => return Err(e),
+    };
     let uri = reply["results"][0]["uri"]
         .as_str()
         .filter(|u| !u.is_empty())
@@ -1241,5 +1251,26 @@ mod vote_tests {
         assert_eq!(reaction_votes_from_value(&page, "👍", "did:plc:bot"), 2);
         assert_eq!(reaction_votes_from_value(&page, "👎", "did:plc:bot"), 0);
         assert_eq!(reaction_votes_from_value(&page, "⭐", "did:plc:bot"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_post_counts_as_sent() {
+        let base = crate::atp::test_support::silent_pds().await;
+        let limit = std::time::Duration::from_millis(500);
+        let http = reqwest::Client::builder().timeout(limit).build().unwrap();
+        let (client, _) = crate::atp::PdsSession::sign_in(http.clone(), &base, "bot.test", "pw")
+            .await
+            .unwrap();
+        let s = Session {
+            client: Some(client),
+            did: "did:plc:test".into(),
+            pds: base,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run: false,
+        };
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let posted = post_message_ref(&http, &s, channel, "hello").await.unwrap();
+        assert_eq!(posted.write, Write::Applied);
+        assert!(posted.uri.ends_with(&posted.rkey), "{}", posted.uri);
     }
 }
