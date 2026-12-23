@@ -133,7 +133,7 @@ cargo run --release -- mod warn|kick|ban|unban|softban MEMBER [REASON...] [--hid
 cargo run --release -- mod tempban MEMBER DURATION [REASON...] [--hide-messages]
 cargo run --release -- mod warns [MEMBER]
 cargo run --release -- mod removewarn RKEY
-cargo run --release -- mod clearwarns DID
+cargo run --release -- mod clearwarns MEMBER
 cargo run --release -- mod notes [MEMBER]
 cargo run --release -- mod addnote MEMBER NOTE...
 cargo run --release -- mod removenote RKEY
