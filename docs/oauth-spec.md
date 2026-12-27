@@ -40,7 +40,7 @@ These are the gaps Clyde has to fill:
 | --- | --- | --- |
 | The refresh lock only works within one process | `store/session_registry.rs:54-81` | [Cross-process lock](#session-file) |
 | A token rejected before its local expiry is not refreshed: `get_refreshed` returns the stored session while `expires_at` is in the future, and the call is retried with the same token | `store/session_registry.rs:65-70` | [Force the refresh](#using-the-session) |
-| A failed refresh is swallowed; the caller only sees `invalid_token` | `oauth_session/inner.rs`, `refresh_token` | Log the token endpoint's error in Clyde's HTTP client |
+| A failed refresh is swallowed; the caller only sees `invalid_token` | `oauth_session/inner.rs`, `refresh_token` | Clyde's HTTP client logs the token endpoint's result and keeps the last one where the retry code can read it, to tell `invalid_grant` from a timeout or `5xx` |
 | Revocation expects `204`; the reference PDS answers `200`, so `revoke` reports failure and keeps the session | `server_agent.rs:96-97`, `oauth_client.rs:323-330` | [Sign-out](#sign-out) |
 | Does not check that `scope` is present or contains `atproto` | `server_agent.rs`, `exchange_code`, `refresh` | [Check it](#granted-scopes) |
 | Its client metadata type has no `response_types`, `application_type` or `client_name` | `types/client_metadata.rs` | Build the hosted JSON in Clyde, not by serialising that type |
@@ -99,19 +99,19 @@ It must be served with status `200` and `application/json`, without a redirect
 - `clyde oauth-keygen` writes a P-256 private JWK with a `kid`, mode `0600`, and
   refuses to overwrite one.
 - `clyde oauth-metadata` prints the file above from the settings, so the hosted
-  scope cannot drift from the requested one. `--also <key file>`, which can be
-  repeated, publishes another key's public half as well.
+  scope cannot drift from the requested one.
 - `callback.html` is static. It tells the operator to copy the address bar back
   into the terminal, and loads nothing from elsewhere.
 
 **Rotation.** The server ties a session to its client key and revokes it if the
-key leaves the metadata (spec). A key file holds one private key. To rotate:
+key leaves the metadata (spec). Clyde has one session, so rotation needs no
+overlap of keys:
 
 1. stop the bot;
-2. point `COLIBRI_BOT_OAUTH_KEY_FILE` at a new path and run `clyde oauth-keygen`;
-3. publish `clyde oauth-metadata --also <old key file>`;
-4. run `clyde authorize`, then start the bot;
-5. publish `clyde oauth-metadata` again, without `--also`, and delete the old key.
+2. run `clyde logout`, while the old key is still published;
+3. move the old key file away and run `clyde oauth-keygen`;
+4. publish `clyde oauth-metadata`;
+5. run `clyde authorize`, then start the bot.
 
 ## `clyde authorize`
 
@@ -132,7 +132,8 @@ key leaves the metadata (spec). A key file holds one private key. To rotate:
 memory session store, and write the session file only after step 5 passes. A
 wrong account or a partial grant must leave the existing session as it was. Once
 the new session is saved, revoke the one it replaced, so an older and broader
-grant does not stay valid. If that fails, tell the operator to remove it from
+grant does not stay valid. If that fails, or the old session's key `kid` is not
+the current one, tell the operator to remove it from
 their PDS account page.
 
 Both `did:plc` and `did:web` must work. Keep #104's rules for DID documents (size
@@ -268,8 +269,8 @@ again inside step 1), so nothing can rotate the tokens in between:
 With Docker, run each `clyde` command below with `-v clyde-data:/data`, or the
 key and session are lost with the container.
 
-1. `clyde oauth-keygen`.
-2. Set the `OAUTH_` variables and modules.
+1. Set the `OAUTH_` variables and modules, leaving `COLIBRI_BOT_AUTH` unset.
+2. `clyde oauth-keygen`.
 3. `clyde oauth-metadata`, and host its output with `callback.html`.
 4. Stop the bot, set `COLIBRI_BOT_AUTH=oauth`, run `clyde authorize`.
 5. `clyde doctor`, then start the bot.
