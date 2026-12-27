@@ -39,6 +39,7 @@ These are the gaps Clyde has to fill:
 | Gap in 0.3.0 | Where | What Clyde does |
 | --- | --- | --- |
 | The refresh lock only works within one process | `store/session_registry.rs:54-81` | [Cross-process lock](#session-file) |
+| A token rejected before its local expiry is not refreshed: `get_refreshed` returns the stored session while `expires_at` is in the future, and the call is retried with the same token | `store/session_registry.rs:65-70` | [Force the refresh](#using-the-session) |
 | A failed refresh is swallowed; the caller only sees `invalid_token` | `oauth_session/inner.rs`, `refresh_token` | Log the token endpoint's error in Clyde's HTTP client |
 | Revocation expects `204`; the reference PDS answers `200`, so `revoke` reports failure and keeps the session | `server_agent.rs:96-97`, `oauth_client.rs:323-330` | [Sign-out](#sign-out) |
 | Does not check that `scope` is present or contains `atproto` | `server_agent.rs`, `exchange_code`, `refresh` | [Check it](#granted-scopes) |
@@ -129,7 +130,10 @@ key leaves the metadata (spec). A key file holds one private key. To rotate:
 
 `callback` stores the session before it returns, so give the `authorize` client a
 memory session store, and write the session file only after step 5 passes. A
-wrong account or a partial grant must leave the existing session as it was.
+wrong account or a partial grant must leave the existing session as it was. Once
+the new session is saved, revoke the one it replaced, so an older and broader
+grant does not stay valid. If that fails, tell the operator to remove it from
+their PDS account page.
 
 Both `did:plc` and `did:web` must work. Keep #104's rules for DID documents (size
 cap, no redirects, `https` PDS for `did:web`). `atrium-oauth` resolves the DID
@@ -155,13 +159,19 @@ stands for `rpc:<nsid>?aud=AUD`.
 | `suggestions` (implies `post`) | `repo:uk.ewancroft.clyde.suggestion?action=create&action=update` |
 | `avatar` | `repo:social.colibri.beta.actor.profile?action=create&action=update`; `blob:image/png` |
 
+- **All module gating applies only with `COLIBRI_BOT_AUTH=oauth`.** Password
+  mode ignores modules and behaves as it does now.
 - Anything that posts or reacts needs `post`, including feeds, commands, polls,
   reminders and logging. PR 1 should record which module each feature needs.
 - `clyde run` always grants the list role (`COLIBRI_BOT_LIST` is required), on
   join and on a timer. Without `roles`, skip every grant and say so once at
   start-up.
-- `recent_ban` runs on every leave. Call it only when `greetings` or
-  `moderation` is listed, so other bots do not log a refusal each time.
+- `recent_ban` runs on every leave, and a failed check counts as "not banned".
+  Farewells and ban messages therefore need `greetings`. Without it, send
+  neither, and skip the check. If only `moderation` is listed, the check is
+  allowed but there is still no farewell.
+- `clyde doctor` fails a bot without `role.manage`. Run that check only when
+  `roles` is listed.
 - The operator lists modules rather than Clyde reading them from stored settings.
   Settings change while the bot runs, but a grant cannot. Warn at start-up when a
   space's settings use a module that is not listed.
@@ -190,6 +200,10 @@ The refresh happens inside Atrium, so the place to see its result is the session
 store's `set`. **Save first, then check, then stop the bot.** A `set` that fails
 on a bad scope would throw away the new single-use refresh token.
 
+"Stop" means the whole process exits. `supervise_space` restarts a failed
+`run_space` for ever, so a scope or dead-session error must not be handled as an
+ordinary space error.
+
 ## Using the session
 
 `PdsSession` currently holds a `CredentialSession`. Make its transport an enum of
@@ -204,8 +218,12 @@ events token (`getServiceAuth`) stay as they are. Every command signs in through
   rules) and passes all response headers through, `DPoP-Nonce` included.
 - `atrium-xrpc` turns any error reply carrying `WWW-Authenticate` into
   `Error::Authentication` and drops the body, so `describe` must print the header.
-- `sign_in_again` is for passwords only. In OAuth mode, after a failed refresh,
-  back off in the same way and log that `clyde authorize` is needed.
+- If a call still fails with `invalid_token`, force one refresh: have the session
+  store report that token as expired (in memory only, and only if the file still
+  holds the same token), then resend once. A rejected call was not carried out.
+- `sign_in_again` is for passwords only. In OAuth mode, back off in the same way
+  after a failed refresh. Ask for `clyde authorize` only on `invalid_grant` or
+  another final answer; a timeout or `5xx` leaves the token usable.
 - Keep the `Unanswered` handling for timed-out writes.
 
 ## Session file
@@ -225,9 +243,10 @@ It holds the DPoP private key and both tokens.
   and each signs in for itself today. Share one session per process, queue its
   requests on an async mutex, and take the file lock with `try_lock` in an async
   retry loop (or in `spawn_blocking`). `std::fs::File::try_lock` needs Rust 1.89.
-- `authorize` and `logout` take the same lock to write or delete the file. A
-  running bot stops if the file has gone or its DPoP key has changed, and never
-  recreates it.
+- `authorize` and `logout` take the same lock to write or delete the file.
+- Atrium only reads the store after `invalid_token`, so a running bot would keep
+  its old token and key. Each time Clyde takes the lock, check that the file
+  exists and the DPoP key matches. If not, exit, and never recreate the file.
 - If the process dies after the server rotates the token but before the save, the
   session is lost. The error should say to run `authorize` again.
 
@@ -235,7 +254,8 @@ Back the file up like a password, or not at all.
 
 ## Sign-out
 
-`clyde logout`:
+`clyde logout` holds the session lock across all four steps (without taking it
+again inside step 1), so nothing can rotate the tokens in between:
 
 1. make one authenticated call, so the access token is current;
 2. call `OAuthClient::revoke`;
@@ -267,10 +287,10 @@ Tests use local fake servers, as #104 does. None touches a real space.
 
 | PR | Base | Contents | Tests |
 | --- | --- | --- | --- |
-| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password; bad combinations fail; each module's scope string, with `%23`; the metadata has every field shown above; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore` |
-| 2 | after #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive; a refresh with a reduced `scope` is saved, then reported |
+| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password and cannot sign in yet; bad combinations fail; each module's scope string, with `%23`; the metadata has every field shown above; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore`. Until PR 4, `oauth` is an error at sign-in, so it cannot fall back to the password |
+| 2 | PR 1 and #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive; a refresh with a reduced `scope` is saved, then reported; a rejected, unexpired token is refreshed once |
 | 3 | PR 2 | `authorize`, `logout` | PAR carries DPoP and a client assertion; nonce retry; wrong `sub`, `state` or `iss` fails; missing or partial `scope` fails; a failed `authorize` leaves the old session; revoke answering `200`, `204` and an error |
-| 4 | PR 3 | Use in every command, `doctor`, README (including `-v clyde-data:/data` on the Docker `doctor` command) and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession` |
+| 4 | PR 3 | Use in every command, `doctor`, README (including `-v clyde-data:/data` on the Docker `doctor` command) and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession`; password mode behaves as before without modules; a fatal session error exits a multi-space process |
 
 ## Probe
 
