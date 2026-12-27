@@ -55,7 +55,9 @@ These are the gaps Clyde has to fill:
 | `COLIBRI_BOT_OAUTH_SESSION_FILE` | Default `.clyde-oauth-session.json` |
 | `COLIBRI_BOT_OAUTH_MODULES` | Comma-separated [modules](#scopes); `core` is always on |
 
-`COLIBRI_BOT_HANDLE` is used in both modes.
+`COLIBRI_BOT_HANDLE` is used in both modes. `.gitignore` lists `.clyde-*` files
+one by one, so add `.clyde-oauth-*` to it: the key, session, lock and temporary
+files must not be committable.
 
 - With `oauth`, `COLIBRI_BOT_PASSWORD` is not required. If it is set, ignore it
   and say it can be removed.
@@ -95,14 +97,19 @@ It must be served with status `200` and `application/json`, without a redirect
 - `clyde oauth-keygen` writes a P-256 private JWK with a `kid`, mode `0600`, and
   refuses to overwrite one.
 - `clyde oauth-metadata` prints the file above from the settings, so the hosted
-  scope cannot drift from the requested one.
+  scope cannot drift from the requested one. `--also <key file>`, which can be
+  repeated, publishes another key's public half as well.
 - `callback.html` is static. It tells the operator to copy the address bar back
   into the terminal, and loads nothing from elsewhere.
 
 **Rotation.** The server ties a session to its client key and revokes it if the
-key leaves the metadata (spec). Keep one private key in the key file. To rotate:
-stop the bot, make a new key, publish both public keys, run `clyde authorize`,
-start the bot, then remove the old public key.
+key leaves the metadata (spec). A key file holds one private key. To rotate:
+
+1. stop the bot;
+2. point `COLIBRI_BOT_OAUTH_KEY_FILE` at a new path and run `clyde oauth-keygen`;
+3. publish `clyde oauth-metadata --also <old key file>`;
+4. run `clyde authorize`, then start the bot;
+5. publish `clyde oauth-metadata` again, without `--also`, and delete the old key.
 
 ## `clyde authorize`
 
@@ -114,13 +121,19 @@ start the bot, then remove the old public key.
    one that returns an error).
 3. Print the URL. The operator approves in any browser and pastes the whole
    redirect URL back. The state store is in memory, so this is one process:
-   `docker run -it … authorize`.
+   `docker run --rm -it --env-file .env -v clyde-data:/data clyde authorize`.
 4. Call `callback` with `code`, `state` and `iss`.
 5. Require `sub` to equal the DID from step 1, and check the granted scopes. If
    either fails, sign the new session out and exit non-zero.
 
+`callback` stores the session before it returns, so give the `authorize` client a
+memory session store, and write the session file only after step 5 passes. A
+wrong account or a partial grant must leave the existing session as it was.
+
 Both `did:plc` and `did:web` must work. Keep #104's rules for DID documents (size
-cap, no redirects, `https` PDS for `did:web`).
+cap, no redirects, `https` PDS for `did:web`). `atrium-oauth` resolves the DID
+again at code exchange and at every refresh with the resolver it is given, not
+`atp::did_document`, so that resolver needs the same rules.
 
 ## Scopes
 
@@ -132,15 +145,19 @@ stands for `rpc:<nsid>?aud=AUD`.
 
 | Module | Scopes |
 | --- | --- |
-| `core` (always) | `community.listMembers`, `.listRoles`, `.listChannels`; `channel.getChannel`, `.listMessages`, `.listReactions`; `sync.subscribeEvents`; `repo:uk.ewancroft.clyde.spaceSettings?action=create&action=update`; `community.join` only when `COLIBRI_BOT_INVITE` is set |
+| `core` (always) | `community.listMembers`, `.listRoles`, `.listChannels`; `channel.getChannel`, `.listReactions`; `sync.subscribeEvents`; `repo:uk.ewancroft.clyde.spaceSettings?action=create&action=update`; `community.join` only when `COLIBRI_BOT_INVITE` is set |
 | `post` (messages and reactions, including editing and deleting the bot's own) | `polyfill.applyWrites` |
 | `roles` | `community.setMemberRoles` |
-| `greetings` | `community.listModerationLog` (tells a ban from a leave) |
-| `moderation` | `community.listModerationLog`, `.kick`, `.ban`, `.unban`, `.applyLabel`; `repo:uk.ewancroft.clyde.case`; `repo:uk.ewancroft.clyde.note` |
+| `greetings` (implies `post`) | `community.listModerationLog` (tells a ban from a leave) |
+| `moderation` (implies `post`) | `channel.listMessages` (purge); `community.listModerationLog`, `.kick`, `.ban`, `.unban`, `.applyLabel`; `repo:uk.ewancroft.clyde.case`; `repo:uk.ewancroft.clyde.note` |
 | `lockdown` | `channel.update` |
-| `suggestions` | `repo:uk.ewancroft.clyde.suggestion?action=create&action=update` |
+| `suggestions` (implies `post`) | `repo:uk.ewancroft.clyde.suggestion?action=create&action=update` |
 | `avatar` | `repo:social.colibri.beta.actor.profile?action=create&action=update`; `blob:image/png` |
 
+- Anything that posts or reacts needs `post`, including feeds, commands, polls,
+  reminders and logging. PR 1 should record which module each feature needs.
+- `recent_ban` runs on every leave. Call it only when `greetings` or
+  `moderation` is listed, so other bots do not log a refusal each time.
 - The operator lists modules rather than Clyde reading them from stored settings.
   Settings change while the bot runs, but a grant cannot. Warn at start-up when a
   space's settings use a module that is not listed.
@@ -195,8 +212,14 @@ It holds the DPoP private key and both tokens.
   one-off commands may share the file. Take an exclusive lock on
   `<session file>.lock` around **each XRPC call**, which is where Atrium
   refreshes. The next process then finds the new token in the file instead of
-  refreshing again. `std::fs::File::lock` needs Rust 1.89; request timeouts bound
-  how long it is held.
+  refreshing again. Request timeouts bound how long it is held.
+- **Never block a runtime thread on that lock.** `run` starts a task per space,
+  and each signs in for itself today. Share one session per process, queue its
+  requests on an async mutex, and take the file lock with `try_lock` in an async
+  retry loop (or in `spawn_blocking`). `std::fs::File::try_lock` needs Rust 1.89.
+- `authorize` and `logout` take the same lock to write or delete the file. A
+  running bot stops if the file has gone or its DPoP key has changed, and never
+  recreates it.
 - If the process dies after the server rotates the token but before the save, the
   session is lost. The error should say to run `authorize` again.
 
@@ -213,6 +236,9 @@ Back the file up like a password, or not at all.
    and tell the operator to remove the app from their PDS account page.
 
 ## Moving from a password
+
+With Docker, run each `clyde` command below with `-v clyde-data:/data`, or the
+key and session are lost with the container.
 
 1. `clyde oauth-keygen`.
 2. Set the `OAUTH_` variables and modules.
@@ -233,10 +259,10 @@ Tests use local fake servers, as #104 does. None touches a real space.
 
 | PR | Base | Contents | Tests |
 | --- | --- | --- | --- |
-| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password; bad combinations fail; each module's scope string, with `%23`; a feeds-only set has no moderation scope; **every NSID and written collection in `src/` is in the table** |
-| 2 | after #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; two processes with an expired token send one refresh; headers survive |
-| 3 | PR 2 | `authorize`, `logout` | PAR carries DPoP and a client assertion; nonce retry; wrong `sub`, `state` or `iss` fails; missing or partial `scope` fails; revoke answering `200`, `204` and an error |
-| 4 | PR 3 | Use in every command, `doctor`, README and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession` |
+| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password; bad combinations fail; each module's scope string, with `%23`; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore` |
+| 2 | after #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive |
+| 3 | PR 2 | `authorize`, `logout` | PAR carries DPoP and a client assertion; nonce retry; wrong `sub`, `state` or `iss` fails; missing or partial `scope` fails; a failed `authorize` leaves the old session; revoke answering `200`, `204` and an error |
+| 4 | PR 3 | Use in every command, `doctor`, README (including `-v clyde-data:/data` on the Docker `doctor` command) and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession` |
 
 ## Probe
 
