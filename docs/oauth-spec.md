@@ -9,7 +9,7 @@ on one of these:
 - **spec**: the [OAuth](https://atproto.com/specs/oauth) and
   [permission](https://atproto.com/specs/permission) specs;
 - **source**: `atrium-oauth` 0.3.0, the reference PDS
-  (`bluesky-social/atproto`, `main` on 2026-12-27) or Clyde itself;
+  (`bluesky-social/atproto` at `6470e09f69`) or Clyde itself;
 - **unverified**: needs the [probe](#probe) or a test.
 
 Clyde names below are from [#104](https://github.com/ewanc26/clyde/pull/104),
@@ -42,6 +42,7 @@ These are the gaps Clyde has to fill:
 | A failed refresh is swallowed; the caller only sees `invalid_token` | `oauth_session/inner.rs`, `refresh_token` | Log the token endpoint's error in Clyde's HTTP client |
 | Revocation expects `204`; the reference PDS answers `200`, so `revoke` reports failure and keeps the session | `server_agent.rs:96-97`, `oauth_client.rs:323-330` | [Sign-out](#sign-out) |
 | Does not check that `scope` is present or contains `atproto` | `server_agent.rs`, `exchange_code`, `refresh` | [Check it](#granted-scopes) |
+| Its client metadata type has no `response_types`, `application_type` or `client_name` | `types/client_metadata.rs` | Build the hosted JSON in Clyde, not by serialising that type |
 | Does not check `sub` against the account the operator named (it does check the issuer) | `oauth_client.rs`, `callback` | Compare after the callback |
 
 ## Settings
@@ -72,8 +73,8 @@ files must not be committable.
 ## Client metadata and keys
 
 A web redirect must be `https`. The specs allow a `127.0.0.1` redirect only for
-the `http://localhost` development client, which is public (spec). So the
-loopback listener on the local `atrium-oauth-103` prototype does not carry over.
+the `http://localhost` development client, which is public (spec). So a hosted
+confidential client cannot use a loopback listener.
 
 ```json
 {
@@ -156,6 +157,9 @@ stands for `rpc:<nsid>?aud=AUD`.
 
 - Anything that posts or reacts needs `post`, including feeds, commands, polls,
   reminders and logging. PR 1 should record which module each feature needs.
+- `clyde run` always grants the list role (`COLIBRI_BOT_LIST` is required), on
+  join and on a timer. Without `roles`, skip every grant and say so once at
+  start-up.
 - `recent_ban` runs on every leave. Call it only when `greetings` or
   `moderation` is listed, so other bots do not log a refusal each time.
 - The operator lists modules rather than Clyde reading them from stored settings.
@@ -181,6 +185,10 @@ The token response must include `scope`, and it may be less than was asked for
 - compare parsed permissions, not strings (`rpc:x?aud=y` and `rpc?lxm=x&aud=y`
   mean the same, and values may be percent-encoded);
 - if a listed module lacks a scope, stop and name the scope.
+
+The refresh happens inside Atrium, so the place to see its result is the session
+store's `set`. **Save first, then check, then stop the bot.** A `set` that fails
+on a bad scope would throw away the new single-use refresh token.
 
 ## Using the session
 
@@ -259,26 +267,36 @@ Tests use local fake servers, as #104 does. None touches a real space.
 
 | PR | Base | Contents | Tests |
 | --- | --- | --- | --- |
-| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password; bad combinations fail; each module's scope string, with `%23`; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore` |
-| 2 | after #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive |
+| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password; bad combinations fail; each module's scope string, with `%23`; the metadata has every field shown above; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore` |
+| 2 | after #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive; a refresh with a reduced `scope` is saved, then reported |
 | 3 | PR 2 | `authorize`, `logout` | PAR carries DPoP and a client assertion; nonce retry; wrong `sub`, `state` or `iss` fails; missing or partial `scope` fails; a failed `authorize` leaves the old session; revoke answering `200`, `204` and an error |
 | 4 | PR 3 | Use in every command, `doctor`, README (including `-v clyde-data:/data` on the Docker `doctor` command) and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession` |
 
 ## Probe
 
 To run with a real grant on a **throwaway space**, before PR 1's scope table is
-relied on. Request `atproto`, then `rpc:…?aud=AUD` for
-`social.colibri.beta.community.listMembers`, `.polyfill.applyWrites` and
-`.sync.subscribeEvents`.
+relied on. Request:
+
+- `atproto`;
+- `rpc:…?aud=AUD` for `social.colibri.beta.community.listMembers`,
+  `.polyfill.applyWrites` and `.sync.subscribeEvents`;
+- `repo:uk.ewancroft.clyde.spaceSettings?action=create&action=update`.
+
+First, the client's hosted metadata `scope` must already list all of these, and
+the account must already be a member of the space (`community.join` is not
+requested).
 
 | # | Try | Expected | If not |
 | --- | --- | --- | --- |
-| 1 | Read `scope` in the token response | the three `rpc:` scopes and `atproto` | change the comparison |
+| 1 | Read `scope` in the token response | everything requested | change the comparison |
 | 2 | `listMembers` through the proxy | succeeds | check the `aud` form |
 | 3 | `listRoles`, not granted | refused; note status and headers | scopes are not enforced on this PDS; report it |
 | 4 | Post with `applyWrites` | succeeds | find what else it needs |
 | 5 | `getServiceAuth` (`aud` = `COLIBRI_BOT_APPVIEW`, `lxm` = `subscribeEvents`), then open the events socket | both succeed | events need another route |
-| 6 | Revoke | note the status | adjust sign-out |
+| 6 | `putRecord` to `uk.ewancroft.clyde.spaceSettings`, with the space DID as `rkey` and a throwaway record | succeeds | check the `repo:` form |
+| 7 | `putRecord` to `uk.ewancroft.clyde.case` | refused | `repo:` scopes are not enforced; report it |
+| 8 | Refresh once and read `scope` | present and unchanged | adjust the check after refresh |
+| 9 | Revoke | note the status | adjust sign-out |
 
 Also worth noting: whether the PDS accepts the query string `atrium-oauth` puts
 in the DPoP `htu` on `GET` requests. The reference PDS allows it for backwards
