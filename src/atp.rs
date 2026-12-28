@@ -404,6 +404,36 @@ impl HttpClient for Capped {
     }
 }
 
+/// Cuts a DID document down to what Clyde reads. Atrium's type is stricter than
+/// the DID spec, so a string `@context`, or one service it does not use with an
+/// object for an endpoint, would reject the whole document.
+struct Pared<T>(T);
+
+impl<T: HttpClient + Sync> HttpClient for Pared<T> {
+    async fn send_http(
+        &self,
+        request: Request<Vec<u8>>,
+    ) -> std::result::Result<Response<Vec<u8>>, Box<dyn std::error::Error + Send + Sync + 'static>>
+    {
+        let response = self.0.send_http(request).await?;
+        Ok(response.map(|body| {
+            let Ok(Value::Object(mut document)) = serde_json::from_slice(&body) else {
+                return body;
+            };
+            document.remove("@context");
+            document.remove("verificationMethod");
+            if let Some(Value::Array(services)) = document.get_mut("service") {
+                services.retain(|service| {
+                    ["id", "type", "serviceEndpoint"]
+                        .iter()
+                        .all(|field| service[*field].is_string())
+                });
+            }
+            Value::Object(document).to_string().into_bytes()
+        }))
+    }
+}
+
 /// [`did_document`] over any transport.
 async fn document_with<T>(transport: T, did: &str, plc_url: &str) -> Result<DidDocument>
 where
@@ -423,7 +453,7 @@ where
     let did = Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
     let resolver = CommonDidResolver::new(CommonDidResolverConfig {
         plc_directory_url: origin,
-        http_client: Arc::new(transport),
+        http_client: Arc::new(Pared(transport)),
     });
     let document = resolver
         .resolve(&did)
@@ -942,6 +972,28 @@ mod tests {
         let (pds, seen) = web_pds(did, did, "https://pds.example").await;
         assert_eq!(pds.unwrap(), "https://pds.example");
         assert_eq!(seen, ["https://example.org/.well-known/did.json"]);
+    }
+
+    #[tokio::test]
+    async fn parts_of_a_document_that_clyde_does_not_read_do_not_reject_it() {
+        let did = "did:web:example.org";
+        let web = FakeWeb {
+            document: json!({
+                "@context": "https://www.w3.org/ns/did/v1",
+                "id": did,
+                "verificationMethod": [{"id": "#key"}],
+                "service": [
+                    {"id": "#other", "type": "Other", "serviceEndpoint": {"uri": "https://o.example"}},
+                    {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
+                     "serviceEndpoint": "https://pds.example"},
+                ],
+            }),
+            seen: Default::default(),
+        };
+        let document = document_with(web, did, "https://plc.directory")
+            .await
+            .unwrap();
+        assert_eq!(pds_in(did, document).unwrap(), "https://pds.example");
     }
 
     #[tokio::test]
