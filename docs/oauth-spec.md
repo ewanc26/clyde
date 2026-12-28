@@ -135,8 +135,9 @@ the new session is saved, revoke the one it replaced, so an older and broader
 grant does not stay valid. Revoke it through its own memory store holding only
 the old session: both sessions share a DID, and `revoke` finds the session by DID
 and deletes it, so through the session file or the new client's store it could
-hit the new grant. If that fails, or the old session's key `kid` is not the
-current one, tell the operator to remove it from
+hit the new grant. As in `logout`, make one authenticated call with it first, so
+`revoke` does not send an expired access token. If either step fails, or the old
+session's key `kid` is not the current one, tell the operator to remove it from
 their PDS account page.
 
 Both `did:plc` and `did:web` must work. Keep #104's rules for DID documents (size
