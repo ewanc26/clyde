@@ -132,8 +132,11 @@ overlap of keys:
 memory session store, and write the session file only after step 5 passes. A
 wrong account or a partial grant must leave the existing session as it was. Once
 the new session is saved, revoke the one it replaced, so an older and broader
-grant does not stay valid. If that fails, or the old session's key `kid` is not
-the current one, tell the operator to remove it from
+grant does not stay valid. Revoke it through its own memory store holding only
+the old session: both sessions share a DID, and `revoke` finds the session by DID
+and deletes it, so through the session file or the new client's store it could
+hit the new grant. If that fails, or the old session's key `kid` is not the
+current one, tell the operator to remove it from
 their PDS account page.
 
 Both `did:plc` and `did:web` must work. Keep #104's rules for DID documents (size
@@ -261,8 +264,11 @@ again inside step 1), so nothing can rotate the tokens in between:
 1. make one authenticated call, so the access token is current;
 2. call `OAuthClient::revoke`;
 3. treat `HttpStatus(200)` as success (see the crate gaps);
-4. delete the session file. If revocation really failed, still delete it, say so,
-   and tell the operator to remove the app from their PDS account page.
+4. delete the session file.
+
+A failure in step 1 or 2, such as `invalid_grant` from a dead session, still goes
+on to step 4. Say that revocation failed and tell the operator to remove the app
+from their PDS account page.
 
 ## Moving from a password
 
