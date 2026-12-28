@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(
             format!("{err:#}"),
             "Could not resolve handle \"missing.test\": \
-             com.atproto.identity.resolveHandle failed: InvalidRequest"
+             com.atproto.identity.resolveHandle failed: 400 InvalidRequest"
         );
     }
 

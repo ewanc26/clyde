@@ -186,7 +186,7 @@ impl PdsSession {
         let output = agent
             .login(identifier, password)
             .await
-            .map_err(|e| anyhow!("Sign-in failed: {}", explain(&e)))?;
+            .map_err(|e| anyhow!("Sign-in failed: {}", describe(&e)))?;
         let did = output.did.to_string();
         Ok((
             Self {
@@ -256,7 +256,7 @@ impl PdsSession {
             .err()
             .map(|e| Failure {
                 cause: Cause::of(&e),
-                reason: explain(&e),
+                reason: describe(&e),
             });
         let signed_in = failure.is_none();
         state.record(failure);
@@ -589,20 +589,52 @@ fn timed_out_after_connecting<E: std::fmt::Debug>(error: &XrpcError<E>) -> bool 
     false
 }
 
-/// The reason a request failed: the error code from the body, or the status.
-fn describe(error: &XrpcError<NoTypedError>) -> String {
-    if let XrpcError::XrpcResponse(response) = error {
-        let code = match &response.error {
-            Some(XrpcErrorKind::Custom(never)) => match *never {},
-            Some(XrpcErrorKind::Undefined(body)) => body.error.as_deref(),
-            None => None,
-        };
-        if let Some(code) = code {
-            return code.to_string();
-        }
-        return response.status.to_string();
+/// The reason a request failed: the status, error code and server's message,
+/// saying so when the server does not offer the method or refuses the caller.
+fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> String {
+    let XrpcError::XrpcResponse(response) = error else {
+        return explain(error);
+    };
+    let (code, message) = match &response.error {
+        Some(XrpcErrorKind::Custom(typed)) => (Some(typed.to_string()), None),
+        Some(XrpcErrorKind::Undefined(body)) => (body.error.clone(), body.message.clone()),
+        None => (None, None),
+    };
+    let status = response.status.as_u16();
+    let mut text = status.to_string();
+    if let Some(code) = &code {
+        text = format!("{text} {}", printable(code));
     }
-    explain(error)
+    if let Some(message) = &message {
+        text = format!("{text}: {}", printable(message));
+    }
+    // A 404 with any other code is a missing record or the like, from a method
+    // that exists.
+    let not_offered = status == 501
+        || (status == 404 && code.is_none())
+        || matches!(
+            code.as_deref(),
+            Some("MethodNotImplemented" | "XRPCNotSupported")
+        )
+        || message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("No service configured"));
+    let refused = matches!(status, 401 | 403)
+        || matches!(code.as_deref(), Some("ExpiredToken" | "InvalidToken"));
+    if not_offered {
+        text.push_str(" (the server does not offer this method)");
+    } else if refused {
+        text.push_str(" (sign-in or permission refused)");
+    }
+    text
+}
+
+/// A server's words, made safe for one log line or chat reply.
+fn printable(text: &str) -> String {
+    text.chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The error and, for a failed request, what caused it, such as a certificate
@@ -736,6 +768,30 @@ pub(crate) mod test_support {
             "/xrpc/app.test.empty" => ("200 OK", String::new()),
             "/xrpc/app.test.blank" => ("200 OK", " ".to_string()),
             "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
+            "/xrpc/app.test.nowhere" => ("404 Not Found", String::new()),
+            "/nowhere/xrpc/com.atproto.server.createSession" => {
+                ("404 Not Found", json(json!({"message": "Not Found"})))
+            }
+            "/xrpc/app.test.unimplemented" => (
+                "501 Not Implemented",
+                json(json!({"error": "MethodNotImplemented"})),
+            ),
+            "/xrpc/app.test.unrouted" => (
+                "400 Bad Request",
+                json(
+                    json!({"error": "InvalidRequest", "message": "No service configured for app.test.unrouted"}),
+                ),
+            ),
+            "/xrpc/app.test.forbidden" => (
+                "403 Forbidden",
+                json(
+                    json!({"error": "ScopeMissingError", "message": "Missing required scope\n\"repo:app.test\""}),
+                ),
+            ),
+            "/xrpc/app.test.wordy" => (
+                "400 Bad Request",
+                json(json!({"error": "InvalidRequest", "message": "x".repeat(500)})),
+            ),
             _ => ("404 Not Found", json(json!({"error": "NotFound"}))),
         }
     }
@@ -1246,7 +1302,77 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "app.test.missing failed: RecordNotFound");
+        assert_eq!(err, "app.test.missing failed: 404 RecordNotFound");
+    }
+
+    async fn failure(pds: &PdsSession, nsid: &str) -> String {
+        pds.query(nsid, &json!({}), None)
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_method_the_server_lacks_is_said_to_be_missing() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        assert_eq!(
+            failure(&pds, "app.test.nowhere").await,
+            "app.test.nowhere failed: 404 (the server does not offer this method)"
+        );
+        assert_eq!(
+            failure(&pds, "app.test.unimplemented").await,
+            "app.test.unimplemented failed: 501 MethodNotImplemented \
+             (the server does not offer this method)"
+        );
+        assert_eq!(
+            failure(&pds, "app.test.unrouted").await,
+            "app.test.unrouted failed: 400 InvalidRequest: \
+             No service configured for app.test.unrouted \
+             (the server does not offer this method)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_told_apart_and_keeps_the_servers_message() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        assert_eq!(
+            failure(&pds, "app.test.forbidden").await,
+            "app.test.forbidden failed: 403 ScopeMissingError: \
+             Missing required scope \"repo:app.test\" (sign-in or permission refused)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_long_server_message_is_cut_short() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        assert_eq!(
+            failure(&pds, "app.test.wordy").await,
+            format!(
+                "app.test.wordy failed: 400 InvalidRequest: {}",
+                "x".repeat(200)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn signing_in_to_a_server_without_the_method_says_so() {
+        let (base, _) = fake_pds().await;
+        let err = PdsSession::sign_in(
+            reqwest::Client::new(),
+            &format!("{base}/nowhere"),
+            "bot.test",
+            "password",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "Sign-in failed: 404: Not Found (the server does not offer this method)"
+        );
     }
 
     #[tokio::test]
