@@ -732,7 +732,14 @@ async fn mod_command(args: &[String]) -> Result<()> {
             reason: reason.clone(),
             created_at: clyde::time::now_iso(),
         };
-        match cases::record(&client, &session, &case, &cases::rkey_now()).await? {
+        let recorded = cases::record(&client, &session, &case, &cases::rkey_now()).await;
+        // Said before the case result is looked at, which may return early.
+        if let Err(e) = &scheduled {
+            log(&format!(
+                "{did} is banned but no unban is scheduled; unban by hand: {e:#}"
+            ));
+        }
+        match recorded? {
             Write::Applied => {
                 log(&format!("case logged for tempban on {did}"));
                 let suffix = reason_ref.map(|r| format!(": {r}")).unwrap_or_default();
@@ -777,6 +784,8 @@ async fn mod_command(args: &[String]) -> Result<()> {
     .filter(|r| !r.is_empty());
     let reason_ref = reason.as_deref();
 
+    // A softban whose unban failed still gets its case, then reports this.
+    let mut still_banned = None;
     let performed = match action {
         cases::CaseAction::Warn => Write::Applied,
         cases::CaseAction::Kick => {
@@ -800,7 +809,15 @@ async fn mod_command(args: &[String]) -> Result<()> {
             let banned = colibri::ban(&client, &session, &space, &subject, reason_ref, true).await;
             let unsure = banned.as_ref().is_err_and(clyde::atp::may_have_happened);
             let banned = assume_banned(banned)?;
-            let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref).await?;
+            let unbanned = colibri::unban(&client, &session, &space, &subject, reason_ref)
+                .await
+                .unwrap_or_else(|e| {
+                    log(&format!(
+                        "could not unban {subject}, who may still be banned; unban by hand: {e}"
+                    ));
+                    still_banned = Some(e);
+                    Write::Applied
+                });
             if unsure {
                 log(&format!(
                     "the ban of {subject} was not confirmed and may land after the unban; check they are not still banned"
@@ -819,7 +836,10 @@ async fn mod_command(args: &[String]) -> Result<()> {
         (cases::CaseAction::Warn, _) => log(&format!(
             "warning recorded for {subject} (no Colibri action)"
         )),
-        (_, Write::Applied) => log(&format!("{verb} applied to {subject}")),
+        (_, Write::Applied) if still_banned.is_none() => {
+            log(&format!("{verb} applied to {subject}"))
+        }
+        (_, Write::Applied) => {}
         (_, Write::DryRun) => log(&format!("[dry run] would {verb} {subject}")),
     }
 
@@ -854,6 +874,9 @@ async fn mod_command(args: &[String]) -> Result<()> {
         Write::DryRun => log(&format!(
             "[dry run] would log a case for {verb} on {subject}"
         )),
+    }
+    if let Some(e) = still_banned {
+        return Err(e.context(format!("{subject} may still be banned; unban by hand")));
     }
     if action == cases::CaseAction::Warn {
         enforce_warn_threshold(
