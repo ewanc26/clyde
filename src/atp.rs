@@ -315,15 +315,10 @@ impl PdsSession {
             // empty body. The request was carried out, so it is not a failure.
             Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
             Err(error) => match &again.failure {
-                Some(failure) if self.xrpc.get_session().await.is_none() => {
-                    let why = format!("signing in again failed: {}", failure.reason);
-                    let mut rejected = failed(nsid, &error);
-                    match rejected.downcast_mut::<Rejected>() {
-                        Some(typed) => typed.full = format!("{} ({why})", typed.full),
-                        None => rejected = anyhow!("{rejected} ({why})"),
-                    }
-                    Err(rejected)
-                }
+                Some(failure) if self.xrpc.get_session().await.is_none() => Err(noted(
+                    failed(nsid, &error),
+                    &format!("signing in again failed: {}", failure.reason),
+                )),
                 _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
                     Err(Unanswered(format!("{nsid} failed: {}", explain(&error))).into())
                 }
@@ -642,6 +637,21 @@ fn failed<E: std::fmt::Display + std::fmt::Debug>(
         code: error_parts(error).0,
         brief: format!("{what} failed: {}", describe(error, false)),
         full,
+    }
+    .into()
+}
+
+/// `error` with `note` added for the log. The note may quote the server, so it
+/// is left out of chat whether or not `error` came with a reply.
+fn noted(error: anyhow::Error, note: &str) -> anyhow::Error {
+    let (code, brief) = match error.downcast_ref::<Rejected>() {
+        Some(rejected) => (rejected.code.clone(), rejected.brief.clone()),
+        None => (None, error.to_string()),
+    };
+    Rejected {
+        code,
+        full: format!("{error} ({note})"),
+        brief,
     }
     .into()
 }
@@ -1535,6 +1545,16 @@ mod tests {
             for_chat(&error),
             "Sign-in failed: 401 AccountTakedown (sign-in or permission refused)"
         );
+    }
+
+    #[test]
+    fn a_note_never_reaches_chat_even_without_a_reply() {
+        let error = noted(anyhow!("app.test.x failed: connection reset"), "secret");
+        assert_eq!(
+            error.to_string(),
+            "app.test.x failed: connection reset (secret)"
+        );
+        assert_eq!(for_chat(&error), "app.test.x failed: connection reset");
     }
 
     #[test]
