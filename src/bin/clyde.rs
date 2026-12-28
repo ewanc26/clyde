@@ -3956,7 +3956,7 @@ async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: 
             "[dry run] would remove the starboard entry for {} ({reason})",
             entry.source_uri
         )),
-        Err(e) if e.to_string().contains("RecordNotFound") => {
+        Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => {
             let _ = bot.starboard.remove(&bot.space, &entry.source_uri);
             log(&format!(
                 "starboard message for {} was already gone; mapping removed ({reason})",
@@ -4935,7 +4935,7 @@ async fn dispatch_command(state: &CommandState<'_>, channel: &str, author: &str,
                     channel,
                     author,
                     "a utility command",
-                    &format!("Command failed: {e}"),
+                    &format!("Command failed: {}", clyde::atp::for_chat(&e)),
                     &[],
                 )
                 .await;
@@ -5112,7 +5112,10 @@ async fn run_utility_command(
                 Ok(Write::DryRun) => Ok(format!(
                     "[dry run] Would update roles for {shown}: {summary}"
                 )),
-                Err(e) => Ok(format!("Could not update roles for {shown}: {e}")),
+                Err(e) => Ok(format!(
+                    "Could not update roles for {shown}: {}",
+                    clyde::atp::for_chat(&e)
+                )),
             }
         }
         Cmd::RoleUsage => Ok(utility::ROLE_USAGE.into()),
@@ -5209,7 +5212,7 @@ async fn run_space(cfg: Config) -> Result<()> {
         match colibri::join(&client, &session, &space, &code).await {
             Ok(colibri::Write::Applied) => log("joined the space with the invite"),
             Ok(colibri::Write::DryRun) => log("[dry run] would join the space with the invite"),
-            Err(e) if e.to_string().contains("AlreadyMember") => {
+            Err(e) if clyde::atp::has_code(&e, "AlreadyMember") => {
                 log("already a member of the space")
             }
             Err(e) => return Err(e),

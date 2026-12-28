@@ -153,7 +153,7 @@ pub async fn get(http: &reqwest::Client, s: &Session, rkey: &str) -> Result<Opti
     .await;
     match reply {
         Ok(record) => Ok(Some(Suggestion::from_record(&record["value"])?)),
-        Err(e) if e.to_string().contains("RecordNotFound") => Ok(None),
+        Err(e) if crate::atp::has_code(&e, "RecordNotFound") => Ok(None),
         Err(e) => Err(e),
     }
 }

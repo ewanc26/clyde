@@ -186,7 +186,7 @@ impl PdsSession {
         let output = agent
             .login(identifier, password)
             .await
-            .map_err(|e| anyhow!("Sign-in failed: {}", describe(&e)))?;
+            .map_err(|e| failed("Sign-in", &e))?;
         let did = output.did.to_string();
         Ok((
             Self {
@@ -256,7 +256,7 @@ impl PdsSession {
             .err()
             .map(|e| Failure {
                 cause: Cause::of(&e),
-                reason: describe(&e),
+                reason: describe(&e, true),
             });
         let signed_in = failure.is_none();
         state.record(failure);
@@ -314,21 +314,19 @@ impl PdsSession {
             // A success reply labelled JSON with nothing readable in it, such as an
             // empty body. The request was carried out, so it is not a failure.
             Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
-            Err(error) => {
-                let reason = describe(&error);
-                match &again.failure {
-                    Some(failure) if self.xrpc.get_session().await.is_none() => {
-                        bail!(
-                            "{nsid} failed: {reason} (signing in again failed: {})",
-                            failure.reason
-                        )
-                    }
-                    _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
-                        Err(Unanswered(format!("{nsid} failed: {reason}")).into())
-                    }
-                    _ => bail!("{nsid} failed: {reason}"),
+            Err(error) => match &again.failure {
+                Some(failure) if self.xrpc.get_session().await.is_none() => {
+                    bail!(
+                        "{nsid} failed: {} (signing in again failed: {})",
+                        describe(&error, true),
+                        failure.reason
+                    )
                 }
-            }
+                _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
+                    Err(Unanswered(format!("{nsid} failed: {}", explain(&error))).into())
+                }
+                _ => Err(failed(nsid, &error)),
+            },
         }
     }
 }
@@ -355,7 +353,7 @@ pub async fn public_query<T: DeserializeOwned>(
     let reply = xrpc
         .send_xrpc::<Value, Value, Value, NoTypedError>(&request)
         .await
-        .map_err(|e| anyhow!("{nsid} failed: {}", describe(&e)))?;
+        .map_err(|e| failed(nsid, &e))?;
     let decoded = match reply {
         OutputDataOrBytes::Data(value) => serde_json::from_value(value),
         OutputDataOrBytes::Bytes(bytes) => serde_json::from_slice(&bytes),
@@ -589,29 +587,93 @@ fn timed_out_after_connecting<E: std::fmt::Debug>(error: &XrpcError<E>) -> bool 
     false
 }
 
-/// The reason a request failed: the status, error code and server's message,
-/// saying so when the server does not offer the method or refuses the caller.
-fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> String {
+/// A request the server answered with an error.
+#[derive(Debug)]
+pub struct Rejected {
+    /// The XRPC error code, which is all that decides what kind of error it is.
+    pub(crate) code: Option<String>,
+    /// The whole reason, with the server's message, for the log.
+    pub(crate) full: String,
+    /// The reason without the server's words, fit to post in a channel.
+    pub(crate) brief: String,
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.full)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// Whether the server answered with this error code. The message beside it is
+/// free text, so a code named there does not count.
+pub fn has_code(error: &anyhow::Error, code: &str) -> bool {
+    error
+        .downcast_ref::<Rejected>()
+        .is_some_and(|rejected| rejected.code.as_deref() == Some(code))
+}
+
+/// An error as it may be shown to members of a space.
+pub fn for_chat(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<Rejected>() {
+        Some(rejected) => rejected.brief.clone(),
+        None => error.to_string(),
+    }
+}
+
+/// `error` for `what` failed, typed when the server answered it.
+fn failed<E: std::fmt::Display + std::fmt::Debug>(
+    what: &str,
+    error: &XrpcError<E>,
+) -> anyhow::Error {
+    let full = format!("{what} failed: {}", describe(error, true));
+    if !matches!(error, XrpcError::XrpcResponse(_)) {
+        return anyhow!(full);
+    }
+    Rejected {
+        code: error_parts(error).0,
+        brief: format!("{what} failed: {}", describe(error, false)),
+        full,
+    }
+    .into()
+}
+
+/// The error code and message in the body of a reply.
+fn error_parts<E: std::fmt::Display + std::fmt::Debug>(
+    error: &XrpcError<E>,
+) -> (Option<String>, Option<String>) {
     let XrpcError::XrpcResponse(response) = error else {
-        return explain(error);
+        return (None, None);
     };
-    let (code, message) = match &response.error {
+    match &response.error {
         Some(XrpcErrorKind::Custom(typed)) => (Some(typed.to_string()), None),
         Some(XrpcErrorKind::Undefined(body)) => (body.error.clone(), body.message.clone()),
         None => (None, None),
+    }
+}
+
+/// The reason a request failed: the status, error code and, if `detail`, the
+/// server's message, saying so when the server does not offer the method or
+/// refuses the caller.
+fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>, detail: bool) -> String {
+    let XrpcError::XrpcResponse(response) = error else {
+        return explain(error);
     };
+    let (code, message) = error_parts(error);
     let status = response.status.as_u16();
-    let mut text = status.to_string();
+    let mut text = if code.is_none() && message.is_none() {
+        response.status.to_string()
+    } else {
+        status.to_string()
+    };
     if let Some(code) = &code {
         text = format!("{text} {}", printable(code));
     }
-    if let Some(message) = &message {
+    if let Some(message) = message.as_deref().filter(|_| detail) {
         text = format!("{text}: {}", printable(message));
     }
-    // A 404 with any other code is a missing record or the like, from a method
-    // that exists.
     let not_offered = status == 501
-        || (status == 404 && code.is_none())
         || matches!(
             code.as_deref(),
             Some("MethodNotImplemented" | "XRPCNotSupported")
@@ -623,6 +685,10 @@ fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> Str
         || matches!(code.as_deref(), Some("ExpiredToken" | "InvalidToken"));
     if not_offered {
         text.push_str(" (the server does not offer this method)");
+    } else if status == 404 && code.is_none() {
+        // A proxy or a restarting server can answer like this too. With a code,
+        // a 404 is a missing record or the like, from a method that exists.
+        text.push_str(" (the server may not offer this method)");
     } else if refused {
         text.push_str(" (sign-in or permission refused)");
     }
@@ -631,10 +697,19 @@ fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>) -> Str
 
 /// A server's words, made safe for one log line or chat reply.
 fn printable(text: &str) -> String {
-    text.chars()
+    let breaks_a_line = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let mut short: String = text
+        .chars()
         .take(200)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+        .map(|c| if breaks_a_line(c) { ' ' } else { c })
+        .collect();
+    if text.chars().count() > 200 {
+        short.push('…');
+    }
+    short
 }
 
 /// The error and, for a failed request, what caused it, such as a certificate
@@ -787,6 +862,10 @@ pub(crate) mod test_support {
                 json(
                     json!({"error": "ScopeMissingError", "message": "Missing required scope\n\"repo:app.test\""}),
                 ),
+            ),
+            "/xrpc/app.test.mentions" => (
+                "400 Bad Request",
+                json(json!({"error": "InvalidRequest", "message": "not a RecordNotFound"})),
             ),
             "/xrpc/app.test.wordy" => (
                 "400 Bad Request",
@@ -1318,7 +1397,7 @@ mod tests {
         let pds = signed_in(&base).await;
         assert_eq!(
             failure(&pds, "app.test.nowhere").await,
-            "app.test.nowhere failed: 404 (the server does not offer this method)"
+            "app.test.nowhere failed: 404 Not Found (the server may not offer this method)"
         );
         assert_eq!(
             failure(&pds, "app.test.unimplemented").await,
@@ -1345,13 +1424,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_code_names_the_error_and_chat_gets_no_server_text() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let mentions = pds
+            .query("app.test.mentions", &json!({}), None)
+            .await
+            .unwrap_err();
+        assert!(!has_code(&mentions, "RecordNotFound"));
+        assert!(has_code(&mentions, "InvalidRequest"));
+        let missing = pds
+            .query("app.test.missing", &json!({}), None)
+            .await
+            .unwrap_err()
+            .context("Could not read it");
+        assert!(has_code(&missing, "RecordNotFound"));
+        assert_eq!(
+            for_chat(&mentions),
+            "app.test.mentions failed: 400 InvalidRequest"
+        );
+    }
+
+    #[test]
+    fn a_servers_words_stay_on_one_line() {
+        assert_eq!(printable("a\nb\u{2028}c\u{202e}d"), "a b c d");
+    }
+
+    #[tokio::test]
     async fn a_long_server_message_is_cut_short() {
         let (base, _) = fake_pds().await;
         let pds = signed_in(&base).await;
         assert_eq!(
             failure(&pds, "app.test.wordy").await,
             format!(
-                "app.test.wordy failed: 400 InvalidRequest: {}",
+                "app.test.wordy failed: 400 InvalidRequest: {}…",
                 "x".repeat(200)
             )
         );
@@ -1371,7 +1477,7 @@ mod tests {
         .to_string();
         assert_eq!(
             err,
-            "Sign-in failed: 404: Not Found (the server does not offer this method)"
+            "Sign-in failed: 404: Not Found (the server may not offer this method)"
         );
     }
 
