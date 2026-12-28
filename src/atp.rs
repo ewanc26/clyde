@@ -316,11 +316,13 @@ impl PdsSession {
             Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
             Err(error) => match &again.failure {
                 Some(failure) if self.xrpc.get_session().await.is_none() => {
-                    bail!(
-                        "{nsid} failed: {} (signing in again failed: {})",
-                        describe(&error, true),
-                        failure.reason
-                    )
+                    let why = format!("signing in again failed: {}", failure.reason);
+                    let mut rejected = failed(nsid, &error);
+                    match rejected.downcast_mut::<Rejected>() {
+                        Some(typed) => typed.full = format!("{} ({why})", typed.full),
+                        None => rejected = anyhow!("{rejected} ({why})"),
+                    }
+                    Err(rejected)
                 }
                 _ if request.method == Method::POST && timed_out_after_connecting(&error) => {
                     Err(Unanswered(format!("{nsid} failed: {}", explain(&error))).into())
@@ -614,11 +616,13 @@ pub fn has_code(error: &anyhow::Error, code: &str) -> bool {
         .is_some_and(|rejected| rejected.code.as_deref() == Some(code))
 }
 
-/// An error as it may be shown to members of a space.
+/// An error as it may be shown to members of a space. Context added around a
+/// rejection is Clyde's own wording, so it is shown as it stands.
 pub fn for_chat(error: &anyhow::Error) -> String {
+    let outermost = error.to_string();
     match error.downcast_ref::<Rejected>() {
-        Some(rejected) => rejected.brief.clone(),
-        None => error.to_string(),
+        Some(rejected) if rejected.full == outermost => rejected.brief.clone(),
+        _ => outermost,
     }
 }
 
@@ -628,7 +632,10 @@ fn failed<E: std::fmt::Display + std::fmt::Debug>(
     error: &XrpcError<E>,
 ) -> anyhow::Error {
     let full = format!("{what} failed: {}", describe(error, true));
-    if !matches!(error, XrpcError::XrpcResponse(_)) {
+    if !matches!(
+        error,
+        XrpcError::XrpcResponse(_) | XrpcError::Authentication(_)
+    ) {
         return anyhow!(full);
     }
     Rejected {
@@ -647,7 +654,14 @@ fn error_parts<E: std::fmt::Display + std::fmt::Debug>(
         return (None, None);
     };
     match &response.error {
-        Some(XrpcErrorKind::Custom(typed)) => (Some(typed.to_string()), None),
+        // A typed error displays as `Code` or `Code: message`.
+        Some(XrpcErrorKind::Custom(typed)) => {
+            let typed = typed.to_string();
+            match typed.split_once(": ") {
+                Some((code, message)) => (Some(code.to_string()), Some(message.to_string())),
+                None => (Some(typed), None),
+            }
+        }
         Some(XrpcErrorKind::Undefined(body)) => (body.error.clone(), body.message.clone()),
         None => (None, None),
     }
@@ -657,8 +671,17 @@ fn error_parts<E: std::fmt::Display + std::fmt::Debug>(
 /// server's message, saying so when the server does not offer the method or
 /// refuses the caller.
 fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>, detail: bool) -> String {
-    let XrpcError::XrpcResponse(response) = error else {
-        return explain(error);
+    let response = match error {
+        XrpcError::XrpcResponse(response) => response,
+        // A refusal with a `WWW-Authenticate` header, which holds the server's words.
+        XrpcError::Authentication(header) => {
+            let mut text = "sign-in or permission refused".to_string();
+            if let Some(header) = header.to_str().ok().filter(|_| detail) {
+                text = format!("{text}: {}", printable(header));
+            }
+            return text;
+        }
+        _ => return explain(error),
     };
     let (code, message) = error_parts(error);
     let status = response.status.as_u16();
@@ -667,7 +690,11 @@ fn describe<E: std::fmt::Display + std::fmt::Debug>(error: &XrpcError<E>, detail
     } else {
         status.to_string()
     };
-    if let Some(code) = &code {
+    // Without `detail`, only a code that reads as an error name is repeated.
+    let is_a_name = |code: &str| {
+        code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if let Some(code) = code.as_deref().filter(|code| detail || is_a_name(code)) {
         text = format!("{text} {}", printable(code));
     }
     if let Some(message) = message.as_deref().filter(|_| detail) {
@@ -1442,6 +1469,71 @@ mod tests {
         assert_eq!(
             for_chat(&mentions),
             "app.test.mentions failed: 400 InvalidRequest"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_is_kept_in_chat() {
+        let (base, _) = fake_pds().await;
+        let pds = signed_in(&base).await;
+        let error = pds
+            .query("app.test.mentions", &json!({}), None)
+            .await
+            .unwrap_err()
+            .context("Could not resolve handle \"nobody.test\"");
+        assert_eq!(for_chat(&error), "Could not resolve handle \"nobody.test\"");
+    }
+
+    #[tokio::test]
+    async fn a_lost_session_still_gives_a_typed_error() {
+        let (base, _) = fake_pds_with(None, Refresh::FailsForGood).await;
+        let pds = signed_in(&base).await;
+        let error = pds
+            .query("app.test.query", &json!({}), None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("signing in again failed"));
+        assert!(error.downcast_ref::<Rejected>().is_some(), "{error}");
+        assert!(!for_chat(&error).contains("signing in again"));
+    }
+
+    #[test]
+    fn chat_repeats_no_free_text_from_the_server() {
+        let reply = XrpcError::<NoTypedError>::XrpcResponse(atrium_xrpc::error::XrpcError {
+            status: atrium_xrpc::http::StatusCode::BAD_REQUEST,
+            error: Some(XrpcErrorKind::Undefined(
+                atrium_xrpc::error::ErrorResponseBody {
+                    error: Some("visit example.invalid".into()),
+                    message: Some("now".into()),
+                },
+            )),
+        });
+        assert_eq!(
+            for_chat(&failed("app.test.x", &reply)),
+            "app.test.x failed: 400"
+        );
+        let header = XrpcError::<NoTypedError>::Authentication(
+            "Bearer error_description=\"secret\"".parse().unwrap(),
+        );
+        let error = failed("app.test.x", &header);
+        assert!(error.to_string().contains("secret"));
+        assert_eq!(
+            for_chat(&error),
+            "app.test.x failed: sign-in or permission refused"
+        );
+    }
+
+    #[test]
+    fn a_typed_error_is_split_into_code_and_message() {
+        let reply = XrpcError::<String>::XrpcResponse(atrium_xrpc::error::XrpcError {
+            status: atrium_xrpc::http::StatusCode::UNAUTHORIZED,
+            error: Some(XrpcErrorKind::Custom("AccountTakedown: Suspended".into())),
+        });
+        let error = failed("Sign-in", &reply);
+        assert!(has_code(&error, "AccountTakedown"));
+        assert_eq!(
+            for_chat(&error),
+            "Sign-in failed: 401 AccountTakedown (sign-in or permission refused)"
         );
     }
 
