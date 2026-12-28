@@ -154,7 +154,8 @@ pub const REPOSITORY: &str = "https://github.com/ewanc26/clyde";
 /// The reply to `!source`: the licence and where to read the source of this exact build.
 /// The AGPL asks a network service to offer its users the source of the version they use.
 pub fn source_text(version: &str, commit: Option<&str>) -> String {
-    match commit {
+    // A Docker build without the argument compiles in an empty commit.
+    match commit.filter(|commit| !commit.is_empty()) {
         Some(commit) => format!(
             "Clyde {version} ({commit}) is free software under the GNU AGPL-3.0. Source for this version: {REPOSITORY}/tree/{commit}"
         ),
@@ -738,5 +739,6 @@ mod tests {
         assert!(with.contains("https://github.com/ewanc26/clyde/tree/abc123def456"));
         let without = source_text("0.1.0", None);
         assert!(without.ends_with("Source: https://github.com/ewanc26/clyde"));
+        assert_eq!(source_text("0.1.0", Some("")), without);
     }
 }
