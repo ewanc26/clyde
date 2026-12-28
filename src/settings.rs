@@ -1063,7 +1063,7 @@ pub async fn get(
     .await;
     match reply {
         Ok(record) => Ok(Some(SpaceSettings::from_record(&record["value"])?)),
-        Err(e) if e.to_string().contains("RecordNotFound") => Ok(None),
+        Err(e) if crate::atp::has_code(&e, "RecordNotFound") => Ok(None),
         Err(e) => Err(e),
     }
 }

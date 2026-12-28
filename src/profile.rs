@@ -3,6 +3,7 @@
 //! `set-avatar` uploads the Clyde logo (the River Clyde), which is checked in
 //! as `assets/avatar.png` and rendered from `site/public/assets/logo.svg`.
 
+use crate::atp::has_code;
 use crate::avatar::{render_avatar, AvatarAccount};
 use crate::bluesky::lookup_account;
 use crate::colibri::{login, pds_get, Session};
@@ -42,7 +43,7 @@ fn existing_profile(reply: Result<Value>) -> Result<Value> {
     match reply {
         Ok(current) if current["value"].is_object() => Ok(current["value"].clone()),
         Ok(_) => bail!("Could not read the current profile: the reply held no record"),
-        Err(e) if e.to_string().contains("RecordNotFound") => Ok(json!({})),
+        Err(e) if has_code(&e, "RecordNotFound") => Ok(json!({})),
         Err(e) => Err(e.context("Could not read the current profile")),
     }
 }
@@ -159,7 +160,12 @@ mod tests {
     fn only_a_missing_record_starts_an_empty_profile() {
         let found = existing_profile(Ok(json!({"value": {"displayName": "Clyde"}})));
         assert_eq!(found.unwrap(), json!({"displayName": "Clyde"}));
-        let missing = existing_profile(Err(anyhow::anyhow!("failed: RecordNotFound")));
+        let missing = existing_profile(Err(crate::atp::Rejected {
+            code: Some("RecordNotFound".into()),
+            full: "failed: 400 RecordNotFound".into(),
+            brief: "failed: 400 RecordNotFound".into(),
+        }
+        .into()));
         assert_eq!(missing.unwrap(), json!({}));
         assert!(existing_profile(Ok(json!({}))).is_err());
         assert!(existing_profile(Err(anyhow::anyhow!("failed: 502 Bad Gateway"))).is_err());
