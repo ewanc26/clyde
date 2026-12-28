@@ -6,6 +6,10 @@
 //! integer expressions. Nested tokens in branches, choices and math are
 //! expanded too, and unknown or malformed tokens are left as written.
 
+/// Marks where a value was substituted, so the caller can find it in the output.
+/// Conditions compare the value without it.
+pub const MARK: char = '\u{E000}';
+
 /// Replaces known `{...}` tokens in `template`. Unknown tokens are left as written.
 pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
     let mut counter = std::time::SystemTime::now()
@@ -159,7 +163,12 @@ fn render_if(
         Some((then_src, else_src)) => (then_src, Some(else_src)),
         None => (branches, None),
     };
-    let truth = eval_condition(cond, vars)?;
+    let unmarked: Vec<(&str, String)> = vars
+        .iter()
+        .map(|(k, v)| (*k, v.replace(MARK, "")))
+        .collect();
+    let unmarked: Vec<(&str, &str)> = unmarked.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let truth = eval_condition(cond, &unmarked)?;
     let src = if truth {
         then_src
     } else {

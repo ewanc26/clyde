@@ -114,6 +114,36 @@ impl Schedule {
         due
     }
 
+    /// Picks up what other processes have written since the last read.
+    pub fn reload(&mut self) -> Result<()> {
+        self.tasks = Self::load(&self.path)?.tasks;
+        Ok(())
+    }
+
+    /// Applies `change` to what is on disk now, holding a lock so that `clyde run`
+    /// and the other commands cannot overwrite each other's tasks. Saves if `change`
+    /// reports that it changed something.
+    fn update<T: Default + PartialEq>(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Task>) -> T,
+    ) -> Result<T> {
+        let lock_path = self.path.with_extension("lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&lock_path)
+            .with_context(|| format!("could not open {}", lock_path.display()))?;
+        // Released when `lock` is dropped.
+        lock.lock()
+            .with_context(|| format!("could not lock {}", lock_path.display()))?;
+        self.reload()?;
+        let changed = change(&mut self.tasks);
+        if changed != T::default() {
+            self.save()?;
+        }
+        Ok(changed)
+    }
+
     /// Adds a task, replacing any pending task for the same subject and action.
     pub fn upsert(&mut self, task: Task) -> Result<()> {
         if task.id.trim().is_empty()
@@ -122,41 +152,40 @@ impl Schedule {
         {
             bail!("scheduled task is missing its id, space or subject");
         }
-        self.tasks.retain(|t| {
-            !(t.space == task.space && t.subject == task.subject && t.action == task.action)
-        });
-        self.tasks.push(task);
-        self.tasks.sort_by_key(|t| t.due_at);
-        self.save()
+        self.update(|tasks| {
+            tasks.retain(|t| {
+                !(t.space == task.space && t.subject == task.subject && t.action == task.action)
+            });
+            tasks.push(task);
+            tasks.sort_by_key(|t| t.due_at);
+            true
+        })?;
+        Ok(())
     }
 
     /// Removes one task by id. Returns whether it existed.
     pub fn remove(&mut self, id: &str) -> Result<bool> {
-        let before = self.tasks.len();
-        self.tasks.retain(|t| t.id != id);
-        let removed = self.tasks.len() != before;
-        if removed {
-            self.save()?;
-        }
-        Ok(removed)
+        self.update(|tasks| {
+            let before = tasks.len();
+            tasks.retain(|t| t.id != id);
+            tasks.len() != before
+        })
     }
 
     /// Drops pending role tasks for a member who left; unban tasks are kept.
     pub fn cancel_role_tasks(&mut self, space: &str, did: &str) -> Result<usize> {
-        let before = self.tasks.len();
-        self.tasks.retain(|t| {
-            !(t.space == space
-                && t.subject == did
-                && matches!(
-                    t.action,
-                    TaskAction::AddRole { .. } | TaskAction::RemoveRole { .. }
-                ))
-        });
-        let cancelled = before - self.tasks.len();
-        if cancelled > 0 {
-            self.save()?;
-        }
-        Ok(cancelled)
+        self.update(|tasks| {
+            let before = tasks.len();
+            tasks.retain(|t| {
+                !(t.space == space
+                    && t.subject == did
+                    && matches!(
+                        t.action,
+                        TaskAction::AddRole { .. } | TaskAction::RemoveRole { .. }
+                    ))
+            });
+            before - tasks.len()
+        })
     }
 
     fn save(&self) -> Result<()> {
@@ -264,6 +293,33 @@ mod tests {
         assert!(s.remove("unban").unwrap());
         assert!(!s.remove("missing").unwrap());
         assert!(s.all().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_process_scheduled() {
+        let path = temp_path("shared");
+        let _ = std::fs::remove_file(&path);
+        let mut bot = Schedule::load(&path).unwrap();
+        bot.upsert(task("old", 100, "did:plc:a", TaskAction::Unban))
+            .unwrap();
+        let mut command = Schedule::load(&path).unwrap();
+        command
+            .upsert(task("new", 200, "did:plc:b", TaskAction::Unban))
+            .unwrap();
+        assert!(bot.remove("old").unwrap());
+        let ids: Vec<_> = Schedule::load(&path)
+            .unwrap()
+            .all()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(ids, ["new"]);
+        command
+            .upsert(task("third", 300, "did:plc:c", TaskAction::Unban))
+            .unwrap();
+        bot.reload().unwrap();
+        assert_eq!(bot.all().len(), 2);
         let _ = std::fs::remove_file(&path);
     }
 }
