@@ -227,9 +227,6 @@ impl Birthdays {
     }
 }
 
-/// Stands in for `{mention}` while rendering, so its position is known.
-const MENTION_SLOT: &str = "\u{E000}";
-
 /// The birthday message body and its mention facet. The mention facet is added only when the
 /// template contains `{mention}`. `name` is the member's handle, or the stand-in
 /// used when it could not be found.
@@ -245,19 +242,20 @@ pub fn message(
     } else {
         format!("@{name}")
     };
+    let marked = format!("{}{mention}", template::MARK);
     let body = template::render(
         template_text,
         &[
             ("user", name),
-            ("mention", MENTION_SLOT),
+            ("mention", &marked),
             ("did", did),
             ("space", space),
             ("server", space),
         ],
     );
     // Only where `{mention}` was substituted, never on matching words elsewhere.
-    let start = body.find(MENTION_SLOT);
-    let body = body.replace(MENTION_SLOT, &mention);
+    let start = body.find(template::MARK);
+    let body = body.replace(template::MARK, "");
     let facets = match start {
         Some(start) => vec![json!({
             "index": { "byteStart": start, "byteEnd": start + mention.len() },
@@ -390,6 +388,15 @@ mod tests {
         let (custom, none) = message(Some("Cheers {user}"), "space", "did:plc:a", "ada.test");
         assert_eq!(custom, "Cheers ada.test");
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn conditions_can_test_the_mention() {
+        let template = r#"{if: mention == "@ada.test" ? Hi {mention} : Happy birthday}"#;
+        let (body, facets) = message(Some(template), "space", "did:plc:a", "ada.test");
+        assert_eq!(body, "Hi @ada.test");
+        assert_eq!(facets[0]["index"]["byteStart"], 3);
+        assert_eq!(facets[0]["index"]["byteEnd"], body.len());
     }
 
     #[test]

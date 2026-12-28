@@ -4489,6 +4489,10 @@ async fn grant_level_rewards(bot: &mut Bot, did: &str, rewards: &[LevelRewardBin
 
 /// Runs scheduled tasks whose due time has passed. Failed tasks stay queued for retry.
 async fn run_due_tasks(bot: &mut Bot) {
+    // Other `clyde` commands schedule unbans and role removals in the same file.
+    if let Err(e) = bot.schedule.reload() {
+        log(&format!("could not reload the schedule: {e:#}"));
+    }
     let due = bot.schedule.due(schedule::now_secs());
     for task in due {
         if task.space != bot.space {
