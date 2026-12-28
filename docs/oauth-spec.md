@@ -165,7 +165,8 @@ stands for `rpc:<nsid>?aud=AUD`.
 | `avatar` | `repo:social.colibri.beta.actor.profile?action=create&action=update`; `blob:image/png` |
 
 - **All module gating applies only with `COLIBRI_BOT_AUTH=oauth`.** Password
-  mode ignores modules and behaves as it does now.
+  mode ignores modules and behaves as it does now. `oauth-metadata` is the
+  exception: it always builds the scopes from `COLIBRI_BOT_OAUTH_MODULES`.
 - Anything that posts or reacts needs `post`, including feeds, commands, polls,
   reminders and logging. PR 1 should record which module each feature needs.
 - `clyde run` always grants the list role (`COLIBRI_BOT_LIST` is required), on
@@ -204,6 +205,10 @@ The token response must include `scope`, and it may be less than was asked for
 The refresh happens inside Atrium, so the place to see its result is the session
 store's `set`. **Save first, then check, then stop the bot.** A `set` that fails
 on a bad scope would throw away the new single-use refresh token.
+
+Skip the module check on a session used only to revoke it (`logout`, and the one
+`authorize` replaces). It may well lack a newly listed module's scope, and
+stopping there would leave it valid.
 
 "Stop" means the whole process exits. `supervise_space` restarts a failed
 `run_space` for ever, so a scope or dead-session error must not be handled as an
