@@ -80,15 +80,21 @@ pub struct ChannelMessage {
     pub has_link: bool,
 }
 
-/// Signs in with the account's password and returns the session.
+/// Signs in and returns the session. OAuth never falls back to a password.
 pub async fn login(
     http: &reqwest::Client,
     identifier: &str,
-    password: &str,
+    auth: &crate::oauth::Auth,
     plc_url: &str,
     bsky_api: &str,
     pds_url: Option<&str>,
 ) -> Result<Session> {
+    let password = match auth {
+        crate::oauth::Auth::Password(password) => password.as_str(),
+        crate::oauth::Auth::OAuth(_) => {
+            bail!("OAuth sign-in is not wired up yet; it never falls back to the password")
+        }
+    };
     let did = if identifier.starts_with("did:") {
         identifier.to_string()
     } else {

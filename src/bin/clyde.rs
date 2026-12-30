@@ -3,6 +3,8 @@
 //!   clyde              run the role bot until stopped
 //!   clyde avatar FILE  write the account's generated avatar to FILE (changes nothing)
 //!   clyde set-avatar   set the bot's profile picture to the Clyde logo
+//!   clyde oauth-keygen write a new OAuth client key (refuses to overwrite)
+//!   clyde oauth-metadata print the client metadata JSON to host
 //!   clyde doctor       check the setup: sign-in, membership, permissions, settings, sockets (changes nothing)
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 //!   clyde mod ACTION MEMBER [REASON] warn, kick, ban, unban or softban a member and log a case
@@ -83,11 +85,27 @@ async fn main() -> Result<()> {
             log(&format!("wrote avatar for {} to {out} (not uploaded)", account.handle));
             Ok(())
         }
+        Some("oauth-keygen") => {
+            let settings = config::oauth_settings_from_env()?;
+            let kid = clyde::oauth::keygen(&settings.key_file)?;
+            log(&format!("wrote OAuth key {} (kid {kid}); keep it secret", settings.key_file.display()));
+            Ok(())
+        }
+        Some("oauth-metadata") => {
+            let settings = config::oauth_settings_from_env()?;
+            let appview = std::env::var("COLIBRI_BOT_APPVIEW")
+                .unwrap_or_else(|_| colibri::DEFAULT_APPVIEW_DID.into());
+            let invite = std::env::var("COLIBRI_BOT_INVITE").is_ok_and(|v| !v.trim().is_empty());
+            let metadata = clyde::oauth::metadata(&settings, &appview, invite)?;
+            println!("{}", serde_json::to_string_pretty(&metadata)?);
+            eprintln!("Host that JSON at {} and assets/callback.html at {}", settings.client_id, settings.redirect_uri);
+            Ok(())
+        }
         Some("set-avatar") => {
             let identifier = std::env::var("COLIBRI_BOT_HANDLE").context("Set COLIBRI_BOT_HANDLE")?;
-            let password = std::env::var("COLIBRI_BOT_PASSWORD").context("Set COLIBRI_BOT_PASSWORD")?;
+            let auth = config::parse_auth(&|name| std::env::var(name).ok())?;
             let dry_run = config::parse_dry_run(std::env::var("COLIBRI_BOT_DRY_RUN").ok())?;
-            let (account, cid) = profile::set_avatar(&http(None)?, &identifier, &password, dry_run).await?;
+            let (account, cid) = profile::set_avatar(&http(None)?, &identifier, &auth, dry_run).await?;
             match cid {
                 Some(cid) => log(&format!("set avatar for {} (blob {cid})", account.handle)),
                 None => log(&format!("[dry run] would set avatar for {}; nothing uploaded", account.handle)),
@@ -110,7 +128,7 @@ async fn main() -> Result<()> {
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, role, repeater, feed, levels, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, oauth-keygen, oauth-metadata, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, role, repeater, feed, levels, suggest, settings or run"),
     }
 }
 
@@ -138,7 +156,7 @@ async fn jetstream_listen() -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -477,7 +495,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1178,7 +1196,7 @@ async fn automod_listen() -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1491,7 +1509,7 @@ async fn command_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1565,7 +1583,7 @@ async fn trigger_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1671,7 +1689,7 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1827,7 +1845,7 @@ async fn timed_role_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -1927,7 +1945,7 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2038,7 +2056,7 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2147,7 +2165,7 @@ async fn repeater_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2365,7 +2383,7 @@ async fn feed_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2643,7 +2661,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2777,7 +2795,7 @@ async fn suggest_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -2911,7 +2929,7 @@ async fn doctor_command() -> Result<()> {
     let session = match colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -3024,7 +3042,7 @@ async fn settings_command(args: &[String]) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
@@ -5195,7 +5213,7 @@ async fn run_space(cfg: Config) -> Result<()> {
     let mut session = colibri::login(
         &client,
         &cfg.bot_identifier,
-        &cfg.bot_password,
+        &cfg.auth,
         &cfg.plc_url,
         &cfg.bsky_api,
         cfg.pds_url.as_deref(),
