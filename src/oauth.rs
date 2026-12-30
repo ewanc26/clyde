@@ -1560,8 +1560,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r.starts_with("/oauth/par"))
-            .last()
+            .rfind(|r| r.starts_with("/oauth/par"))
             .cloned()
             .unwrap_or_default();
         let state = par_body
@@ -1602,8 +1601,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r.starts_with("/oauth/par"))
-            .last()
+            .rfind(|r| r.starts_with("/oauth/par"))
             .cloned()
             .unwrap_or_default();
         let state = par_body
