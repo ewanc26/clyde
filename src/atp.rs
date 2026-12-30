@@ -149,12 +149,33 @@ impl std::fmt::Display for NoTypedError {
 /// A signed-in PDS session. Clones share the same Atrium session and token store.
 #[derive(Clone)]
 pub struct PdsSession {
-    xrpc: Arc<Xrpc>,
+    transport: Transport,
     did: String,
-    /// Kept to sign in again if the session is lost.
-    credentials: Arc<(String, String)>,
+    pds: String,
     /// Serialises requests, so two callers never refresh the session at once.
     gate: Arc<tokio::sync::Mutex<SignInAgain>>,
+}
+
+#[derive(Clone)]
+enum Transport {
+    Password {
+        xrpc: Arc<Xrpc>,
+        /// Kept to sign in again if the session is lost.
+        credentials: Arc<(String, String)>,
+    },
+    OAuth(Arc<OAuthTransport>),
+}
+
+struct OAuthTransport {
+    session: atrium_oauth::OAuthSession<
+        crate::oauth::RecordingHttp,
+        crate::oauth::ClydeDidResolver,
+        crate::oauth::NoHandleResolver,
+        crate::oauth::FileSessionStore,
+    >,
+    settings: crate::oauth::OAuthSettings,
+    state: Arc<crate::oauth::SessionState>,
+    fingerprint: String,
 }
 
 impl std::fmt::Debug for PdsSession {
@@ -167,10 +188,6 @@ impl std::fmt::Debug for PdsSession {
 
 impl PdsSession {
     /// Signs in to `pds` with a handle or DID and an app password.
-    ///
-    /// `http` is the caller's client, so custom CA roots (sandboxes) carry over.
-    /// Every request goes to `pds`, whatever the account's DID document names, so
-    /// an entryway, alias or port-forward works.
     pub async fn sign_in(
         http: reqwest::Client,
         pds: &str,
@@ -190,22 +207,94 @@ impl PdsSession {
         let did = output.did.to_string();
         Ok((
             Self {
-                xrpc: Arc::new(agent),
+                transport: Transport::Password {
+                    xrpc: Arc::new(agent),
+                    credentials: Arc::new((identifier.to_string(), password.to_string())),
+                },
                 did,
-                credentials: Arc::new((identifier.to_string(), password.to_string())),
+                pds: pds.to_string(),
                 gate: Arc::new(tokio::sync::Mutex::new(SignInAgain::new())),
             },
             output,
         ))
     }
 
-    /// The signed-in account's DID.
+    /// Restores the OAuth session from its file. Never falls back to a
+    /// password: a missing or dead session says to run `clyde authorize`.
+    pub async fn sign_in_oauth(
+        http: reqwest::Client,
+        did: &str,
+        settings: &crate::oauth::OAuthSettings,
+        plc_url: &str,
+        appview_did: &str,
+        invite: bool,
+    ) -> Result<Self> {
+        let _lock = crate::oauth::lock_session(&settings.session_file).await?;
+        let stored =
+            crate::oauth::read_session_file(&settings.session_file)?.with_context(|| {
+                format!(
+                    "no OAuth session at {}; run `clyde authorize`",
+                    settings.session_file.display()
+                )
+            })?;
+        let kid = crate::oauth::key_id(&crate::oauth::load_key(&settings.key_file)?);
+        if stored.did != did || stored.client_id != settings.client_id || stored.kid != kid {
+            bail!("the OAuth session file is for a different account, client or key; run `clyde authorize` again");
+        }
+        let required = settings.modules.scopes(appview_did, invite);
+        crate::oauth::check_granted(stored.session.token_set.scope.as_deref(), &required)?;
+        let pds = stored
+            .session
+            .token_set
+            .aud
+            .trim_end_matches('/')
+            .to_string();
+        let fingerprint = crate::oauth::dpop_fingerprint(&stored.session);
+        let state = Arc::new(crate::oauth::SessionState::default());
+        let store = crate::oauth::FileSessionStore {
+            path: settings.session_file.clone(),
+            did: did.to_string(),
+            client_id: settings.client_id.clone(),
+            kid,
+            required_scopes: required,
+            check_scopes: true,
+            state: state.clone(),
+        };
+        let client = crate::oauth::build_client(
+            settings,
+            http,
+            plc_url,
+            appview_did,
+            invite,
+            store,
+            state.clone(),
+        )?;
+        let did_parsed =
+            Did::new(did.to_string()).map_err(|e| anyhow!("Invalid DID {did}: {e}"))?;
+        let session = client.restore(&did_parsed).await.map_err(|e| {
+            anyhow!("could not restore the OAuth session ({e}); run `clyde authorize`")
+        })?;
+        Ok(Self {
+            transport: Transport::OAuth(Arc::new(OAuthTransport {
+                session,
+                settings: settings.clone(),
+                state,
+                fingerprint,
+            })),
+            did: did.to_string(),
+            pds,
+            gate: Arc::new(tokio::sync::Mutex::new(SignInAgain::new())),
+        })
+    }
+
     pub fn did(&self) -> &str {
         &self.did
     }
 
-    /// A query (GET) on the PDS, or on the service named by `proxy` when given
-    /// (`did#service`, as in `atproto-proxy`).
+    pub fn pds(&self) -> &str {
+        &self.pds
+    }
+
     pub async fn query(&self, nsid: &str, params: &Value, proxy: Option<&str>) -> Result<Value> {
         let request = XrpcRequest {
             method: Method::GET,
@@ -217,20 +306,17 @@ impl PdsSession {
         self.send(nsid, &request, proxy).await
     }
 
-    /// A procedure (POST) with a JSON body on the PDS, or on the proxied service.
     pub async fn procedure(&self, nsid: &str, body: &Value, proxy: Option<&str>) -> Result<Value> {
         let request = XrpcRequest {
             method: Method::POST,
             nsid: nsid.to_string(),
             parameters: None::<Value>,
             input: Some(InputDataOrBytes::Data(body.clone())),
-            // Atrium sends the JSON bytes without a content type unless this is set.
             encoding: Some("application/json".to_string()),
         };
         self.send(nsid, &request, proxy).await
     }
 
-    /// Uploads raw bytes as a blob and returns the response (with `blob`).
     pub async fn upload_blob(&self, bytes: Vec<u8>, mime: &str) -> Result<Value> {
         let nsid = "com.atproto.repo.uploadBlob";
         let request = XrpcRequest {
@@ -243,14 +329,15 @@ impl PdsSession {
         self.send(nsid, &request, None).await
     }
 
-    /// Signs in again if an attempt is due. Returns whether there is a new session.
     async fn sign_in_again(&self, state: &mut SignInAgain) -> bool {
         if !state.is_due() {
             return false;
         }
-        let (identifier, password) = &*self.credentials;
-        let failure = self
-            .xrpc
+        let Transport::Password { xrpc, credentials } = &self.transport else {
+            return false;
+        };
+        let (identifier, password) = &**credentials;
+        let failure = xrpc
             .login(identifier, password)
             .await
             .err()
@@ -263,26 +350,56 @@ impl PdsSession {
         signed_in
     }
 
-    /// Sends once through Atrium, which refreshes and retries an expired token.
+    async fn password_session_gone(&self) -> bool {
+        match &self.transport {
+            Transport::Password { xrpc, .. } => xrpc.get_session().await.is_none(),
+            Transport::OAuth(_) => false,
+        }
+    }
+
     async fn dispatch(
         &self,
         request: &XrpcRequest<Value, Value>,
         proxy: Option<&str>,
     ) -> Result<std::result::Result<OutputDataOrBytes<Value>, XrpcError<NoTypedError>>> {
-        Ok(match proxy {
-            Some(proxy) => {
+        Ok(match (&self.transport, proxy) {
+            (Transport::Password { xrpc, .. }, Some(proxy)) => {
                 let (did, service) = split_proxy(proxy)?;
-                self.xrpc
+                xrpc.clone_with_proxy(did, service)
+                    .send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+            (Transport::Password { xrpc, .. }, None) => {
+                xrpc.send_xrpc::<Value, Value, Value, NoTypedError>(request)
+                    .await
+            }
+            (Transport::OAuth(oauth), Some(proxy)) => {
+                let (did, service) = split_proxy(proxy)?;
+                oauth
+                    .session
                     .clone_with_proxy(did, service)
                     .send_xrpc::<Value, Value, Value, NoTypedError>(request)
                     .await
             }
-            None => {
-                self.xrpc
+            (Transport::OAuth(oauth), None) => {
+                oauth
+                    .session
                     .send_xrpc::<Value, Value, Value, NoTypedError>(request)
                     .await
             }
         })
+    }
+
+    fn fatal(&self, reason: String) -> anyhow::Error {
+        // A dead session must stop the whole process: supervise_space would
+        // otherwise restart it for ever. Tests get the error instead.
+        #[cfg(not(test))]
+        {
+            eprintln!("[clyde] fatal OAuth session error: {reason}");
+            std::process::exit(1);
+        }
+        #[cfg(test)]
+        crate::oauth::FatalSession(reason).into()
     }
 
     async fn send(
@@ -292,30 +409,67 @@ impl PdsSession {
         proxy: Option<&str>,
     ) -> Result<Value> {
         let mut again = self.gate.lock().await;
-        // Atrium drops the whole session when a refresh fails, even for a passing
-        // network fault, and nothing else would bring it back.
-        if self.xrpc.get_session().await.is_none() {
+        // OAuth: hold the cross-process lock across the call, where Atrium
+        // refreshes, and check the file still holds our DPoP key.
+        let _file_lock = match &self.transport {
+            Transport::OAuth(oauth) => {
+                let lock = crate::oauth::lock_session(&oauth.settings.session_file).await?;
+                match crate::oauth::read_session_file(&oauth.settings.session_file)? {
+                    None => {
+                        return Err(self
+                            .fatal("the OAuth session file is gone; run `clyde authorize`".into()))
+                    }
+                    Some(stored)
+                        if crate::oauth::dpop_fingerprint(&stored.session) != oauth.fingerprint =>
+                    {
+                        return Err(self.fatal(
+                            "the OAuth session was rotated by another process; restart Clyde"
+                                .into(),
+                        ))
+                    }
+                    _ => {}
+                }
+                if let Some(reason) = oauth.state.fatal_reason() {
+                    return Err(self.fatal(reason));
+                }
+                Some(lock)
+            }
+            Transport::Password { .. } => None,
+        };
+        if self.password_session_gone().await {
             self.sign_in_again(&mut again).await;
         }
         let mut result = self.dispatch(request, proxy).await?;
-        // The session went during this request: the server refused the token, so
-        // nothing was carried out and it is safe to send again.
         if result.is_err()
-            && self.xrpc.get_session().await.is_none()
+            && self.password_session_gone().await
             && self.sign_in_again(&mut again).await
         {
             result = self.dispatch(request, proxy).await?;
+        }
+        // OAuth: a token rejected before its local expiry is not refreshed
+        // by Atrium. Force one refresh by marking the stored token expired,
+        // only if the file still holds the same token, then resend once.
+        if let (Transport::OAuth(oauth), Err(error)) = (&self.transport, &result) {
+            if is_invalid_token(error) && force_expire(oauth)? {
+                result = self.dispatch(request, proxy).await?;
+            }
+            if let Some(reason) = oauth.state.fatal_reason() {
+                return Err(self.fatal(reason));
+            }
+            if result.is_err() && oauth.state.last_was_invalid_grant() {
+                return Err(self.fatal(
+                    "the OAuth grant is dead (invalid_grant); run `clyde authorize`".into(),
+                ));
+            }
         }
         match result {
             Ok(OutputDataOrBytes::Data(value)) => Ok(value),
             Ok(OutputDataOrBytes::Bytes(bytes)) => {
                 Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})))
             }
-            // A success reply labelled JSON with nothing readable in it, such as an
-            // empty body. The request was carried out, so it is not a failure.
             Err(XrpcError::SerdeJson(_)) => Ok(json!({})),
             Err(error) => match &again.failure {
-                Some(failure) if self.xrpc.get_session().await.is_none() => Err(noted(
+                Some(failure) if self.password_session_gone().await => Err(noted(
                     failed(nsid, &error),
                     &format!("signing in again failed: {}", failure.reason),
                 )),
@@ -326,6 +480,37 @@ impl PdsSession {
             },
         }
     }
+}
+
+fn is_invalid_token<E: std::fmt::Debug>(error: &XrpcError<E>) -> bool {
+    match error {
+        XrpcError::Authentication(header) => {
+            header.to_str().is_ok_and(|h| h.contains("invalid_token"))
+        }
+        XrpcError::XrpcResponse(response) => match &response.error {
+            Some(XrpcErrorKind::Undefined(body)) => {
+                body.error.as_deref() == Some("invalid_token")
+                    || body.error.as_deref() == Some("ExpiredToken")
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Marks the stored access token expired so Atrium refreshes on the resend.
+/// Returns false when the file no longer holds a session to expire.
+fn force_expire(oauth: &OAuthTransport) -> Result<bool> {
+    let Some(mut stored) = crate::oauth::read_session_file(&oauth.settings.session_file)? else {
+        return Ok(false);
+    };
+    if crate::oauth::dpop_fingerprint(&stored.session) != oauth.fingerprint {
+        return Ok(false);
+    }
+    stored.session.token_set.expires_at =
+        Some("2000-01-01T00:00:00.000Z".parse().expect("fixed datetime"));
+    crate::oauth::write_session_file(&oauth.settings.session_file, &stored)?;
+    Ok(true)
 }
 
 /// A query on a public service, with no sign-in. The reply is decoded into `T`,

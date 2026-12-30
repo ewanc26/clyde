@@ -163,6 +163,7 @@ mod tests {
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
+            modules: None,
         };
         assert_eq!(
             record(&http, &s, &sample(), "3knote").await.unwrap(),

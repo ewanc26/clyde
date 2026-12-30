@@ -1204,6 +1204,7 @@ mod tests {
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
+            modules: None,
         };
         assert_eq!(put(&http, &s, &sample()).await.unwrap(), Write::DryRun);
         let mut bad = sample();

@@ -19,6 +19,8 @@ pub struct Session {
     pub appview_did: String,
     /// Set from `COLIBRI_BOT_DRY_RUN`. Writes check it and return `Write::DryRun`.
     pub dry_run: bool,
+    /// OAuth modules granted, or `None` in password mode, which ignores them.
+    pub modules: Option<crate::oauth::Modules>,
 }
 
 /// Whether a write reached the server, or was skipped because the session is a dry run.
@@ -89,29 +91,79 @@ pub async fn login(
     bsky_api: &str,
     pds_url: Option<&str>,
 ) -> Result<Session> {
-    let password = match auth {
-        crate::oauth::Auth::Password(password) => password.as_str(),
-        crate::oauth::Auth::OAuth(_) => {
-            bail!("OAuth sign-in is not wired up yet; it never falls back to the password")
+    login_with_appview(
+        http,
+        identifier,
+        auth,
+        plc_url,
+        bsky_api,
+        pds_url,
+        DEFAULT_APPVIEW_DID,
+        false,
+    )
+    .await
+}
+
+/// [`login`] with the configured AppView and invite, which the OAuth scopes
+/// are built from.
+#[allow(clippy::too_many_arguments)]
+pub async fn login_with_appview(
+    http: &reqwest::Client,
+    identifier: &str,
+    auth: &crate::oauth::Auth,
+    plc_url: &str,
+    bsky_api: &str,
+    pds_url: Option<&str>,
+    appview_did: &str,
+    invite: bool,
+) -> Result<Session> {
+    match auth {
+        crate::oauth::Auth::Password(password) => {
+            let did = if identifier.starts_with("did:") {
+                identifier.to_string()
+            } else {
+                crate::bluesky::resolve_handle(http, bsky_api, identifier).await?
+            };
+            let pds = match pds_url {
+                Some(url) => url.trim_end_matches('/').to_string(),
+                None => crate::atp::pds_for(http, &did, plc_url).await?,
+            };
+            let (client, out) =
+                crate::atp::PdsSession::sign_in(http.clone(), &pds, &did, password).await?;
+            Ok(Session {
+                client: Some(client),
+                did: out.did.to_string(),
+                pds,
+                appview_did: appview_did.into(),
+                dry_run: false,
+                modules: None,
+            })
         }
-    };
-    let did = if identifier.starts_with("did:") {
-        identifier.to_string()
-    } else {
-        crate::bluesky::resolve_handle(http, bsky_api, identifier).await?
-    };
-    let pds = match pds_url {
-        Some(url) => url.trim_end_matches('/').to_string(),
-        None => crate::atp::pds_for(http, &did, plc_url).await?,
-    };
-    let (client, out) = crate::atp::PdsSession::sign_in(http.clone(), &pds, &did, password).await?;
-    Ok(Session {
-        client: Some(client),
-        did: out.did.to_string(),
-        pds,
-        appview_did: DEFAULT_APPVIEW_DID.into(),
-        dry_run: false,
-    })
+        crate::oauth::Auth::OAuth(settings) => {
+            if pds_url.is_some() {
+                bail!("COLIBRI_BOT_PDS_URL cannot be used with COLIBRI_BOT_AUTH=oauth");
+            }
+            let did = crate::oauth::resolve_bot_did(http, identifier, plc_url, bsky_api).await?;
+            let client = crate::atp::PdsSession::sign_in_oauth(
+                http.clone(),
+                &did,
+                settings,
+                plc_url,
+                appview_did,
+                invite,
+            )
+            .await?;
+            let pds = client.pds().to_string();
+            Ok(Session {
+                client: Some(client),
+                did,
+                pds,
+                appview_did: appview_did.into(),
+                dry_run: false,
+                modules: Some(settings.modules.clone()),
+            })
+        }
+    }
 }
 
 /// The signed-in PDS session.
@@ -121,6 +173,45 @@ fn signed_in(s: &Session) -> Result<&crate::atp::PdsSession> {
         .ok_or_else(|| anyhow!("Not signed in to the PDS"))
 }
 
+/// The module a proxied call needs, for the gating backstop. Feature entry
+/// points gate first with a friendlier message; this catches the rest.
+fn module_for(nsid: &str) -> Option<crate::oauth::Module> {
+    use crate::oauth::Module;
+    Some(match nsid {
+        "social.colibri.beta.polyfill.applyWrites" => Module::Post,
+        "social.colibri.beta.community.setMemberRoles" => Module::Roles,
+        "social.colibri.beta.channel.listMessages"
+        | "social.colibri.beta.community.kick"
+        | "social.colibri.beta.community.ban"
+        | "social.colibri.beta.community.unban"
+        | "social.colibri.beta.community.applyLabel" => Module::Moderation,
+        "social.colibri.beta.channel.update" => Module::Lockdown,
+        _ => return None,
+    })
+}
+
+fn check_module(s: &Session, nsid: &str) -> Result<()> {
+    if let (Some(modules), Some(module)) = (&s.modules, module_for(nsid)) {
+        if !modules.has(module) {
+            bail!(
+                "{nsid} needs the {} module; add it to COLIBRI_BOT_OAUTH_MODULES, republish the metadata and run `clyde authorize` again",
+                module.name()
+            );
+        }
+    }
+    // listModerationLog is supplied by greetings or moderation.
+    if nsid == "social.colibri.beta.community.listModerationLog" {
+        if let Some(modules) = &s.modules {
+            if !modules.has(crate::oauth::Module::Greetings)
+                && !modules.has(crate::oauth::Module::Moderation)
+            {
+                bail!("{nsid} needs the greetings or moderation module");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A query on the account's own PDS.
 pub async fn pds_get(
     _http: &reqwest::Client,
@@ -128,6 +219,7 @@ pub async fn pds_get(
     nsid: &str,
     query: &[(&str, String)],
 ) -> Result<Value> {
+    check_module(s, nsid)?;
     signed_in(s)?.query(nsid, &query_value(query), None).await
 }
 
@@ -138,6 +230,7 @@ pub async fn appview_get(
     nsid: &str,
     query: &[(&str, String)],
 ) -> Result<Value> {
+    check_module(s, nsid)?;
     signed_in(s)?
         .query(nsid, &query_value(query), Some(&s.appview_did))
         .await
@@ -149,6 +242,7 @@ pub async fn appview_post(
     nsid: &str,
     body: &Value,
 ) -> Result<Value> {
+    check_module(s, nsid)?;
     signed_in(s)?
         .procedure(nsid, body, Some(&s.appview_did))
         .await
@@ -161,6 +255,7 @@ pub async fn pds_post(
     nsid: &str,
     body: &Value,
 ) -> Result<Value> {
+    check_module(s, nsid)?;
     signed_in(s)?.procedure(nsid, body, None).await
 }
 
@@ -1004,6 +1099,7 @@ mod tests {
             pds,
             appview_did: DEFAULT_APPVIEW_DID.into(),
             dry_run,
+            modules: None,
         }
     }
 
@@ -1220,6 +1316,7 @@ mod tests {
             pds: base,
             appview_did: DEFAULT_APPVIEW_DID.into(),
             dry_run: false,
+            modules: None,
         };
         let result = set_member_roles(
             &reqwest::Client::new(),
@@ -1273,6 +1370,7 @@ mod vote_tests {
             pds: base,
             appview_did: DEFAULT_APPVIEW_DID.into(),
             dry_run: false,
+            modules: None,
         };
         let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
         let posted = post_message_ref(&http, &s, channel, "hello").await.unwrap();
