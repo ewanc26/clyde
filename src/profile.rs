@@ -63,13 +63,13 @@ fn named(found: Result<AvatarAccount>, did: &str, identifier: &str) -> AvatarAcc
 pub async fn set_avatar(
     http: &reqwest::Client,
     identifier: &str,
-    password: &str,
+    auth: &crate::oauth::Auth,
     dry_run: bool,
 ) -> Result<(AvatarAccount, Option<String>)> {
     let session: Session = login(
         http,
         identifier,
-        password,
+        auth,
         crate::PLC_URL,
         crate::bluesky::PUBLIC_APPVIEW,
         None,

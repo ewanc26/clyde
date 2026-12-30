@@ -18,3 +18,4 @@ target
 
 # Cloudflare deploy output
 .cloudflare/
+.clyde-oauth-*

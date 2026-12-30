@@ -24,6 +24,7 @@ pub mod logging;
 pub mod message_cache;
 pub mod noise;
 pub mod notes;
+pub mod oauth;
 pub mod png;
 pub mod polls;
 pub mod profile;

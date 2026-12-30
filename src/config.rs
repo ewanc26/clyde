@@ -6,8 +6,8 @@ use anyhow::{bail, Context, Result};
 pub struct Config {
     /// Bot account handle or DID.
     pub bot_identifier: String,
-    /// Bot account password. Never logged.
-    pub bot_password: String,
+    /// How the bot signs in. OAuth never falls back to a password.
+    pub auth: crate::oauth::Auth,
     /// DID of the space this settings value is for. With several spaces this is the one
     /// selected for a command, or the first space when the whole list is loaded.
     pub space_did: String,
@@ -48,6 +48,57 @@ fn required(get: &impl Fn(&str) -> Option<String>, name: &str) -> Result<String>
     optional(get, name).with_context(|| format!("Missing required environment variable {name}"))
 }
 
+/// The sign-in mode and its settings. Password is the default. With OAuth a
+/// password is not required and is ignored, and `COLIBRI_BOT_PDS_URL` is
+/// refused because rewriting the host breaks the DPoP proof.
+pub fn parse_auth(get: &impl Fn(&str) -> Option<String>) -> Result<crate::oauth::Auth> {
+    match optional(get, "COLIBRI_BOT_AUTH").as_deref() {
+        None | Some("password") => Ok(crate::oauth::Auth::Password(required(
+            get,
+            "COLIBRI_BOT_PASSWORD",
+        )?)),
+        Some("oauth") => {
+            if optional(get, "COLIBRI_BOT_PDS_URL").is_some() {
+                bail!("COLIBRI_BOT_PDS_URL cannot be used with COLIBRI_BOT_AUTH=oauth; the PDS comes from the DID document");
+            }
+            let settings = crate::oauth::OAuthSettings {
+                client_id: required(get, "COLIBRI_BOT_OAUTH_CLIENT_ID")?,
+                redirect_uri: required(get, "COLIBRI_BOT_OAUTH_REDIRECT_URI")?,
+                key_file: optional(get, "COLIBRI_BOT_OAUTH_KEY_FILE")
+                    .unwrap_or_else(|| ".clyde-oauth-key.json".into())
+                    .into(),
+                session_file: optional(get, "COLIBRI_BOT_OAUTH_SESSION_FILE")
+                    .unwrap_or_else(|| ".clyde-oauth-session.json".into())
+                    .into(),
+                modules: crate::oauth::Modules::parse(
+                    optional(get, "COLIBRI_BOT_OAUTH_MODULES").as_deref(),
+                )?,
+            };
+            settings.validate()?;
+            Ok(crate::oauth::Auth::OAuth(Box::new(settings)))
+        }
+        Some(other) => bail!("COLIBRI_BOT_AUTH must be password or oauth, got \"{other}\""),
+    }
+}
+
+/// OAuth settings alone, for `oauth-keygen` and `oauth-metadata`, which run
+/// before `COLIBRI_BOT_AUTH` is switched on and need no space or list.
+pub fn oauth_settings_from_env() -> Result<crate::oauth::OAuthSettings> {
+    let get = |name: &str| std::env::var(name).ok();
+    // Reuse the OAuth branch by presenting the mode as oauth.
+    let get = |name: &str| {
+        if name == "COLIBRI_BOT_AUTH" {
+            Some("oauth".to_string())
+        } else {
+            get(name)
+        }
+    };
+    match parse_auth(&get)? {
+        crate::oauth::Auth::OAuth(settings) => Ok(*settings),
+        crate::oauth::Auth::Password(_) => unreachable!(),
+    }
+}
+
 /// Parses settings from a lookup function, so tests can pass a fixed map.
 pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
     let space_dids = parse_space_dids(&get)?;
@@ -65,7 +116,7 @@ pub fn parse_config(get: impl Fn(&str) -> Option<String>) -> Result<Config> {
 
     Ok(Config {
         bot_identifier: required(&get, "COLIBRI_BOT_HANDLE")?,
-        bot_password: required(&get, "COLIBRI_BOT_PASSWORD")?,
+        auth: parse_auth(&get)?,
         space_did,
         space_dids,
         list: required(&get, "COLIBRI_BOT_LIST")?,
@@ -283,6 +334,44 @@ mod tests {
             ),
             std::path::PathBuf::from(".clyde-jetstream-cursor.did_plc_two")
         );
+    }
+
+    #[test]
+    fn password_is_the_default_and_oauth_needs_none() {
+        let cfg = parse_config(base).unwrap();
+        assert!(matches!(cfg.auth, crate::oauth::Auth::Password(_)));
+        let oauth = |k: &str| match k {
+            "COLIBRI_BOT_AUTH" => Some("oauth".to_string()),
+            "COLIBRI_BOT_PASSWORD" => None,
+            "COLIBRI_BOT_OAUTH_CLIENT_ID" => {
+                Some("https://bot.example.org/clyde/client-metadata.json".to_string())
+            }
+            "COLIBRI_BOT_OAUTH_REDIRECT_URI" => {
+                Some("https://bot.example.org/clyde/callback.html".to_string())
+            }
+            "COLIBRI_BOT_OAUTH_MODULES" => Some("post,roles".to_string()),
+            other => base(other),
+        };
+        let cfg = parse_config(oauth).unwrap();
+        assert!(cfg.auth.is_oauth());
+        assert!(cfg.auth.allows(crate::oauth::Module::Roles));
+        assert!(!cfg.auth.allows(crate::oauth::Module::Moderation));
+        // A password set alongside OAuth is ignored, not kept as a fallback.
+        let with_password = |k: &str| match k {
+            "COLIBRI_BOT_PASSWORD" => Some("pw".to_string()),
+            other => oauth(other),
+        };
+        assert!(parse_config(with_password).unwrap().auth.is_oauth());
+        let pds = |k: &str| match k {
+            "COLIBRI_BOT_PDS_URL" => Some("https://pds.example.org".to_string()),
+            other => oauth(other),
+        };
+        assert!(parse_config(pds).is_err());
+        let bad = |k: &str| match k {
+            "COLIBRI_BOT_AUTH" => Some("token".to_string()),
+            other => base(other),
+        };
+        assert!(parse_config(bad).is_err());
     }
 
     #[test]
