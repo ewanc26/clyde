@@ -312,6 +312,527 @@ pub fn metadata(settings: &OAuthSettings, appview_did: &str, invite: bool) -> Re
 /// elsewhere; the operator copies the address bar back into the terminal.
 pub const CALLBACK_HTML: &str = include_str!("../assets/callback.html");
 
+// ---- Granted scopes -------------------------------------------------------
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(n) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(n);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One parsed permission, so equivalent spellings compare equal.
+#[derive(Debug, PartialEq, Eq)]
+enum Permission {
+    Atproto,
+    Rpc {
+        lxm: String,
+        aud: String,
+    },
+    Repo {
+        collection: String,
+        actions: Option<BTreeSet<String>>,
+    },
+    Blob(String),
+    Other(String),
+}
+
+fn parse_permission(token: &str) -> Permission {
+    if token == "atproto" {
+        return Permission::Atproto;
+    }
+    if let Some(rest) = token.strip_prefix("rpc:") {
+        let (lxm, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let aud = query
+            .split('&')
+            .find_map(|p| p.strip_prefix("aud="))
+            .unwrap_or_default();
+        return Permission::Rpc {
+            lxm: lxm.to_string(),
+            aud: percent_decode(aud),
+        };
+    }
+    if token == "rpc" || token.starts_with("rpc?") {
+        let query = token.split_once('?').map(|(_, q)| q).unwrap_or_default();
+        let mut lxm = String::new();
+        let mut aud = String::new();
+        for pair in query.split('&') {
+            if let Some(v) = pair.strip_prefix("lxm=") {
+                lxm = percent_decode(v);
+            }
+            if let Some(v) = pair.strip_prefix("aud=") {
+                aud = percent_decode(v);
+            }
+        }
+        return Permission::Rpc { lxm, aud };
+    }
+    if let Some(rest) = token.strip_prefix("repo:") {
+        let (collection, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let actions: BTreeSet<String> = query
+            .split('&')
+            .filter_map(|p| p.strip_prefix("action="))
+            .map(str::to_string)
+            .collect();
+        return Permission::Repo {
+            collection: collection.to_string(),
+            actions: if actions.is_empty() {
+                None
+            } else {
+                Some(actions)
+            },
+        };
+    }
+    if let Some(rest) = token.strip_prefix("blob:") {
+        return Permission::Blob(rest.to_string());
+    }
+    Permission::Other(token.to_string())
+}
+
+fn covers(granted: &Permission, required: &Permission) -> bool {
+    match (granted, required) {
+        (
+            Permission::Repo {
+                collection: g,
+                actions: ga,
+            },
+            Permission::Repo {
+                collection: r,
+                actions: ra,
+            },
+        ) if g == r => match (ga, ra) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(ga), Some(ra)) => ra.is_subset(ga),
+        },
+        _ => granted == required,
+    }
+}
+
+/// Checks a granted `scope` value against what the modules need. Missing
+/// `scope`, or one without `atproto`, is refused; a listed module lacking a
+/// scope is named.
+pub fn check_granted(granted: Option<&str>, required: &[String]) -> Result<()> {
+    let granted = granted.context("the token response carried no scope")?;
+    let parsed: Vec<Permission> = granted.split_whitespace().map(parse_permission).collect();
+    if !parsed.contains(&Permission::Atproto) {
+        bail!("the granted scope does not include atproto: {granted}");
+    }
+    for need in required {
+        let need_parsed = parse_permission(need);
+        if !parsed.iter().any(|g| covers(g, &need_parsed)) {
+            bail!("the granted scope is missing {need}; republish the metadata and run `clyde authorize` again");
+        }
+    }
+    Ok(())
+}
+
+// ---- Session file ---------------------------------------------------------
+
+/// What is stored beside the session, so a session for another account,
+/// client or key is refused rather than used.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoredSession {
+    pub did: String,
+    pub client_id: String,
+    pub kid: String,
+    pub session: atrium_oauth::store::session::Session,
+}
+
+/// A fatal session problem: the process must stop, not retry as an ordinary
+/// space error. The rotated token is saved before this is raised.
+#[derive(Debug)]
+pub struct FatalSession(pub String);
+impl std::fmt::Display for FatalSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for FatalSession {}
+pub fn is_fatal(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<FatalSession>().is_some()
+}
+
+/// Shared state between the session store, the HTTP wrapper and the
+/// transport: the last token-endpoint result, and whether the session died.
+#[derive(Debug, Default)]
+pub struct SessionState {
+    pub fatal: std::sync::Mutex<Option<String>>,
+    pub last_token: std::sync::Mutex<Option<TokenOutcome>>,
+    pub delete_armed: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TokenOutcome {
+    pub status: u16,
+    pub error: Option<String>,
+}
+
+impl SessionState {
+    pub fn mark_fatal(&self, reason: String) {
+        *self.fatal.lock().unwrap() = Some(reason);
+    }
+    pub fn fatal_reason(&self) -> Option<String> {
+        self.fatal.lock().unwrap().clone()
+    }
+    /// Whether the last token call ended the session for good
+    /// (`invalid_grant`), rather than a timeout or `5xx` worth backing off.
+    pub fn last_was_invalid_grant(&self) -> bool {
+        self.last_token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|o| o.error.as_deref() == Some("invalid_grant"))
+    }
+}
+
+/// Writes `stored` to `path` atomically, mode `0600` from creation: a new
+/// temporary file, sync, rename over the old one, sync the directory. An
+/// interrupted write leaves the old file.
+pub fn write_session_file(path: &Path, stored: &StoredSession) -> Result<()> {
+    use std::io::Write;
+    let text = serde_json::to_string(stored)?;
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(dir_file) = std::fs::File::open(dir) {
+            let _ = dir_file.sync_all();
+        }
+    }
+    Ok(())
+}
+
+pub fn read_session_file(path: &Path) -> Result<Option<StoredSession>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| {
+            format!("{} is not a Clyde OAuth session file", path.display())
+        })?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The public half of a DPoP key, for noticing another process rotated it.
+pub fn dpop_fingerprint(session: &atrium_oauth::store::session::Session) -> String {
+    let value = serde_json::to_value(&session.dpop_key).unwrap_or_default();
+    format!(
+        "{}.{}",
+        value["x"].as_str().unwrap_or_default(),
+        value["y"].as_str().unwrap_or_default()
+    )
+}
+
+/// File-backed session store. `set` saves first, then checks the granted
+/// scopes, then marks the session fatal: failing the save would throw away
+/// the new single-use refresh token. Deletion only happens when armed
+/// (logout, or replacing a session), so a stray `del` cannot sign the bot
+/// out from under a running process.
+#[derive(Clone)]
+pub struct FileSessionStore {
+    pub path: PathBuf,
+    pub did: String,
+    pub client_id: String,
+    pub kid: String,
+    pub required_scopes: Vec<String>,
+    pub check_scopes: bool,
+    pub state: std::sync::Arc<SessionState>,
+}
+
+impl FileSessionStore {
+    fn stored(&self, session: atrium_oauth::store::session::Session) -> StoredSession {
+        StoredSession {
+            did: self.did.clone(),
+            client_id: self.client_id.clone(),
+            kid: self.kid.clone(),
+            session,
+        }
+    }
+    fn check_wrapper(&self, stored: &StoredSession) -> Result<()> {
+        if stored.did != self.did || stored.client_id != self.client_id || stored.kid != self.kid {
+            bail!(
+                "the OAuth session file is for a different account, client or key; run `clyde authorize` again"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct StoreError(String);
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for StoreError {}
+
+impl
+    atrium_common::store::Store<
+        atrium_api::types::string::Did,
+        atrium_oauth::store::session::Session,
+    > for FileSessionStore
+{
+    type Error = StoreError;
+    async fn get(
+        &self,
+        key: &atrium_api::types::string::Did,
+    ) -> std::result::Result<Option<atrium_oauth::store::session::Session>, StoreError> {
+        let stored = read_session_file(&self.path).map_err(|e| StoreError(e.to_string()))?;
+        match stored {
+            None => Ok(None),
+            Some(stored) => {
+                self.check_wrapper(&stored)
+                    .map_err(|e| StoreError(e.to_string()))?;
+                if stored.session.token_set.sub.as_str() != key.as_str() {
+                    return Err(StoreError(
+                        "the OAuth session file is for a different account".into(),
+                    ));
+                }
+                Ok(Some(stored.session))
+            }
+        }
+    }
+    async fn set(
+        &self,
+        _key: atrium_api::types::string::Did,
+        value: atrium_oauth::store::session::Session,
+    ) -> std::result::Result<(), StoreError> {
+        write_session_file(&self.path, &self.stored(value.clone()))
+            .map_err(|e| StoreError(e.to_string()))?;
+        if self.check_scopes {
+            if let Err(e) = check_granted(value.token_set.scope.as_deref(), &self.required_scopes) {
+                self.state.mark_fatal(format!("{e:#}"));
+            }
+        }
+        Ok(())
+    }
+    async fn del(
+        &self,
+        _key: &atrium_api::types::string::Did,
+    ) -> std::result::Result<(), StoreError> {
+        if !self
+            .state
+            .delete_armed
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError(e.to_string())),
+        }
+    }
+    async fn clear(&self) -> std::result::Result<(), StoreError> {
+        Ok(())
+    }
+}
+impl atrium_oauth::store::session::SessionStore for FileSessionStore {}
+
+/// An exclusive cross-process lock on `<session file>.lock`, taken around
+/// each XRPC call, where Atrium refreshes. Never blocks a runtime thread:
+/// `try_lock` in an async retry loop.
+pub struct SessionLock {
+    _file: std::fs::File,
+}
+
+pub async fn lock_session(session_file: &Path) -> Result<SessionLock> {
+    let lock_path = session_file.with_extension("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("could not open {}", lock_path.display()))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(SessionLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+// ---- HTTP wrapper and resolvers -------------------------------------------
+
+/// The HTTP client under the OAuth session. Passes every header through
+/// (`DPoP-Nonce`, `WWW-Authenticate` are load-bearing) and records the token
+/// endpoint's result, so `invalid_grant` can be told from a timeout or
+/// `5xx`, and a revocation answered `200` from a real failure.
+#[derive(Clone)]
+pub struct RecordingHttp {
+    pub inner: reqwest::Client,
+    pub state: std::sync::Arc<SessionState>,
+    pub last_revoke_status: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
+}
+
+impl atrium_xrpc::HttpClient for RecordingHttp {
+    async fn send_http(
+        &self,
+        request: atrium_xrpc::http::Request<Vec<u8>>,
+    ) -> std::result::Result<
+        atrium_xrpc::http::Response<Vec<u8>>,
+        Box<dyn std::error::Error + Send + Sync + 'static>,
+    > {
+        let path = request.uri().path().to_string();
+        let response = self.inner.execute(request.try_into()?).await?;
+        let status = response.status();
+        let mut builder = atrium_xrpc::http::Response::builder().status(status);
+        for (name, value) in response.headers() {
+            builder = builder.header(name, value);
+        }
+        let body = response.bytes().await?.to_vec();
+        if path.contains("/oauth/token") || path.ends_with("/token") {
+            let error = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_string));
+            *self.state.last_token.lock().unwrap() = Some(TokenOutcome {
+                status: status.as_u16(),
+                error,
+            });
+        }
+        if path.contains("revoke") {
+            *self.last_revoke_status.lock().unwrap() = Some(status.as_u16());
+        }
+        Ok(builder.body(body)?)
+    }
+}
+
+/// DID resolution with Clyde's rules (size cap, no redirects, https PDS for
+/// did:web, document id checked), for the OAuth client's refresh path.
+#[derive(Clone)]
+pub struct ClydeDidResolver {
+    pub http: reqwest::Client,
+    pub plc_url: String,
+}
+
+impl atrium_common::resolver::Resolver for ClydeDidResolver {
+    type Input = atrium_api::types::string::Did;
+    type Output = atrium_api::did_doc::DidDocument;
+    type Error = atrium_identity::Error;
+    async fn resolve(&self, did: &Self::Input) -> std::result::Result<Self::Output, Self::Error> {
+        crate::atp::did_document(&self.http, did.as_str(), &self.plc_url)
+            .await
+            .map_err(|e| atrium_identity::Error::DidDocument(format!("{e:#}")))
+    }
+}
+
+/// Handles are resolved by Clyde before `authorize`, and the DID is passed
+/// in, so this is never used.
+pub struct NoHandleResolver;
+
+impl atrium_common::resolver::Resolver for NoHandleResolver {
+    type Input = atrium_api::types::string::Handle;
+    type Output = atrium_api::types::string::Did;
+    type Error = atrium_identity::Error;
+    async fn resolve(
+        &self,
+        _handle: &Self::Input,
+    ) -> std::result::Result<Self::Output, Self::Error> {
+        Err(atrium_identity::Error::NotFound)
+    }
+}
+
+pub type OAuthClient<S> = atrium_oauth::OAuthClient<
+    atrium_oauth::store::state::MemoryStateStore,
+    S,
+    ClydeDidResolver,
+    NoHandleResolver,
+    RecordingHttp,
+>;
+
+/// Builds the confidential OAuth client over `session_store`.
+pub fn build_client<S>(
+    settings: &OAuthSettings,
+    http: reqwest::Client,
+    plc_url: &str,
+    appview_did: &str,
+    invite: bool,
+    session_store: S,
+    state: std::sync::Arc<SessionState>,
+) -> Result<OAuthClient<S>>
+where
+    S: atrium_oauth::store::session::SessionStore + Send + Sync + 'static,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    settings.validate()?;
+    let key = load_key(&settings.key_file)?;
+    let scopes: Vec<atrium_oauth::Scope> = settings
+        .modules
+        .scopes(appview_did, invite)
+        .into_iter()
+        .map(|s| {
+            if s == "atproto" {
+                atrium_oauth::Scope::Known(atrium_oauth::KnownScope::Atproto)
+            } else {
+                atrium_oauth::Scope::Unknown(s)
+            }
+        })
+        .collect();
+    let client = atrium_oauth::OAuthClient::new(atrium_oauth::OAuthClientConfig {
+        client_metadata: atrium_oauth::AtprotoClientMetadata {
+            client_id: settings.client_id.clone(),
+            client_uri: None,
+            redirect_uris: vec![settings.redirect_uri.clone()],
+            token_endpoint_auth_method: atrium_oauth::AuthMethod::PrivateKeyJwt,
+            grant_types: vec![
+                atrium_oauth::GrantType::AuthorizationCode,
+                atrium_oauth::GrantType::RefreshToken,
+            ],
+            scopes,
+            jwks_uri: None,
+            token_endpoint_auth_signing_alg: Some("ES256".to_string()),
+        },
+        keys: Some(vec![key]),
+        state_store: atrium_oauth::store::state::MemoryStateStore::default(),
+        session_store,
+        resolver: atrium_oauth::OAuthResolverConfig {
+            did_resolver: ClydeDidResolver {
+                http: http.clone(),
+                plc_url: plc_url.to_string(),
+            },
+            handle_resolver: NoHandleResolver,
+            authorization_server_metadata: Default::default(),
+            protected_resource_metadata: Default::default(),
+        },
+        http_client: RecordingHttp {
+            inner: http,
+            state,
+            last_revoke_status: Default::default(),
+        },
+    })
+    .map_err(|e| anyhow::anyhow!("could not build the OAuth client: {e}"))?;
+    Ok(client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,5 +1019,131 @@ mod tests {
         let mut s = settings("");
         s.redirect_uri = "https://other.example.org/callback.html".into();
         assert!(s.validate().is_err());
+    }
+    fn fake_session(scope: Option<&str>) -> atrium_oauth::store::session::Session {
+        serde_json::from_value(json!({
+            "dpop_key": {"kty":"EC","crv":"P-256","x":"NIRNgPVAwnVNzN5g2Ik2IMghWcjnBOGo9B-lKXSSXFs","y":"iWF-Of43XoSTZxcadO9KWdPTjiCoviSztYw7aMtZZMc","d":"9MuCYfKK4hf95p_VRj6cxKJwORTgvEU3vynfmSgFH2M"},
+            "token_set": {"iss":"https://iss.example.com","sub":"did:plc:bot","aud":"https://pds.example.com",
+                          "scope": scope, "refresh_token":"r","access_token":"a","token_type":"DPoP",
+                          "expires_at":"2030-01-01T00:00:00.000Z"}
+        })).unwrap()
+    }
+
+    #[test]
+    fn granted_scopes_compare_parsed_not_spelled() {
+        let required = settings("post")
+            .modules
+            .scopes("did:web:api.colibri.social#colibri_appview", false);
+        let granted = required.join(" ").replace("rpc:social.colibri.beta.polyfill.applyWrites?aud=did:web:api.colibri.social%23colibri_appview",
+            "rpc?lxm=social.colibri.beta.polyfill.applyWrites&aud=did:web:api.colibri.social%23colibri_appview");
+        assert!(check_granted(Some(&granted), &required).is_ok());
+        assert!(check_granted(None, &required).is_err());
+        assert!(check_granted(Some("rpc:x?aud=y"), &required).is_err());
+        let partial = required[..required.len() - 1].join(" ");
+        assert!(check_granted(Some(&partial), &required).is_err());
+        // A bare repo scope covers create/update; the reverse does not.
+        assert!(check_granted(
+            Some("atproto repo:uk.ewancroft.clyde.case"),
+            &["repo:uk.ewancroft.clyde.case?action=create&action=update".into()]
+        )
+        .is_ok());
+        assert!(check_granted(
+            Some("atproto repo:uk.ewancroft.clyde.case?action=create"),
+            &["repo:uk.ewancroft.clyde.case".into()]
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn session_file_is_0600_saved_before_scope_check_and_delete_is_armed() {
+        use atrium_common::store::Store;
+        let dir = std::env::temp_dir().join(format!("clyde-oauth-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let state = std::sync::Arc::new(SessionState::default());
+        let store = FileSessionStore {
+            path: path.clone(),
+            did: "did:plc:bot".into(),
+            client_id: "https://bot.example.org/meta.json".into(),
+            kid: "k1".into(),
+            required_scopes: vec!["atproto".into(), "rpc:x?aud=y".into()],
+            check_scopes: true,
+            state: state.clone(),
+        };
+        let did = atrium_api::types::string::Did::new("did:plc:bot".into()).unwrap();
+        // Reduced scope: saved first, then fatal marked.
+        store
+            .set(did.clone(), fake_session(Some("atproto")))
+            .await
+            .unwrap();
+        assert!(path.exists());
+        assert!(state.fatal_reason().is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(store.get(&did).await.unwrap().is_some());
+        // Unarmed delete does nothing; armed delete removes.
+        store.del(&did).await.unwrap();
+        assert!(path.exists());
+        state
+            .delete_armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        store.del(&did).await.unwrap();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn lock_serialises_tasks_on_one_thread() {
+        let dir = std::env::temp_dir().join(format!("clyde-oauth-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let first = lock_session(&path).await.unwrap();
+        let second_path = path.clone();
+        let waiter = tokio::spawn(async move {
+            let _lock = lock_session(&second_path).await.unwrap();
+            42
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert!(!waiter.is_finished());
+        drop(first);
+        assert_eq!(waiter.await.unwrap(), 42);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn http_wrapper_passes_headers_and_records_token_result() {
+        use atrium_xrpc::HttpClient;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = r#"{"error":"invalid_grant"}"#;
+            let response = format!("HTTP/1.1 400 Bad Request\r\ndpop-nonce: nonce-1\r\nwww-authenticate: DPoP error=\"invalid_token\"\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let state = std::sync::Arc::new(SessionState::default());
+        let http = RecordingHttp {
+            inner: reqwest::Client::new(),
+            state: state.clone(),
+            last_revoke_status: Default::default(),
+        };
+        let request = atrium_xrpc::http::Request::builder()
+            .method("POST")
+            .uri(format!("{base}/oauth/token"))
+            .body(Vec::new())
+            .unwrap();
+        let response = http.send_http(request).await.unwrap();
+        assert_eq!(response.headers()["dpop-nonce"], "nonce-1");
+        assert!(response.headers().contains_key("www-authenticate"));
+        assert!(state.last_was_invalid_grant());
     }
 }
