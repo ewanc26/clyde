@@ -833,6 +833,291 @@ where
     Ok(client)
 }
 
+// ---- Authorize and sign-out -----------------------------------------------
+
+/// Resolves the bot identifier to a DID, checking the DID document names the
+/// handle in `alsoKnownAs`. A DID is still accepted.
+pub async fn resolve_bot_did(
+    http: &reqwest::Client,
+    identifier: &str,
+    plc_url: &str,
+    bsky_api: &str,
+) -> Result<String> {
+    let did = if identifier.starts_with("did:") {
+        identifier.to_string()
+    } else {
+        crate::bluesky::resolve_handle(http, bsky_api, identifier).await?
+    };
+    let document = crate::atp::did_document(http, &did, plc_url).await?;
+    if !identifier.starts_with("did:") {
+        let named = document
+            .also_known_as
+            .unwrap_or_default()
+            .iter()
+            .any(|aka| aka == &format!("at://{identifier}"));
+        if !named {
+            bail!("the DID document for {did} does not name the handle {identifier}");
+        }
+    }
+    Ok(did)
+}
+
+fn scope_values(
+    settings: &OAuthSettings,
+    appview_did: &str,
+    invite: bool,
+) -> Vec<atrium_oauth::Scope> {
+    settings
+        .modules
+        .scopes(appview_did, invite)
+        .into_iter()
+        .map(|s| {
+            if s == "atproto" {
+                atrium_oauth::Scope::Known(atrium_oauth::KnownScope::Atproto)
+            } else {
+                atrium_oauth::Scope::Unknown(s)
+            }
+        })
+        .collect()
+}
+
+/// A begun authorization: the URL to approve, and everything needed to
+/// finish it in the same process (the state store is in memory).
+pub struct PendingAuthorize {
+    pub url: String,
+    pub did: String,
+    client: OAuthClient<atrium_oauth::store::session::MemorySessionStore>,
+    memory: atrium_oauth::store::session::MemorySessionStore,
+    settings: OAuthSettings,
+    http: reqwest::Client,
+    plc_url: String,
+    appview_did: String,
+    invite: bool,
+}
+
+pub async fn begin_authorize(
+    settings: &OAuthSettings,
+    http: &reqwest::Client,
+    identifier: &str,
+    plc_url: &str,
+    bsky_api: &str,
+    appview_did: &str,
+    invite: bool,
+) -> Result<PendingAuthorize> {
+    let did = resolve_bot_did(http, identifier, plc_url, bsky_api).await?;
+    let memory = atrium_oauth::store::session::MemorySessionStore::default();
+    let state = std::sync::Arc::new(SessionState::default());
+    let client = build_client(
+        settings,
+        http.clone(),
+        plc_url,
+        appview_did,
+        invite,
+        memory.clone(),
+        state,
+    )?;
+    let url = client
+        .authorize(
+            &did,
+            atrium_oauth::AuthorizeOptions {
+                redirect_uri: Some(settings.redirect_uri.clone()),
+                scopes: scope_values(settings, appview_did, invite),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("could not start authorization: {e}"))?;
+    Ok(PendingAuthorize {
+        url,
+        did,
+        client,
+        memory,
+        settings: settings.clone(),
+        http: http.clone(),
+        plc_url: plc_url.to_string(),
+        appview_did: appview_did.to_string(),
+        invite,
+    })
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == name).then(|| percent_decode(&v.replace('+', " ")))
+    })
+}
+
+impl PendingAuthorize {
+    /// Finishes with the pasted redirect URL. `sub` and the granted scopes
+    /// are checked before the session file is written, so a wrong account
+    /// or a partial grant leaves the existing session as it was. Once the
+    /// new session is saved, the one it replaced is revoked.
+    pub async fn finish(self, redirect_url: &str) -> Result<Vec<String>> {
+        use atrium_common::store::Store;
+        let code = query_param(redirect_url, "code")
+            .context("the pasted URL has no code; paste the whole redirect URL")?;
+        let state = query_param(redirect_url, "state");
+        let iss = query_param(redirect_url, "iss");
+        let (_session, _) = self
+            .client
+            .callback(
+                atrium_oauth::CallbackParams { code, state, iss },
+                atrium_oauth::CallbackOptions {
+                    redirect_uri: Some(self.settings.redirect_uri.clone()),
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("authorization failed: {e}"))?;
+        let did = atrium_api::types::string::Did::new(self.did.clone())
+            .map_err(|e| anyhow::anyhow!("invalid DID: {e}"))?;
+        let stored = self
+            .memory
+            .get(&did)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .context("authorization stored no session")?;
+        let required = self.settings.modules.scopes(&self.appview_did, self.invite);
+        let checked = (|| -> Result<()> {
+            if stored.token_set.sub.as_str() != self.did {
+                bail!(
+                    "the grant is for {}, not {}; nothing was saved",
+                    stored.token_set.sub.as_str(),
+                    self.did
+                );
+            }
+            check_granted(stored.token_set.scope.as_deref(), &required)
+        })();
+        if let Err(e) = checked {
+            // Sign the new session out; the old file was never touched.
+            let _ = revoke_stored(
+                &self.settings,
+                &self.http,
+                &self.plc_url,
+                &self.appview_did,
+                self.invite,
+                StoredSession {
+                    did: self.did.clone(),
+                    client_id: self.settings.client_id.clone(),
+                    kid: key_id(&load_key(&self.settings.key_file)?),
+                    session: stored,
+                },
+            )
+            .await;
+            return Err(e);
+        }
+        let kid = key_id(&load_key(&self.settings.key_file)?);
+        let _lock = lock_session(&self.settings.session_file).await?;
+        let old = read_session_file(&self.settings.session_file)?;
+        write_session_file(
+            &self.settings.session_file,
+            &StoredSession {
+                did: self.did.clone(),
+                client_id: self.settings.client_id.clone(),
+                kid: kid.clone(),
+                session: stored,
+            },
+        )?;
+        let mut notes = vec![format!("authorized as {}", self.did)];
+        if let Some(old) = old {
+            if old.kid != kid {
+                notes.push(
+                    "the replaced session used a different key, so it could not be revoked here; remove it from the PDS account page".into(),
+                );
+            } else if let Err(e) = revoke_stored(
+                &self.settings,
+                &self.http,
+                &self.plc_url,
+                &self.appview_did,
+                self.invite,
+                old,
+            )
+            .await
+            {
+                notes.push(format!(
+                    "the replaced session could not be revoked ({e:#}); remove it from the PDS account page"
+                ));
+            } else {
+                notes.push("the replaced session was revoked".into());
+            }
+        }
+        Ok(notes)
+    }
+}
+
+/// Revokes one stored session through its own memory store, after one
+/// authenticated call so the access token is current. A revocation answered
+/// `200` counts as success; the reference PDS does that.
+pub async fn revoke_stored(
+    settings: &OAuthSettings,
+    http: &reqwest::Client,
+    plc_url: &str,
+    appview_did: &str,
+    invite: bool,
+    stored: StoredSession,
+) -> Result<()> {
+    use atrium_common::store::Store;
+    use atrium_xrpc::{XrpcClient, XrpcRequest};
+    let memory = atrium_oauth::store::session::MemorySessionStore::default();
+    let did = atrium_api::types::string::Did::new(stored.did.clone())
+        .map_err(|e| anyhow::anyhow!("invalid DID: {e}"))?;
+    memory
+        .set(did.clone(), stored.session)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let state = std::sync::Arc::new(SessionState::default());
+    let client = build_client(
+        settings,
+        http.clone(),
+        plc_url,
+        appview_did,
+        invite,
+        memory,
+        state,
+    )?;
+    if let Ok(session) = client.restore(&did).await {
+        let request = XrpcRequest {
+            method: atrium_xrpc::http::Method::GET,
+            nsid: "com.atproto.server.getSession".to_string(),
+            parameters: Some(serde_json::json!({})),
+            input: None::<atrium_xrpc::types::InputDataOrBytes<serde_json::Value>>,
+            encoding: None,
+        };
+        let _ = session
+            .send_xrpc::<serde_json::Value, serde_json::Value, serde_json::Value, serde_json::Value>(
+                &request,
+            )
+            .await;
+    }
+    match client.revoke(&did).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.to_string().contains("http status: 200") => Ok(()),
+        Err(e) => bail!("revocation failed: {e}"),
+    }
+}
+
+/// `clyde logout`: revoke, then delete the session file whatever happens.
+pub async fn logout(
+    settings: &OAuthSettings,
+    http: &reqwest::Client,
+    plc_url: &str,
+    appview_did: &str,
+    invite: bool,
+) -> Result<Vec<String>> {
+    let _lock = lock_session(&settings.session_file).await?;
+    let Some(stored) = read_session_file(&settings.session_file)? else {
+        return Ok(vec!["no OAuth session file; nothing to sign out".into()]);
+    };
+    let result = revoke_stored(settings, http, plc_url, appview_did, invite, stored).await;
+    let _ = std::fs::remove_file(&settings.session_file);
+    Ok(match result {
+        Ok(()) => vec!["signed out; the session was revoked and the file deleted".into()],
+        Err(e) => vec![format!(
+            "the session file was deleted, but revocation failed ({e:#}); remove the app from the PDS account page"
+        )],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1145,5 +1430,201 @@ mod tests {
         assert_eq!(response.headers()["dpop-nonce"], "nonce-1");
         assert!(response.headers().contains_key("www-authenticate"));
         assert!(state.last_was_invalid_grant());
+    }
+    /// A fake PDS + authorization server + PLC directory on one port.
+    async fn fake_as(
+        sub: &'static str,
+        scope: String,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (b, log) = (base.clone(), seen.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (b, log, scope) = (b.clone(), log.clone(), scope.clone());
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break buf.len();
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let path = head
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .split('?')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse().ok())
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + 4 + length {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let body_text = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
+                    log.lock().unwrap().push(format!(
+                        "{path} dpop={} assertion={} body={body_text}",
+                        head.to_ascii_lowercase().contains("dpop:"),
+                        body_text.contains("client_assertion")
+                    ));
+                    let par_count = log
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.starts_with("/oauth/par"))
+                        .count();
+                    let (status, extra, body) = match path.as_str() {
+                        "/did:plc:bot" => ("200 OK", "", json!({"id":"did:plc:bot","alsoKnownAs":["at://bot.test"],
+                            "service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":b}]}).to_string()),
+                        "/.well-known/oauth-protected-resource" => ("200 OK", "", json!({"resource":b,
+                            "authorization_servers":[b],"scopes_supported":["atproto"]}).to_string()),
+                        "/.well-known/oauth-authorization-server" => ("200 OK", "", json!({"issuer":b,
+                            "authorization_endpoint":format!("{b}/oauth/authorize"),
+                            "token_endpoint":format!("{b}/oauth/token"),
+                            "pushed_authorization_request_endpoint":format!("{b}/oauth/par"),
+                            "revocation_endpoint":format!("{b}/oauth/revoke"),
+                            "scopes_supported":["atproto"],"response_types_supported":["code"],
+                            "token_endpoint_auth_methods_supported":["private_key_jwt"],
+                            "dpop_signing_alg_values_supported":["ES256"],
+                            "authorization_response_iss_parameter_supported":true}).to_string()),
+                        "/oauth/par" if par_count == 1 => ("400 Bad Request", "dpop-nonce: nonce-1\r\n",
+                            json!({"error":"use_dpop_nonce"}).to_string()),
+                        "/oauth/par" => ("201 Created", "", json!({"request_uri":"urn:ietf:params:oauth:request_uri:abc","expires_in":60}).to_string()),
+                        "/oauth/token" => ("200 OK", "", json!({"access_token":"access-1","refresh_token":"refresh-1",
+                            "token_type":"DPoP","scope":scope,"sub":sub,"expires_in":3600}).to_string()),
+                        "/oauth/revoke" => ("200 OK", "", String::new()),
+                        "/xrpc/com.atproto.identity.resolveHandle" => ("200 OK", "", json!({"did":"did:plc:bot"}).to_string()),
+                        "/xrpc/com.atproto.server.getSession" => ("200 OK", "", json!({"did":"did:plc:bot","handle":"bot.test"}).to_string()),
+                        _ => ("404 Not Found", "", json!({"error":"NotFound"}).to_string()),
+                    };
+                    let response = format!("HTTP/1.1 {status}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn authorize_par_nonce_wrong_sub_and_logout_200() {
+        let dir = std::env::temp_dir().join(format!("clyde-oauth-as-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = settings("post");
+        s.key_file = dir.join("key.json");
+        s.session_file = dir.join("session.json");
+        let _ = std::fs::remove_file(&s.key_file);
+        keygen(&s.key_file).unwrap();
+        let scope = s
+            .modules
+            .scopes(crate::colibri::DEFAULT_APPVIEW_DID, false)
+            .join(" ");
+        let http = reqwest::Client::new();
+
+        // Wrong sub: fails, and an existing session file is left identical.
+        std::fs::write(&s.session_file, "old-session").unwrap();
+        let (base, seen) = fake_as("did:plc:other", scope.clone()).await;
+        let pending = begin_authorize(
+            &s,
+            &http,
+            "bot.test",
+            &base,
+            &base,
+            crate::colibri::DEFAULT_APPVIEW_DID,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.did, "did:plc:bot");
+        // The state went in the PAR body; recover it from the fake's log.
+        let par_body = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("/oauth/par"))
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let state = par_body
+            .split("state=")
+            .nth(1)
+            .unwrap_or_default()
+            .split('&')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        assert!(!state.is_empty(), "{par_body}");
+        assert!(par_body.contains("dpop=true") && par_body.contains("assertion=true"));
+        let redirect = format!(
+            "https://bot.example.org/clyde/callback.html?code=abc&state={state}&iss={base}"
+        );
+        let result = pending.finish(&redirect).await;
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(
+            std::fs::read_to_string(&s.session_file).unwrap(),
+            "old-session"
+        );
+
+        // Right sub: session saved, then logout revokes (200) and deletes.
+        std::fs::remove_file(&s.session_file).unwrap();
+        let (base, seen) = fake_as("did:plc:bot", scope).await;
+        let pending = begin_authorize(
+            &s,
+            &http,
+            "bot.test",
+            &base,
+            &base,
+            crate::colibri::DEFAULT_APPVIEW_DID,
+            false,
+        )
+        .await
+        .unwrap();
+        let par_body = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("/oauth/par"))
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let state = par_body
+            .split("state=")
+            .nth(1)
+            .unwrap_or_default()
+            .split('&')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let redirect = format!(
+            "https://bot.example.org/clyde/callback.html?code=abc&state={state}&iss={base}"
+        );
+        let notes = pending.finish(&redirect).await.unwrap();
+        assert!(notes[0].contains("authorized as did:plc:bot"));
+        assert!(s.session_file.exists());
+        let notes = logout(&s, &http, &base, crate::colibri::DEFAULT_APPVIEW_DID, false)
+            .await
+            .unwrap();
+        assert!(notes[0].contains("revoked"), "{notes:?}");
+        assert!(!s.session_file.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

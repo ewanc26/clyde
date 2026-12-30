@@ -5,6 +5,8 @@
 //!   clyde set-avatar   set the bot's profile picture to the Clyde logo
 //!   clyde oauth-keygen write a new OAuth client key (refuses to overwrite)
 //!   clyde oauth-metadata print the client metadata JSON to host
+//!   clyde authorize    sign in with OAuth, pasting the redirect URL back
+//!   clyde logout       revoke the OAuth session and delete its file
 //!   clyde doctor       check the setup: sign-in, membership, permissions, settings, sockets (changes nothing)
 //!   clyde jetstream    log new livestream records (changes nothing on Colibri)
 //!   clyde mod ACTION MEMBER [REASON] warn, kick, ban, unban or softban a member and log a case
@@ -112,6 +114,8 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("authorize") => authorize_command().await,
+        Some("logout") => logout_command().await,
         Some("doctor") => doctor_command().await,
         Some("jetstream") => jetstream_listen().await,
         Some("settings") => settings_command(&args[1..]).await,
@@ -128,8 +132,58 @@ async fn main() -> Result<()> {
         Some("mod") => mod_command(&args[1..]).await,
         Some("automod") => automod_listen().await,
         None | Some("run") => run().await,
-        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, oauth-keygen, oauth-metadata, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, role, repeater, feed, levels, suggest, settings or run"),
+        Some(other) => bail!("unknown command \"{other}\"; use avatar, set-avatar, oauth-keygen, oauth-metadata, authorize, logout, jetstream, automod, mod, command, trigger, rr, timedrole, temprole, role, repeater, feed, levels, suggest, settings or run"),
     }
+}
+
+fn oauth_env() -> Result<(
+    clyde::oauth::OAuthSettings,
+    reqwest::Client,
+    String,
+    String,
+    bool,
+)> {
+    let settings = config::oauth_settings_from_env()?;
+    let ca = std::env::var("COLIBRI_BOT_CA_FILE").ok();
+    let client = http(ca.as_deref())?;
+    let plc = std::env::var("COLIBRI_BOT_PLC_URL").unwrap_or_else(|_| clyde::PLC_URL.into());
+    let appview = std::env::var("COLIBRI_BOT_APPVIEW")
+        .unwrap_or_else(|_| colibri::DEFAULT_APPVIEW_DID.into());
+    let invite = std::env::var("COLIBRI_BOT_INVITE").is_ok_and(|v| !v.trim().is_empty());
+    Ok((settings, client, plc, appview, invite))
+}
+
+async fn authorize_command() -> Result<()> {
+    let (settings, client, plc, appview, invite) = oauth_env()?;
+    let identifier = std::env::var("COLIBRI_BOT_HANDLE").context("Set COLIBRI_BOT_HANDLE")?;
+    let bsky =
+        std::env::var("COLIBRI_BOT_BSKY_API").unwrap_or_else(|_| bluesky::PUBLIC_APPVIEW.into());
+    let pending = clyde::oauth::begin_authorize(
+        &settings,
+        &client,
+        &identifier,
+        &plc,
+        &bsky,
+        &appview,
+        invite,
+    )
+    .await?;
+    println!("Open this URL, approve, then paste the whole redirect URL back here:");
+    println!("{}", pending.url);
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    for note in pending.finish(line.trim()).await? {
+        log(&note);
+    }
+    Ok(())
+}
+
+async fn logout_command() -> Result<()> {
+    let (settings, client, plc, appview, invite) = oauth_env()?;
+    for note in clyde::oauth::logout(&settings, &client, &plc, &appview, invite).await? {
+        log(&note);
+    }
+    Ok(())
 }
 
 /// Logs each new livestream record and each new Bluesky post from feed
