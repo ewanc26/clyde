@@ -225,6 +225,53 @@ pub fn check_channels(settings: &SpaceSettings, text_channels: &[String]) -> Vec
         .collect()
 }
 
+/// OAuth mode, modules and file modes. Password mode reports itself.
+pub fn check_auth(cfg: &crate::config::Config) -> Vec<Check> {
+    match &cfg.auth {
+        crate::oauth::Auth::Password(_) => {
+            vec![Check::pass("auth", "password mode")]
+        }
+        crate::oauth::Auth::OAuth(settings) => {
+            let mut checks = vec![Check::pass(
+                "auth",
+                format!(
+                    "oauth mode, modules {}",
+                    settings.modules.names().join(", ")
+                ),
+            )];
+            for (name, path) in [
+                ("oauth key file", &settings.key_file),
+                ("oauth session file", &settings.session_file),
+            ] {
+                checks.push(match std::fs::metadata(path) {
+                    Ok(meta) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let mode = meta.permissions().mode() & 0o777;
+                            if mode == 0o600 {
+                                Check::pass(name, format!("{} mode 0600", path.display()))
+                            } else {
+                                Check::fail(
+                                    name,
+                                    format!("{} mode {mode:o}, want 600", path.display()),
+                                )
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        Check::pass(name, format!("{} exists", path.display()))
+                    }
+                    Err(_) => Check::fail(
+                        name,
+                        format!("{} is missing; run `clyde authorize`", path.display()),
+                    ),
+                });
+            }
+            checks
+        }
+    }
+}
+
 /// Opens a websocket and drops it, to show the host is reachable. Gives up after ten seconds.
 pub async fn probe_socket(
     name: &str,

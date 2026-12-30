@@ -51,6 +51,22 @@ fn log(message: &str) {
     println!("[clyde {}] {message}", clyde::time::now_iso());
 }
 
+async fn login_cfg(client: &reqwest::Client, cfg: &Config) -> Result<Session> {
+    let mut session = colibri::login_with_appview(
+        client,
+        &cfg.bot_identifier,
+        &cfg.auth,
+        &cfg.plc_url,
+        &cfg.bsky_api,
+        cfg.pds_url.as_deref(),
+        &cfg.appview_did,
+        cfg.invite.is_some(),
+    )
+    .await?;
+    session.dry_run = cfg.dry_run;
+    Ok(session)
+}
+
 fn http(ca_file: Option<&str>) -> Result<reqwest::Client> {
     clyde::atp::http_client(ca_file)
 }
@@ -207,17 +223,7 @@ async fn jetstream_listen() -> Result<()> {
     let host = std::env::var("COLIBRI_BOT_JETSTREAM_HOST")
         .unwrap_or_else(|_| jetstream::JETSTREAM_HOST.into());
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let mut announced = clyde::announced::Announced::load(&announced_path)?;
 
     let feed_settings = settings::get(&client, &session, &cfg.space_did)
@@ -445,8 +451,18 @@ async fn log_to_channel(
     }
 }
 
+fn allows(bot: &Bot, module: clyde::oauth::Module) -> bool {
+    bot.session
+        .modules
+        .as_ref()
+        .is_none_or(|modules| modules.has(module))
+}
+
 /// Posts a welcome message if the space has a welcome channel set.
 async fn welcome_member(bot: &Bot, did: &str) {
+    if !allows(bot, clyde::oauth::Module::Greetings) {
+        return;
+    }
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
             match welcome::welcome(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
@@ -463,6 +479,9 @@ async fn welcome_member(bot: &Bot, did: &str) {
 
 /// Posts the ban message, once per ban. The ban map makes a second signal for the same ban a no-op.
 async fn announce_ban(bot: &mut Bot, did: &str) {
+    if !allows(bot, clyde::oauth::Module::Greetings) {
+        return;
+    }
     bot.banned_recently
         .insert(did.to_string(), std::time::Instant::now());
     match settings::get(&bot.client, &bot.session, &bot.space).await {
@@ -484,6 +503,9 @@ async fn announce_ban(bot: &mut Bot, did: &str) {
 
 /// Posts a farewell message if the space has a farewell channel set.
 async fn farewell_member(bot: &Bot, did: &str) {
+    if !allows(bot, clyde::oauth::Module::Greetings) {
+        return;
+    }
     match settings::get(&bot.client, &bot.session, &bot.space).await {
         Ok(Some(stored)) => {
             match welcome::farewell(&bot.client, &bot.session, &stored, bot.lookup(), did).await {
@@ -546,17 +568,7 @@ async fn mod_command(args: &[String]) -> Result<()> {
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--hide-messages").collect();
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let space = cfg.space_did.clone();
 
     // Notes and warning management work on existing records.
@@ -1247,17 +1259,7 @@ async fn channel_lockdown(
 async fn automod_listen() -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let stored = settings::get(&client, &session, &cfg.space_did).await?;
     let mut words: Vec<String> = std::env::var("COLIBRI_BOT_AUTOMOD_WORDS")
         .unwrap_or_default()
@@ -1560,17 +1562,7 @@ async fn automod_act(
 async fn command_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde command list | add NAME REPLY... [--rich] | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -1634,17 +1626,7 @@ async fn command_command(args: &[String]) -> Result<()> {
 async fn trigger_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde trigger list | add PHRASE REPLY... [--mode contains|exact|prefix] [--channel CHANNEL]... [--role ROLE]... [--rich] | remove PHRASE";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -1740,17 +1722,7 @@ async fn trigger_command(args: &[String]) -> Result<()> {
 async fn reaction_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde rr list | add MESSAGE_URI EMOJI ROLE [--mode normal|reversed|verify|unique|binding] | panel CHANNEL EMOJI ROLE [EMOJI ROLE ...] [--mode ...] | remove MESSAGE_RKEY_OR_URI EMOJI [ROLE]";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -1896,17 +1868,7 @@ async fn reaction_role_command(args: &[String]) -> Result<()> {
 async fn timed_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde timedrole list | add DELAY ROLE... | remove ROLE...";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -1996,17 +1958,7 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
 
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
 
     let roles = colibri::list_roles(&client, &session, &cfg.space_did).await?;
     let role_key = grant::find_role_key(&roles, &role_name)?;
@@ -2107,17 +2059,7 @@ async fn role_bulk_command(args: &[String]) -> Result<()> {
 async fn temp_role_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde temprole add MEMBER DURATION ROLE... | list | cancel ID";
     let path = schedule_path(&cfg);
     let mut sched = schedule::Schedule::load(&path)
@@ -2216,17 +2158,7 @@ async fn temp_role_command(args: &[String]) -> Result<()> {
 async fn repeater_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde repeater list | add NAME CHANNEL INTERVAL TEXT... [--rich] [--disabled] | edit NAME [--channel CHANNEL] [--interval INTERVAL] [--text TEXT...] [--rich|--plain] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -2434,17 +2366,7 @@ async fn repeater_command(args: &[String]) -> Result<()> {
 async fn feed_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde feed list | add NAME CHANNEL SOURCE [--kind rss|bluesky] [--mention TEXT] [--role ROLE] [--disabled] | edit NAME [--channel CHANNEL] [--kind rss|bluesky] [--source SOURCE] [--mention TEXT|--clear-mention] [--role ROLE|--clear-role] [--enable|--disable] | enable NAME | disable NAME | remove NAME";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -2712,17 +2634,7 @@ async fn feed_command(args: &[String]) -> Result<()> {
 async fn levels_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde levels list | reward add LEVEL ROLE... | reward remove LEVEL | reset [MEMBER] --yes";
     let Some(mut stored) = settings::get(&client, &session, &cfg.space_did).await? else {
         bail!("no settings stored for this space; run `clyde settings set` first");
@@ -2846,17 +2758,7 @@ async fn levels_command(args: &[String]) -> Result<()> {
 async fn suggest_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     let usage = "usage: clyde suggest list | show ID | decide ID STATUS [REASON...]";
     match args {
         [sub] if sub == "list" => {
@@ -2979,20 +2881,10 @@ async fn doctor_command() -> Result<()> {
         "configuration",
         format!("space {}", cfg.space_did),
     ));
+    checks.extend(doctor::check_auth(&cfg));
     let client = http(cfg.ca_file.as_deref())?;
-    let session = match colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await
-    {
-        Ok(mut session) => {
-            session.appview_did = cfg.appview_did.clone();
-            session.dry_run = cfg.dry_run;
+    let session = match login_cfg(&client, &cfg).await {
+        Ok(session) => {
             checks.push(Check::pass(
                 "sign-in",
                 format!("{} on {}", session.did, session.pds),
@@ -3014,7 +2906,9 @@ async fn doctor_command() -> Result<()> {
                 let (membership, bot_roles) = doctor::check_membership(&members, &session.did);
                 checks.push(membership);
                 if let Some(bot_roles) = &bot_roles {
-                    checks.push(doctor::check_role_manage(bot_roles, &roles));
+                    if cfg.auth.allows(clyde::oauth::Module::Roles) {
+                        checks.push(doctor::check_role_manage(bot_roles, &roles));
+                    }
                 }
                 match settings::get(&client, session, &cfg.space_did).await {
                     Ok(stored) => {
@@ -3093,17 +2987,7 @@ async fn doctor_command() -> Result<()> {
 async fn settings_command(args: &[String]) -> Result<()> {
     let cfg: Config = config::from_env()?;
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
+    let session = login_cfg(&client, &cfg).await?;
     match args.first().map(String::as_str) {
         Some("show") => match settings::get(&client, &session, &cfg.space_did).await? {
             Some(s) => println!("{}", serde_json::to_string_pretty(&s.to_record())?),
@@ -3670,6 +3554,13 @@ impl Bot {
                 .into_iter()
                 .collect();
         log(&format!("listed {} member(s)", listed.len()));
+        if !allows(self, clyde::oauth::Module::Roles) {
+            for member in colibri::list_members(&self.client, &self.session, &self.space).await? {
+                self.member_roles.insert(member.did, member.roles);
+            }
+            self.sticky.prune(sticky::now_secs());
+            return Ok(Outcome::default());
+        }
         let (outcome, members) = grant::reconcile_members(
             &self.client,
             &self.session,
@@ -3688,6 +3579,10 @@ impl Bot {
 
     /// Grants join roles, the list role and remembered sticky roles to a member who has just joined.
     async fn on_join(&mut self, did: &str, roles: &[String]) -> Result<()> {
+        if !allows(self, clyde::oauth::Module::Roles) {
+            self.member_roles.insert(did.to_string(), roles.to_vec());
+            return Ok(());
+        }
         let listed: HashSet<String> =
             bluesky::fetch_list_members(&self.client, &self.bsky_api, &self.list_uri)
                 .await?
@@ -5228,12 +5123,16 @@ async fn run_utility_command(
 /// its own task and restarts on its own after a failure, so one space cannot stop the others.
 async fn run() -> Result<()> {
     let cfg = config::from_env_all()?;
+    // One session per process, shared by every space: refresh tokens are
+    // single use, so per-space sessions would rotate each other out.
+    let client = http(cfg.ca_file.as_deref())?;
+    let session = login_cfg(&client, &cfg).await?;
     if cfg.space_dids.len() == 1 {
-        return run_space(cfg).await;
+        return run_space(cfg, session).await;
     }
     let mut tasks = tokio::task::JoinSet::new();
     for did in cfg.space_dids.clone() {
-        tasks.spawn(supervise_space(cfg.for_space(&did)));
+        tasks.spawn(supervise_space(cfg.for_space(&did), session.clone()));
     }
     while tasks.join_next().await.is_some() {}
     Ok(())
@@ -5241,12 +5140,16 @@ async fn run() -> Result<()> {
 
 /// Runs one space and restarts it with a growing backoff (5 seconds up to 5 minutes) when it stops.
 /// The backoff resets after a run that lasted ten minutes.
-async fn supervise_space(cfg: Config) {
+async fn supervise_space(cfg: Config, session: Session) {
     let mut delay = 5u64;
     loop {
         let started = std::time::Instant::now();
-        match run_space(cfg.clone()).await {
+        match run_space(cfg.clone(), session.clone()).await {
             Ok(()) => log(&format!("space {} stopped", cfg.space_did)),
+            Err(e) if clyde::oauth::is_fatal(&e) => {
+                log(&format!("fatal OAuth session error: {e:#}"));
+                std::process::exit(1);
+            }
             Err(e) => log(&format!("space {} failed: {e:#}", cfg.space_did)),
         }
         if started.elapsed() >= Duration::from_secs(600) {
@@ -5262,19 +5165,8 @@ async fn supervise_space(cfg: Config) {
 }
 
 /// Runs one space: login, the event socket, the schedule and the rest.
-async fn run_space(cfg: Config) -> Result<()> {
+async fn run_space(cfg: Config, session: Session) -> Result<()> {
     let client = http(cfg.ca_file.as_deref())?;
-    let mut session = colibri::login(
-        &client,
-        &cfg.bot_identifier,
-        &cfg.auth,
-        &cfg.plc_url,
-        &cfg.bsky_api,
-        cfg.pds_url.as_deref(),
-    )
-    .await?;
-    session.appview_did = cfg.appview_did.clone();
-    session.dry_run = cfg.dry_run;
     if cfg.dry_run {
         log("DRY RUN: writes are logged as \"would ...\" and not sent");
     }
@@ -5297,6 +5189,37 @@ async fn run_space(cfg: Config) -> Result<()> {
 
     // A stored per-space settings record overrides the environment's role and list.
     let stored = settings::get(&client, &session, &space).await?;
+    if cfg.auth.is_oauth() {
+        if !cfg.auth.allows(clyde::oauth::Module::Roles) {
+            log("OAuth modules do not include roles; role grants are skipped");
+        }
+        if let Some(stored) = &stored {
+            for (module, used) in [
+                (
+                    clyde::oauth::Module::Greetings,
+                    stored.welcome_channel.is_some() || stored.farewell_channel.is_some(),
+                ),
+                (
+                    clyde::oauth::Module::Suggestions,
+                    stored.suggestions_channel.is_some(),
+                ),
+                (
+                    clyde::oauth::Module::Post,
+                    stored.announce_channel.is_some()
+                        || stored.log_channel.is_some()
+                        || !stored.commands.is_empty()
+                        || !stored.triggers.is_empty(),
+                ),
+            ] {
+                if used && !cfg.auth.allows(module) {
+                    log(&format!(
+                        "settings use the {} module, which is not in COLIBRI_BOT_OAUTH_MODULES",
+                        module.name()
+                    ));
+                }
+            }
+        }
+    }
     let reaction_binding_settings = stored
         .as_ref()
         .map(|s| s.reaction_roles.clone())
@@ -5596,6 +5519,7 @@ async fn run_space(cfg: Config) -> Result<()> {
     loop {
         match serve(&mut bot, &cfg).await {
             Ok(()) => return Ok(()), // stopped with Ctrl-C
+            Err(e) if clyde::oauth::is_fatal(&e) => return Err(e),
             Err(e) => log(&format!(
                 "events connection lost: {e}; retrying in {}s",
                 backoff.as_secs()
@@ -5696,11 +5620,21 @@ async fn serve(bot: &mut Bot, cfg: &Config) -> Result<()> {
                     }
                     // A ban writes its log entry before the leave event, so the log tells us whether this leave was a ban.
                     let since = sticky::now_secs() as i64 - BAN_GOODBYE_WINDOW.as_secs() as i64;
-                    let banned = match colibri::recent_ban(&bot.client, &bot.session, &bot.space, &did, since).await {
-                        Ok(banned) => banned,
-                        Err(e) => {
-                            log(&format!("could not check the moderation log for {did}: {e}"));
-                            false
+                    let banned = if !allows(bot, clyde::oauth::Module::Greetings)
+                        && !allows(bot, clyde::oauth::Module::Moderation)
+                    {
+                        false
+                    } else {
+                        match colibri::recent_ban(&bot.client, &bot.session, &bot.space, &did, since)
+                            .await
+                        {
+                            Ok(banned) => banned,
+                            Err(e) => {
+                                log(&format!(
+                                    "could not check the moderation log for {did}: {e}"
+                                ));
+                                false
+                            }
                         }
                     };
                     let already = bot.banned_recently.get(&did).is_some_and(|t| t.elapsed() < BAN_GOODBYE_WINDOW);

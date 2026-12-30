@@ -331,6 +331,7 @@ mod tests {
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
+            modules: None,
         };
         assert_eq!(
             farewell(&http, &s, &settings(), NO_LOOKUP, "did:plc:a")
@@ -349,6 +350,7 @@ mod tests {
             pds: "http://127.0.0.1:1".into(),
             appview_did: crate::colibri::DEFAULT_APPVIEW_DID.into(),
             dry_run: true,
+            modules: None,
         };
         let mut cfg = settings();
         cfg.welcome_channel =
