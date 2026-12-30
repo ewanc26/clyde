@@ -54,7 +54,7 @@ The name is a deliberate sibling to Carl-bot, the Discord bot this project aims 
 cp .env.example .env   # then fill it in; keep .env out of git
 ```
 
-Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger`, `repeater` and `feed` commands (see Running). The bot signs in fresh on each start and writes no session file.
+Configuration is read from environment variables; see `.env.example` for each one. Per-space settings are stored in the bot's repo and managed with the `clyde settings`, `rr`, `timedrole`, `command`, `trigger`, `repeater` and `feed` commands (see Running). In password mode the bot signs in fresh on each start and writes no session file. OAuth mode keeps a session file; see below.
 
 Check the setup before the first run, and again whenever something stops working:
 
@@ -64,6 +64,31 @@ cargo run --release -- doctor
 ```
 
 `doctor` changes nothing. It reports whether the bot can sign in, is a member of the space, holds `role.manage`, has valid stored settings whose roles exist below the bot's highest role and whose channels are text channels of the space, and can reach the events socket and Jetstream. It exits non-zero when a check fails.
+
+## OAuth sign-in
+
+Password sign-in is the default. OAuth is preferred where the PDS supports it:
+granular scopes, no app password, and it never falls back to the password.
+Moving over, with Docker adding `-v clyde-data:/data` to each command so the
+key and session survive the container:
+
+1. Set the `COLIBRI_BOT_OAUTH_*` variables and modules in `.env`, leaving
+   `COLIBRI_BOT_AUTH` unset. Modules: `core` is always on; add `post`,
+   `roles`, `greetings`, `moderation`, `lockdown`, `suggestions`, `avatar`
+   for the features the space uses.
+2. `clyde oauth-keygen`
+3. `clyde oauth-metadata`, and host its output at
+   `COLIBRI_BOT_OAUTH_CLIENT_ID` with `assets/callback.html` at
+   `COLIBRI_BOT_OAUTH_REDIRECT_URI`, both https on the same host.
+4. Stop the bot, set `COLIBRI_BOT_AUTH=oauth`, run `clyde authorize` and
+   paste the redirect URL back.
+5. `clyde doctor`, then start the bot.
+6. Remove `COLIBRI_BOT_PASSWORD` and delete that app password on the PDS.
+
+Changing modules means republishing the metadata and running `authorize`
+again. `clyde logout` revokes the session and deletes its file. Going back
+is setting `COLIBRI_BOT_AUTH=password`. Back the session file up like a
+password, or not at all.
 
 ## Running
 
@@ -245,7 +270,7 @@ The `Dockerfile` builds a slim image that runs as a non-root user, with the work
 docker build --build-arg CLYDE_COMMIT=$(git rev-parse --short=12 HEAD) -t clyde .
 docker run -d --name clyde --restart unless-stopped --env-file .env -v clyde-data:/data clyde
 docker run --rm --env-file .env -v clyde-data:/data clyde settings show
-docker run --rm --env-file .env clyde doctor
+docker run --rm --env-file .env -v clyde-data:/data clyde doctor
 ```
 
 The entry point is `clyde`, so the arguments are the same subcommands as above (`automod`, `jetstream`, `settings`, and so on). `CLYDE_COMMIT` is what `!source` reports; leave it out and `!source` shows only the version.
