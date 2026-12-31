@@ -3781,7 +3781,7 @@ async fn handle_starboard_reaction(
     }
     let uri = colibri::message_uri(channel, target_did, target_rkey);
     // An echo left in an earlier starboard channel is not a message to echo.
-    if bot.starboard.is_echo(&bot.space, channel, target_rkey) {
+    if target_did == bot.session.did && bot.starboard.is_echo(&bot.space, channel, target_rkey) {
         return;
     }
     let existing = bot.starboard.get(&bot.space, &uri).cloned();
@@ -3836,7 +3836,14 @@ async fn handle_starboard_reaction(
                     bot.starboard_emoji
                 )),
                 Write::Applied => {
+                    // Only a move has an earlier entry.
+                    let left_behind = existing.as_ref().map_or_else(Vec::new, |old| {
+                        let mut all = old.left_behind.clone();
+                        all.push((old.starboard_channel.clone(), old.starboard_rkey.clone()));
+                        all
+                    });
                     let entry = starboard::Entry {
+                        left_behind,
                         space: bot.space.clone(),
                         source_uri: uri.clone(),
                         source_channel: channel.to_string(),
@@ -3847,17 +3854,32 @@ async fn handle_starboard_reaction(
                         starboard_created_at: clyde::time::now_iso(),
                         count,
                     };
-                    match bot.starboard.upsert(entry) {
+                    match bot.starboard.upsert(entry.clone()) {
                         Ok(()) => log(&format!(
-                            "starboard entry added for {uri} ({count} {})",
+                            "starboard entry {} for {uri} ({count} {})",
+                            if existing.is_some() { "moved" } else { "added" },
                             bot.starboard_emoji
                         )),
-                        Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
+                        Err(e) => {
+                            log(&format!("could not save starboard entry for {uri}: {e}"));
+                            return;
+                        }
                     }
-                    // Only a move has an entry here. Its echo goes last, so a
-                    // failure on the way never leaves the message with none.
+                    // The old echo goes last, and only once its replacement is
+                    // known to exist, so a move never leaves none.
                     if let Some(old) = existing {
-                        delete_old_echo(bot, &old).await;
+                        if !posted.confirmed {
+                            log(&format!(
+                                "no reply when moving {uri}, so the old echo {} in {} is kept",
+                                old.starboard_rkey, old.starboard_channel
+                            ));
+                        } else if delete_old_echo(bot, &old).await {
+                            let mut done = entry;
+                            done.left_behind.pop();
+                            if let Err(e) = bot.starboard.upsert(done) {
+                                log(&format!("could not save starboard entry for {uri}: {e}"));
+                            }
+                        }
                     }
                 }
             }
@@ -3916,8 +3938,8 @@ async fn handle_starboard_reaction(
 }
 
 /// Deletes an echo already replaced in another starboard channel.
-async fn delete_old_echo(bot: &Bot, old: &starboard::Entry) {
-    if let Err(e) = colibri::delete_message(
+async fn delete_old_echo(bot: &Bot, old: &starboard::Entry) -> bool {
+    match colibri::delete_message(
         &bot.client,
         &bot.session,
         &old.starboard_channel,
@@ -3925,10 +3947,15 @@ async fn delete_old_echo(bot: &Bot, old: &starboard::Entry) {
     )
     .await
     {
-        log(&format!(
-            "moved the starboard entry for {}, but could not delete the old echo {} in {}: {e}",
-            old.source_uri, old.starboard_rkey, old.starboard_channel
-        ));
+        Ok(_) => true,
+        Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => true,
+        Err(e) => {
+            log(&format!(
+                "could not delete the old echo {} in {}: {e}",
+                old.starboard_rkey, old.starboard_channel
+            ));
+            false
+        }
     }
 }
 

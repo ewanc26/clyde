@@ -439,6 +439,8 @@ pub struct PostedMessage {
     pub rkey: String,
     pub uri: String,
     pub write: Write,
+    /// False when no reply came, so the message may or may not exist.
+    pub confirmed: bool,
 }
 
 /// Posts a text message to a channel (space-ref) and returns its rkey and URI.
@@ -468,6 +470,7 @@ pub async fn post_message_ref_with_facets(
             rkey,
             uri: expected_uri,
             write: Write::DryRun,
+            confirmed: false,
         });
     }
     let mut value = json!({
@@ -498,6 +501,7 @@ pub async fn post_message_ref_with_facets(
         }
         Err(e) => return Err(e),
     };
+    let confirmed = !reply.is_null();
     let uri = reply["results"][0]["uri"]
         .as_str()
         .filter(|u| !u.is_empty())
@@ -507,6 +511,7 @@ pub async fn post_message_ref_with_facets(
         rkey,
         uri,
         write: Write::Applied,
+        confirmed,
     })
 }
 
@@ -1450,6 +1455,7 @@ mod vote_tests {
         let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
         let posted = post_message_ref(&http, &s, channel, "hello").await.unwrap();
         assert_eq!(posted.write, Write::Applied);
+        assert!(!posted.confirmed);
         assert!(posted.uri.ends_with(&posted.rkey), "{}", posted.uri);
     }
 }
