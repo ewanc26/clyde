@@ -1067,6 +1067,13 @@ pub(crate) mod test_support {
             "/xrpc/com.atproto.repo.uploadBlob" => {
                 ("200 OK", json(json!({"blob": {"$type": "blob"}})))
             }
+            "/xrpc/social.colibri.beta.channel.listMessages" => (
+                "200 OK",
+                json(json!({"messages": [{
+                    "uri": "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a/did:plc:a/social.colibri.beta.message/3n4msg",
+                    "text": "starred"
+                }]})),
+            ),
             "/xrpc/app.test.empty" => ("200 OK", String::new()),
             "/xrpc/app.test.blank" => ("200 OK", " ".to_string()),
             "/xrpc/app.test.missing" => ("404 Not Found", json(json!({"error": "RecordNotFound"}))),
