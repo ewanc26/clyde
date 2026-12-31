@@ -3780,6 +3780,10 @@ async fn handle_starboard_reaction(
         return;
     }
     let uri = colibri::message_uri(channel, target_did, target_rkey);
+    // An echo left in an earlier starboard channel is not a message to echo.
+    if bot.starboard.is_echo(&bot.space, channel, target_rkey) {
+        return;
+    }
     let existing = bot.starboard.get(&bot.space, &uri).cloned();
     let target = colibri::MessageTarget {
         channel: channel.to_string(),
@@ -3807,16 +3811,9 @@ async fn handle_starboard_reaction(
     ) {
         starboard::Decision::None => {}
         starboard::Decision::Post { count } | starboard::Decision::Move { count } => {
-            // Read first, so an unreadable message keeps the echo it has.
             let Some(text) = starboard_source_text(bot, &target, &uri).await else {
                 return;
             };
-            // Only a move has an entry here.
-            if let Some(old) = existing {
-                if !remove_starboard_entry(bot, old, "starboard channel changed").await {
-                    return;
-                }
-            }
             let body =
                 starboard::entry_text(&bot.starboard_emoji, count, target_did, channel, &text);
             let posted = match colibri::post_message_ref(
@@ -3856,6 +3853,11 @@ async fn handle_starboard_reaction(
                             bot.starboard_emoji
                         )),
                         Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
+                    }
+                    // Only a move has an entry here. Its echo goes last, so a
+                    // failure on the way never leaves the message with none.
+                    if let Some(old) = existing {
+                        delete_old_echo(bot, &old).await;
                     }
                 }
             }
@@ -3913,9 +3915,25 @@ async fn handle_starboard_reaction(
     }
 }
 
-/// Deletes the echoed message and drops its persistent mapping. Returns whether
-/// a new echo may take its place (a dry run counts).
-async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) -> bool {
+/// Deletes an echo already replaced in another starboard channel.
+async fn delete_old_echo(bot: &Bot, old: &starboard::Entry) {
+    if let Err(e) = colibri::delete_message(
+        &bot.client,
+        &bot.session,
+        &old.starboard_channel,
+        &old.starboard_rkey,
+    )
+    .await
+    {
+        log(&format!(
+            "moved the starboard entry for {}, but could not delete the old echo {} in {}: {e}",
+            old.source_uri, old.starboard_rkey, old.starboard_channel
+        ));
+    }
+}
+
+/// Deletes the echoed message and drops its persistent mapping.
+async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) {
     match colibri::delete_message(
         &bot.client,
         &bot.session,
@@ -3938,25 +3956,18 @@ async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: 
             "[dry run] would remove the starboard entry for {} ({reason})",
             entry.source_uri
         )),
-        Err(e)
-            if clyde::atp::has_code(&e, "RecordNotFound")
-                || clyde::atp::has_code(&e, "SpaceNotFound") =>
-        {
+        Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => {
             let _ = bot.starboard.remove(&bot.space, &entry.source_uri);
             log(&format!(
                 "starboard message for {} was already gone; mapping removed ({reason})",
                 entry.source_uri
             ));
         }
-        Err(e) => {
-            log(&format!(
-                "could not remove the starboard entry for {}: {e}",
-                entry.source_uri
-            ));
-            return false;
-        }
+        Err(e) => log(&format!(
+            "could not remove the starboard entry for {}: {e}",
+            entry.source_uri
+        )),
     }
-    true
 }
 
 /// Handles `!suggest`: posts the idea with vote reactions and stores a suggestion record.
