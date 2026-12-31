@@ -3780,11 +3780,7 @@ async fn handle_starboard_reaction(
         return;
     }
     let uri = colibri::message_uri(channel, target_did, target_rkey);
-    let existing = bot
-        .starboard
-        .get(&bot.space, &uri)
-        .cloned()
-        .filter(|e| e.starboard_channel == starboard_channel);
+    let existing = bot.starboard.get(&bot.space, &uri).cloned();
     let target = colibri::MessageTarget {
         channel: channel.to_string(),
         uri: uri.clone(),
@@ -3804,13 +3800,23 @@ async fn handle_starboard_reaction(
     match starboard::decide(
         count,
         bot.starboard_threshold,
-        existing.as_ref().map(|e| e.count),
+        existing
+            .as_ref()
+            .map(|e| (e.count, e.starboard_channel.as_str())),
+        &starboard_channel,
     ) {
         starboard::Decision::None => {}
-        starboard::Decision::Post { count } => {
+        starboard::Decision::Post { count } | starboard::Decision::Move { count } => {
+            // Read first, so an unreadable message keeps the echo it has.
             let Some(text) = starboard_source_text(bot, &target, &uri).await else {
                 return;
             };
+            // Only a move has an entry here.
+            if let Some(old) = existing {
+                if !remove_starboard_entry(bot, old, "starboard channel changed").await {
+                    return;
+                }
+            }
             let body =
                 starboard::entry_text(&bot.starboard_emoji, count, target_did, channel, &text);
             let posted = match colibri::post_message_ref(
@@ -3907,8 +3913,9 @@ async fn handle_starboard_reaction(
     }
 }
 
-/// Deletes the echoed message and drops its persistent mapping.
-async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) {
+/// Deletes the echoed message and drops its persistent mapping. Returns whether
+/// a new echo may take its place (a dry run counts).
+async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) -> bool {
     match colibri::delete_message(
         &bot.client,
         &bot.session,
@@ -3931,18 +3938,25 @@ async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: 
             "[dry run] would remove the starboard entry for {} ({reason})",
             entry.source_uri
         )),
-        Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => {
+        Err(e)
+            if clyde::atp::has_code(&e, "RecordNotFound")
+                || clyde::atp::has_code(&e, "SpaceNotFound") =>
+        {
             let _ = bot.starboard.remove(&bot.space, &entry.source_uri);
             log(&format!(
                 "starboard message for {} was already gone; mapping removed ({reason})",
                 entry.source_uri
             ));
         }
-        Err(e) => log(&format!(
-            "could not remove the starboard entry for {}: {e}",
-            entry.source_uri
-        )),
+        Err(e) => {
+            log(&format!(
+                "could not remove the starboard entry for {}: {e}",
+                entry.source_uri
+            ));
+            return false;
+        }
     }
+    true
 }
 
 /// Handles `!suggest`: posts the idea with vote reactions and stores a suggestion record.
