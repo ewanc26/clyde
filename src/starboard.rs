@@ -14,18 +14,33 @@ pub const DEFAULT_THRESHOLD: u64 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     None,
-    Post { count: u64 },
-    Update { count: u64 },
+    Post {
+        count: u64,
+    },
+    Update {
+        count: u64,
+    },
+    /// The echo is in an earlier starboard channel: replace it.
+    Move {
+        count: u64,
+    },
     Remove,
 }
 
 /// Decides what to do when a source message has `count` stars. `existing_count`
-/// is the count last written for its starboard entry, if there is one.
-pub fn decide(count: u64, threshold: u64, existing_count: Option<u64>) -> Decision {
+/// is its starboard entry's last written count and channel, if there is one, and
+/// `channel` is the starboard channel now set.
+pub fn decide(
+    count: u64,
+    threshold: u64,
+    existing: Option<(u64, &str)>,
+    channel: &str,
+) -> Decision {
     let threshold = threshold.max(1);
-    match (count >= threshold, existing_count) {
+    match (count >= threshold, existing) {
         (true, None) => Decision::Post { count },
-        (true, Some(old)) if old != count => Decision::Update { count },
+        (true, Some((_, old))) if old != channel => Decision::Move { count },
+        (true, Some((old, _))) if old != count => Decision::Update { count },
         (true, Some(_)) => Decision::None,
         (false, Some(_)) => Decision::Remove,
         (false, None) => Decision::None,
@@ -136,13 +151,27 @@ mod tests {
 
     #[test]
     fn threshold_decisions_post_update_remove_and_ignore() {
-        assert_eq!(decide(2, 3, None), Decision::None);
-        assert_eq!(decide(3, 3, None), Decision::Post { count: 3 });
-        assert_eq!(decide(3, 3, Some(3)), Decision::None);
-        assert_eq!(decide(4, 3, Some(3)), Decision::Update { count: 4 });
-        assert_eq!(decide(2, 3, Some(4)), Decision::Remove);
-        assert_eq!(decide(2, 3, Some(1)), Decision::Remove);
-        assert_eq!(decide(1, 0, None), Decision::Post { count: 1 });
+        assert_eq!(decide(2, 3, None, "b"), Decision::None);
+        assert_eq!(decide(3, 3, None, "b"), Decision::Post { count: 3 });
+        assert_eq!(decide(3, 3, Some((3, "b")), "b"), Decision::None);
+        assert_eq!(
+            decide(4, 3, Some((3, "b")), "b"),
+            Decision::Update { count: 4 }
+        );
+        assert_eq!(decide(2, 3, Some((4, "b")), "b"), Decision::Remove);
+        assert_eq!(decide(2, 3, Some((1, "b")), "b"), Decision::Remove);
+        assert_eq!(decide(1, 0, None, "b"), Decision::Post { count: 1 });
+    }
+
+    #[test]
+    fn an_echo_in_an_earlier_channel_is_moved_or_removed() {
+        for count in [3, 4] {
+            assert_eq!(
+                decide(count, 3, Some((3, "a")), "b"),
+                Decision::Move { count }
+            );
+        }
+        assert_eq!(decide(2, 3, Some((3, "a")), "b"), Decision::Remove);
     }
 
     #[test]
