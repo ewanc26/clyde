@@ -70,6 +70,10 @@ pub struct Entry {
     pub starboard_rkey: String,
     pub starboard_created_at: String,
     pub count: u64,
+    /// Earlier echoes a move could not delete, as (channel, record key). Kept
+    /// so their stars are not echoed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<(String, String)>,
 }
 
 /// Persisted map from a source message to the message clyde posted for it.
@@ -123,9 +127,10 @@ impl Store {
 
     /// Whether a message is one of the recorded echoes.
     pub fn is_echo(&self, space: &str, channel: &str, rkey: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.space == space && e.starboard_channel == channel && e.starboard_rkey == rkey)
+        self.entries.iter().filter(|e| e.space == space).any(|e| {
+            (e.starboard_channel == channel && e.starboard_rkey == rkey)
+                || e.left_behind.iter().any(|(c, r)| c == channel && r == rkey)
+        })
     }
 
     /// Removes the entry for a source message, returning it if present.
@@ -207,11 +212,18 @@ mod tests {
             starboard_rkey: "3n4star".into(),
             starboard_created_at: "2026-12-19T20:00:00Z".into(),
             count: 3,
+            left_behind: Vec::new(),
         };
         store.upsert(entry.clone()).unwrap();
         let echo = store.all()[0].clone();
         assert!(store.is_echo(&echo.space, &echo.starboard_channel, &echo.starboard_rkey));
         assert!(!store.is_echo(&echo.space, "elsewhere", &echo.starboard_rkey));
+        let mut moved = echo.clone();
+        moved.starboard_rkey = "3n4new".into();
+        moved.left_behind = vec![("old".into(), "3n4old".into())];
+        store.upsert(moved).unwrap();
+        assert!(store.is_echo(&echo.space, "old", "3n4old"));
+        store.upsert(echo).unwrap();
         let loaded = Store::load(&path).unwrap();
         assert_eq!(loaded.get("did:plc:space", &entry.source_uri), Some(&entry));
 
