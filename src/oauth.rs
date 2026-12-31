@@ -240,6 +240,14 @@ pub fn key_id(jwk: &jose_jwk::Jwk) -> String {
     jwk.prm.kid.clone().unwrap_or_default()
 }
 
+/// `clyde-` and eight hex digits, zero-padded.
+fn kid_from(x: &str, y: &str) -> String {
+    format!(
+        "clyde-{:08x}",
+        crc32fast::hash(format!("{x}{y}").as_bytes())
+    )
+}
+
 /// Writes a new P-256 private JWK to `path`, mode `0600`, refusing to
 /// overwrite. Returns the `kid`.
 pub fn keygen(path: &Path) -> Result<String> {
@@ -248,19 +256,9 @@ pub fn keygen(path: &Path) -> Result<String> {
     let key: jose_jwk::Key = jose_jwk::Key::from(&jose_jwk::crypto::Key::from(secret));
     // A kid from the public point, so it is stable and reveals nothing secret.
     let public = serde_json::to_value(&key)?;
-    let kid = format!(
-        "clyde-{}",
-        &format!(
-            "{:x}",
-            crc32fast::hash(
-                format!(
-                    "{}{}",
-                    public["x"].as_str().unwrap_or_default(),
-                    public["y"].as_str().unwrap_or_default()
-                )
-                .as_bytes()
-            )
-        )[..8]
+    let kid = kid_from(
+        public["x"].as_str().unwrap_or_default(),
+        public["y"].as_str().unwrap_or_default(),
     );
     let jwk = jose_jwk::Jwk {
         key,
@@ -1279,6 +1277,14 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_key_id_is_always_eight_digits() {
+        // About one hash in sixteen starts with a zero.
+        for n in 0..256 {
+            assert_eq!(kid_from(&n.to_string(), "y").len(), "clyde-".len() + 8);
+        }
     }
 
     #[test]
