@@ -3747,7 +3747,7 @@ async fn handle_reaction_role(
     }
 }
 
-/// Reads the source text of a starred message from cache, falling back to its record.
+/// Reads the source text of a starred message from cache, falling back to its channel.
 async fn starboard_source_text(
     bot: &Bot,
     target: &colibri::MessageTarget,
@@ -5223,7 +5223,10 @@ async fn run_space(cfg: Config, session: Session) -> Result<()> {
                         || !stored.triggers.is_empty(),
                 ),
             ] {
-                if used && !cfg.auth.allows(module) {
+                // Moderation can read messages for the starboard too.
+                let covered = module == clyde::oauth::Module::Starboard
+                    && cfg.auth.allows(clyde::oauth::Module::Moderation);
+                if used && !covered && !cfg.auth.allows(module) {
                     log(&format!(
                         "settings use the {} module, which is not in COLIBRI_BOT_OAUTH_MODULES",
                         module.name()
@@ -5403,7 +5406,7 @@ async fn run_space(cfg: Config, session: Session) -> Result<()> {
     }
     if let Some(channel) = &starboard_channel {
         log(&format!(
-            "starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold}))"
+            "starboard enabled at {channel} ({starboard_emoji} x{starboard_threshold})"
         ));
     }
     if !commands.is_empty() {

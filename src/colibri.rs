@@ -694,8 +694,7 @@ pub async fn message_text(
 
 /// Picks the target's text out of a `channel.listMessages` page. A missing,
 /// deleted or hidden message leaves its neighbours in the page, so both the
-/// author and the record key must match. They come from the URI, because a
-/// bridged message shows a profile other than the repo's.
+/// author and the record key must match. Keys are only unique per author.
 pub fn message_text_from_value(value: &Value, target: &MessageTarget) -> Option<String> {
     value["messages"].as_array()?.iter().find_map(|m| {
         let found = parse_message_uri(m["uri"].as_str()?)?;
@@ -1370,8 +1369,7 @@ mod tests {
             json!({
                 "uri": message_uri(channel, author, rkey),
                 "rkey": rkey,
-                // A bridged message shows another profile than the repo's.
-                "author": {"did": "did:plc:community"},
+                "author": {"did": author},
                 "text": text,
             })
         };
@@ -1405,9 +1403,10 @@ mod tests {
         };
         let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
         let target = parse_message_uri(&message_uri(channel, "did:plc:a", "3n4msg")).unwrap();
-        assert!(message_text(&reqwest::Client::new(), &session, &target)
+        let text = message_text(&reqwest::Client::new(), &session, &target)
             .await
-            .is_err());
+            .unwrap();
+        assert_eq!(text, "starred");
         assert!(seen.lock().unwrap().iter().any(|r| {
             r.path.contains("social.colibri.beta.channel.listMessages")
                 && r.query.contains("around=3n4msg")
