@@ -27,7 +27,13 @@ clyde automod         # run automod enforcement
 clyde jetstream       # announce livestreams and Bluesky feed posts
 clyde doctor          # check the setup; changes nothing, exits non-zero on a failure
 clyde avatar [FILE]   # draw the account's generated avatar to a PNG; changes nothing
-clyde set-avatar      # set the bot's profile picture to the Clyde logo</code></pre>
+clyde set-avatar      # set the bot's profile picture to the Clyde logo
+
+# OAuth sign-in (see Setup)
+clyde oauth-keygen    # make the client key
+clyde oauth-metadata  # print the client metadata to host
+clyde authorize       # sign in and save the session
+clyde logout          # revoke the session and delete it</code></pre>
 
 <h2 id="settings">settings</h2>
 <pre><code>clyde settings show

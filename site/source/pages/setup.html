@@ -38,6 +38,17 @@ cargo build --release</code></pre>
 </div>
 <p>The other variables are optional and listed in <a href="https://github.com/ewanc26/clyde/blob/main/.env.example"><code>.env.example</code></a>.</p>
 
+<h2 id="oauth">Optional: sign in with OAuth</h2>
+<p>Instead of a password, Clyde can sign in with OAuth and ask only for the permissions your modules need. It needs somewhere to host two files over HTTPS.</p>
+<ol>
+  <li>Set <code>COLIBRI_BOT_OAUTH_CLIENT_ID</code>, <code>COLIBRI_BOT_OAUTH_REDIRECT_URI</code> (same host) and <code>COLIBRI_BOT_OAUTH_MODULES</code>, leaving <code>COLIBRI_BOT_AUTH</code> unset.</li>
+  <li>Run <code>clyde oauth-keygen</code>, then <code>clyde oauth-metadata</code>.</li>
+  <li>Host that output at the client ID address, and <a href="https://github.com/ewanc26/clyde/blob/main/assets/callback.html"><code>assets/callback.html</code></a> at the redirect address.</li>
+  <li>Stop the bot, set <code>COLIBRI_BOT_AUTH=oauth</code>, run <code>clyde authorize</code> and paste the address you are sent to back into the terminal.</li>
+  <li>Run <code>clyde doctor</code>, start the bot, then remove <code>COLIBRI_BOT_PASSWORD</code>.</li>
+</ol>
+<p>The <a href="https://github.com/ewanc26/clyde#readme">README</a> lists the modules and has the details, including Docker.</p>
+
 <h2>3. Invite the bot to your space</h2>
 <ol>
   <li>In Colibri, create an invite link for your space.</li>
