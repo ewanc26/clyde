@@ -27,8 +27,8 @@ pub enum Decision {
     Remove,
 }
 
-/// Decides what to do when a source message has `count` stars. `existing_count`
-/// is its starboard entry's last written count and channel, if there is one, and
+/// Decides what to do when a source message has `count` stars. `existing` is
+/// its starboard entry's last written count and channel, if there is one, and
 /// `channel` is the starboard channel now set.
 pub fn decide(
     count: u64,
@@ -121,6 +121,13 @@ impl Store {
         self.save()
     }
 
+    /// Whether a message is one of the recorded echoes.
+    pub fn is_echo(&self, space: &str, channel: &str, rkey: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.space == space && e.starboard_channel == channel && e.starboard_rkey == rkey)
+    }
+
     /// Removes the entry for a source message, returning it if present.
     pub fn remove(&mut self, space: &str, source_uri: &str) -> Result<Option<Entry>> {
         let Some(index) = self
@@ -202,6 +209,9 @@ mod tests {
             count: 3,
         };
         store.upsert(entry.clone()).unwrap();
+        let echo = store.all()[0].clone();
+        assert!(store.is_echo(&echo.space, &echo.starboard_channel, &echo.starboard_rkey));
+        assert!(!store.is_echo(&echo.space, "elsewhere", &echo.starboard_rkey));
         let loaded = Store::load(&path).unwrap();
         assert_eq!(loaded.get("did:plc:space", &entry.source_uri), Some(&entry));
 
