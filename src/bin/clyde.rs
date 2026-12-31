@@ -1156,6 +1156,14 @@ async fn purge_command(
     if !channel.starts_with("at:space/") {
         bail!("channel must be a channel space-ref (at:space/...)");
     }
+    // The starboard may also read messages, so purge checks for itself.
+    if session
+        .modules
+        .as_ref()
+        .is_some_and(|modules| !modules.has(clyde::oauth::Module::Moderation))
+    {
+        bail!("purge needs the moderation module");
+    }
     let messages = colibri::list_messages(client, session, channel, limit).await?;
     let filter = purge::Filter { author, links_only };
     let selected = purge::select(&messages, &filter);
@@ -5202,6 +5210,10 @@ async fn run_space(cfg: Config, session: Session) -> Result<()> {
                 (
                     clyde::oauth::Module::Suggestions,
                     stored.suggestions_channel.is_some(),
+                ),
+                (
+                    clyde::oauth::Module::Starboard,
+                    stored.starboard_channel.is_some(),
                 ),
                 (
                     clyde::oauth::Module::Post,

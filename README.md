@@ -21,7 +21,7 @@ A general-purpose bot for Colibri Social: auto-roles, reaction roles, moderation
 - **Reminders and polls:** `!remind DURATION TEXT` (up to 30 days, 10 pending per member) mentions you in the channel when it is due; `!reminders` lists yours and `!remind cancel ID` cancels one. `!poll [DURATION] QUESTION | option | ...` posts 2 to 9 numbered reactions as public votes and, with a duration, posts the result when it ends.
 - **Birthdays:** `!birthday set MM-DD` saves your birthday (month and day only, no year) and `!birthday clear` removes it. On the day, Clyde posts in the space's `birthdayChannel` (set with `--birthday-channel`), in UTC. Birthdays are kept in a local file, `.clyde-birthdays.json`, and never in the bot's public repository. A 29 February birthday is wished on 28 February in years without one.
 - **Suggestions:** `!suggest TEXT` posts to the suggestions channel with 👍/👎 reactions, records a suggestion in the bot repo, and `clyde suggest list|show|decide` lets moderators set its status (`open`, `approved`, `denied`, `considered` or `implemented`).
-- **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts.
+- **Starboard:** when a message receives enough star reactions it is echoed into the starboard channel and updated or removed as stars change (and removed when the source message is deleted); channel, emoji and threshold are per-space settings and mappings persist across restarts. With OAuth, add the `starboard` module so starred messages the bot has not cached can be read.
 - **Moderation:** `warn`, `kick`, `ban`, `unban`, `softban` and `tempban`, with case records and `mod warns`, `mod removewarn`, `mod clearwarns`. Member notes (`mod notes`, `mod addnote`, `mod removenote`), `!report` to an optional reports channel, `mod purge` (hide messages by author and/or links) and `mod lockdown`/`mod unlockdown`.
 - **Automod:** word-list and message-rate spam checks. `automodAction` selects `log` (default), `hide`, `warn`, `kick` or `ban`.
 - **Logging:** split channels for messages, members (role changes, member updates, kicks/bans/unbans), joins/leaves and server changes (channels and roles) with the single log channel as fallback; optional every-message logging, message edits/deletes, ignore lists for channels/members and ignored prefixes.
@@ -74,7 +74,8 @@ key and session survive the container:
 
 1. Set the `COLIBRI_BOT_OAUTH_*` variables and modules in `.env`, leaving
    `COLIBRI_BOT_AUTH` unset. Modules: `core` is always on; add `post`,
-   `roles`, `greetings`, `moderation`, `lockdown`, `suggestions`, `avatar`
+   `roles`, `greetings`, `moderation`, `lockdown`, `suggestions`, `avatar`,
+   `starboard`
    for the features the space uses.
 2. `clyde oauth-keygen`
 3. `clyde oauth-metadata`, and host its output at

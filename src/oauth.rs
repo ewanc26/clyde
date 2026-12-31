@@ -17,6 +17,7 @@ pub enum Module {
     Lockdown,
     Suggestions,
     Avatar,
+    Starboard,
 }
 
 impl Module {
@@ -30,6 +31,7 @@ impl Module {
             Module::Lockdown => "lockdown",
             Module::Suggestions => "suggestions",
             Module::Avatar => "avatar",
+            Module::Starboard => "starboard",
         }
     }
     fn parse(name: &str) -> Result<Self> {
@@ -42,15 +44,16 @@ impl Module {
             "lockdown" => Module::Lockdown,
             "suggestions" => Module::Suggestions,
             "avatar" => Module::Avatar,
+            "starboard" => Module::Starboard,
             other => bail!(
-                "COLIBRI_BOT_OAUTH_MODULES: unknown module \"{other}\"; use core, post, roles, greetings, moderation, lockdown, suggestions or avatar"
+                "COLIBRI_BOT_OAUTH_MODULES: unknown module \"{other}\"; use core, post, roles, greetings, moderation, lockdown, suggestions, avatar or starboard"
             ),
         })
     }
 }
 
 /// The modules an operator listed, with implications resolved. `core` is
-/// always present; `greetings`, `moderation` and `suggestions` imply `post`.
+/// always present; `greetings`, `moderation`, `suggestions` and `starboard` imply `post`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Modules(BTreeSet<Module>);
 
@@ -66,6 +69,7 @@ impl Modules {
         if set.contains(&Module::Greetings)
             || set.contains(&Module::Moderation)
             || set.contains(&Module::Suggestions)
+            || set.contains(&Module::Starboard)
         {
             set.insert(Module::Post);
         }
@@ -122,6 +126,10 @@ impl Modules {
             }
             scopes.push("repo:uk.ewancroft.clyde.case".to_string());
             scopes.push("repo:uk.ewancroft.clyde.note".to_string());
+        }
+        // Moderation already asks for it, for purge.
+        if self.has(Module::Starboard) && !self.has(Module::Moderation) {
+            scopes.push(rpc(&format!("{beta}.channel.listMessages")));
         }
         if self.has(Module::Lockdown) {
             scopes.push(rpc(&format!("{beta}.channel.update")));
@@ -1161,15 +1169,32 @@ mod tests {
     }
 
     #[test]
+    fn starboard_alone_reads_messages_without_moderating() {
+        let scopes = |modules| settings(modules).modules.scopes("did:web:x#y", false);
+        let count = |modules, needle: &str| {
+            scopes(modules)
+                .iter()
+                .filter(|s| s.contains(needle))
+                .count()
+        };
+        assert!(settings("starboard").modules.has(Module::Post));
+        assert_eq!(count("starboard", "channel.listMessages"), 1);
+        assert_eq!(count("starboard,moderation", "channel.listMessages"), 1);
+        assert_eq!(count("post", "channel.listMessages"), 0);
+        assert_eq!(count("starboard", "community.ban"), 0);
+        assert_eq!(count("starboard", "community.kick"), 0);
+    }
+
+    #[test]
     fn every_call_and_collection_is_in_the_table() {
         // Source scan: every literal NSID in production code must be covered
         // by the full module set, or be a named exemption.
-        let full = settings("post,roles,greetings,moderation,lockdown,suggestions,avatar")
-            .modules
-            .scopes(crate::colibri::DEFAULT_APPVIEW_DID, true)
-            .join(" ");
+        let full =
+            settings("post,roles,greetings,moderation,lockdown,suggestions,avatar,starboard")
+                .modules
+                .scopes(crate::colibri::DEFAULT_APPVIEW_DID, true)
+                .join(" ");
         let exemptions = [
-            "com.atproto.sync.getRecord", // #105, broken in both modes
             "com.atproto.repo.getRecord", // repo reads; repo: scopes govern writes
             "com.atproto.repo.listRecords",
             "com.atproto.repo.putRecord", // governed by collection, checked below

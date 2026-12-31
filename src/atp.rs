@@ -964,6 +964,8 @@ pub(crate) mod test_support {
     #[derive(Debug, Clone)]
     pub struct Seen {
         pub path: String,
+        /// The query string, without the `?`.
+        pub query: String,
         pub auth: String,
         pub proxy: Option<String>,
         pub content_type: Option<String>,
@@ -1005,10 +1007,13 @@ pub(crate) mod test_support {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (b, log) = (b.clone(), log.clone());
                 tokio::spawn(async move {
-                    let (path, headers, body_len) = read_request(&mut stream).await;
+                    let (target, headers, body_len) = read_request_target(&mut stream).await;
+                    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                    let (path, query) = (path.to_string(), query.to_string());
                     let auth = headers.get("authorization").cloned().unwrap_or_default();
                     log.lock().unwrap().push(Seen {
                         path: path.clone(),
+                        query,
                         auth: auth.clone(),
                         proxy: headers.get("atproto-proxy").cloned(),
                         content_type: headers.get("content-type").cloned(),

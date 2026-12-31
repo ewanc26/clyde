@@ -163,6 +163,7 @@ stands for `rpc:<nsid>?aud=AUD`.
 | `lockdown` | `channel.update` |
 | `suggestions` (implies `post`) | `repo:uk.ewancroft.clyde.suggestion?action=create&action=update` |
 | `avatar` | `repo:social.colibri.beta.actor.profile?action=create&action=update`; `blob:image/png` |
+| `starboard` (implies `post`) | `channel.listMessages` (reads a starred message the bot has not cached) |
 
 - **All module gating applies only with `COLIBRI_BOT_AUTH=oauth`.** Password
   mode ignores modules and behaves as it does now. `oauth-metadata` is the
@@ -184,9 +185,8 @@ stands for `rpc:<nsid>?aud=AUD`.
 - Changing modules means republishing the metadata and running `authorize` again.
 - With several spaces, list the union.
 - Each collection is named: `repo:` has no partial wildcard.
-- No `com.atproto.sync.getRecord` scope. Clyde's proxied call to it does not work
-  in either mode ([#105](https://github.com/ewanc26/clyde/issues/105)) and should
-  be fixed separately.
+- Without `starboard` (or `moderation`), the starboard only echoes messages the
+  bot has cached.
 - Colibri publishes permission sets, but the ones covering these calls grant much
   more (`permissionAccount`, the only set with `applyWrites`, includes account
   deletion), so this asks for single methods.
@@ -300,7 +300,7 @@ Tests use local fake servers, as #104 does. None touches a real space.
 
 | PR | Base | Contents | Tests |
 | --- | --- | --- | --- |
-| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password and cannot sign in yet; bad combinations fail; each module's scope string, with `%23`; the metadata has every field shown above; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list (`com.atproto.sync.getRecord`); also adds `.clyde-oauth-*` to `.gitignore`. Until PR 4, `oauth` is an error at sign-in, so it cannot fall back to the password |
+| 1 | `main`, can start now | Settings, module table, `oauth-keygen`, `oauth-metadata` | Password stays default; `oauth` needs no password and cannot sign in yet; bad combinations fail; each module's scope string, with `%23`; the metadata has every field shown above; a feeds-only set has no moderation scope; **every call that needs a scope and every written collection is in the table**, with a named exemption list; also adds `.clyde-oauth-*` to `.gitignore`. Until PR 4, `oauth` is an error at sign-in, so it cannot fall back to the password |
 | 2 | PR 1 and #104 | Session store, lock, HTTP client | `0600`; an interrupted write leaves the old file; several tasks on one thread do not deadlock; `logout` during a refresh stays signed out; two processes with an expired token send one refresh; headers survive; a refresh with a reduced `scope` is saved, then reported; a rejected, unexpired token is refreshed once |
 | 3 | PR 2 | `authorize`, `logout` | PAR carries DPoP and a client assertion; nonce retry; wrong `sub`, `state` or `iss` fails; missing or partial `scope` fails; a failed `authorize` leaves the old session; revoke answering `200`, `204` and an error |
 | 4 | PR 3 | Use in every command, `doctor`, README (including `-v clyde-data:/data` on the Docker `doctor` command) and `.env.example` | Proxied query and procedure, blob upload and events token through the OAuth session; refresh and resend; a dead session never reaches `createSession`; password mode behaves as before without modules; a fatal session error exits a multi-space process |
