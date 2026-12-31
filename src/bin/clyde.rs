@@ -3865,21 +3865,15 @@ async fn handle_starboard_reaction(
                             return;
                         }
                     }
-                    // The old echo goes last, and only once its replacement is
+                    // Old echoes go last, and only once their replacement is
                     // known to exist, so a move never leaves none.
-                    if let Some(old) = existing {
-                        if !posted.confirmed {
-                            log(&format!(
-                                "no reply when moving {uri}, so the old echo {} in {} is kept",
-                                old.starboard_rkey, old.starboard_channel
-                            ));
-                        } else if delete_old_echo(bot, &old).await {
-                            let mut done = entry;
-                            done.left_behind.pop();
-                            if let Err(e) = bot.starboard.upsert(done) {
-                                log(&format!("could not save starboard entry for {uri}: {e}"));
-                            }
-                        }
+                    if posted.confirmed {
+                        delete_left_behind(bot, entry).await;
+                    } else if let Some(old) = existing {
+                        log(&format!(
+                            "no reply when moving {uri}, so the old echo {} in {} is kept",
+                            old.starboard_rkey, old.starboard_channel
+                        ));
                     }
                 }
             }
@@ -3911,13 +3905,14 @@ async fn handle_starboard_reaction(
                 Ok(Write::Applied) => {
                     let mut updated = entry;
                     updated.count = count;
-                    match bot.starboard.upsert(updated) {
+                    match bot.starboard.upsert(updated.clone()) {
                         Ok(()) => log(&format!(
                             "starboard entry updated for {uri} ({count} {})",
                             bot.starboard_emoji
                         )),
                         Err(e) => log(&format!("could not save starboard entry for {uri}: {e}")),
                     }
+                    delete_left_behind(bot, updated).await;
                 }
                 Ok(Write::DryRun) => log(&format!(
                     "[dry run] would update the starboard entry for {uri} ({count} {})",
@@ -3937,30 +3932,37 @@ async fn handle_starboard_reaction(
     }
 }
 
-/// Deletes an echo already replaced in another starboard channel.
-async fn delete_old_echo(bot: &Bot, old: &starboard::Entry) -> bool {
-    match colibri::delete_message(
-        &bot.client,
-        &bot.session,
-        &old.starboard_channel,
-        &old.starboard_rkey,
-    )
-    .await
-    {
-        Ok(_) => true,
-        Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => true,
-        Err(e) => {
-            log(&format!(
-                "could not delete the old echo {} in {}: {e}",
-                old.starboard_rkey, old.starboard_channel
-            ));
-            false
+/// Deletes the echoes that moves left behind, keeping any that fail so a later
+/// update can retry them.
+async fn delete_left_behind(bot: &mut Bot, mut entry: starboard::Entry) {
+    if entry.left_behind.is_empty() {
+        return;
+    }
+    let mut kept = Vec::new();
+    for (channel, rkey) in std::mem::take(&mut entry.left_behind) {
+        match colibri::delete_message(&bot.client, &bot.session, &channel, &rkey).await {
+            Ok(Write::Applied) => {}
+            Ok(Write::DryRun) => kept.push((channel, rkey)),
+            Err(e) if clyde::atp::has_code(&e, "RecordNotFound") => {}
+            Err(e) => {
+                log(&format!(
+                    "could not delete the old echo {rkey} in {channel}: {e}"
+                ));
+                kept.push((channel, rkey));
+            }
         }
+    }
+    entry.left_behind = kept;
+    let uri = entry.source_uri.clone();
+    if let Err(e) = bot.starboard.upsert(entry) {
+        log(&format!("could not save starboard entry for {uri}: {e}"));
     }
 }
 
 /// Deletes the echoed message and drops its persistent mapping.
 async fn remove_starboard_entry(bot: &mut Bot, entry: starboard::Entry, reason: &str) {
+    // The entry goes below, so this is the last try; failures are logged.
+    delete_left_behind(bot, entry.clone()).await;
     match colibri::delete_message(
         &bot.client,
         &bot.session,
