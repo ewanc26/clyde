@@ -180,8 +180,7 @@ fn module_for(nsid: &str) -> Option<crate::oauth::Module> {
     Some(match nsid {
         "social.colibri.beta.polyfill.applyWrites" => Module::Post,
         "social.colibri.beta.community.setMemberRoles" => Module::Roles,
-        "social.colibri.beta.channel.listMessages"
-        | "social.colibri.beta.community.kick"
+        "social.colibri.beta.community.kick"
         | "social.colibri.beta.community.ban"
         | "social.colibri.beta.community.unban"
         | "social.colibri.beta.community.applyLabel" => Module::Moderation,
@@ -197,6 +196,16 @@ fn check_module(s: &Session, nsid: &str) -> Result<()> {
                 "{nsid} needs the {} module; add it to COLIBRI_BOT_OAUTH_MODULES, republish the metadata and run `clyde authorize` again",
                 module.name()
             );
+        }
+    }
+    // listMessages is supplied by moderation (purge) or starboard.
+    if nsid == "social.colibri.beta.channel.listMessages" {
+        if let Some(modules) = &s.modules {
+            if !modules.has(crate::oauth::Module::Moderation)
+                && !modules.has(crate::oauth::Module::Starboard)
+            {
+                bail!("{nsid} needs the moderation or starboard module; add it to COLIBRI_BOT_OAUTH_MODULES, republish the metadata and run `clyde authorize` again");
+            }
         }
     }
     // listModerationLog is supplied by greetings or moderation.
@@ -661,27 +670,40 @@ pub fn reaction_count_from_value(value: &Value, emoji: &str) -> u64 {
         .sum()
 }
 
-/// Reads the text of a message record, for when the bot did not see the message itself.
+/// Reads a message's text from its channel, for when the bot did not see it.
 pub async fn message_text(
     http: &reqwest::Client,
     s: &Session,
     target: &MessageTarget,
 ) -> Result<String> {
-    let reply = appview_get(
+    // `around` centres the page on the record key.
+    let page = appview_get(
         http,
         s,
-        "com.atproto.sync.getRecord",
+        "social.colibri.beta.channel.listMessages",
         &[
-            ("repo", target.author.clone()),
-            ("collection", MESSAGE_COLLECTION.to_string()),
-            ("rkey", target.rkey.clone()),
+            ("channel", target.channel.clone()),
+            ("around", target.rkey.clone()),
+            ("limit", "10".to_string()),
         ],
     )
     .await?;
-    reply["value"]["text"]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| anyhow!("message {} has no text", target.uri))
+    message_text_from_value(&page, target)
+        .ok_or_else(|| anyhow!("the AppView did not return message {}", target.uri))
+}
+
+/// Picks the target's text out of a `channel.listMessages` page. A missing,
+/// deleted or hidden message leaves its neighbours in the page, so both the
+/// author and the record key must match. They come from the URI, because a
+/// bridged message shows a profile other than the repo's.
+pub fn message_text_from_value(value: &Value, target: &MessageTarget) -> Option<String> {
+    value["messages"].as_array()?.iter().find_map(|m| {
+        let found = parse_message_uri(m["uri"].as_str()?)?;
+        if found.author != target.author || found.rkey != target.rkey {
+            return None;
+        }
+        m["text"].as_str().map(str::to_string)
+    })
 }
 
 /// Edits one of clyde's own messages. Honours the dry-run flag.
@@ -1069,6 +1091,7 @@ pub async fn events_token(http: &reqwest::Client, s: &Session) -> Result<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::Duration;
     use tokio::net::TcpListener;
 
@@ -1337,6 +1360,59 @@ mod tests {
                 .any(|r| r.path.contains("setMemberRoles")),
             "a live session must reach the server"
         );
+    }
+
+    #[test]
+    fn message_text_takes_only_the_target_from_the_page() {
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let target = parse_message_uri(&message_uri(channel, "did:plc:a", "3n4msg")).unwrap();
+        let view = |author: &str, rkey: &str, text: &str| {
+            json!({
+                "uri": message_uri(channel, author, rkey),
+                "rkey": rkey,
+                // A bridged message shows another profile than the repo's.
+                "author": {"did": "did:plc:community"},
+                "text": text,
+            })
+        };
+        let neighbours = [
+            view("did:plc:a", "3n4new", "newer"),
+            view("did:plc:b", "3n4msg", "same key, other author"),
+        ];
+        let without = json!({ "messages": neighbours });
+        assert_eq!(message_text_from_value(&without, &target), None);
+        let with = json!({"messages": [
+            neighbours[0],
+            neighbours[1],
+            view("did:plc:a", "3n4msg", "wanted"),
+        ]});
+        assert_eq!(
+            message_text_from_value(&with, &target).as_deref(),
+            Some("wanted")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_uncached_message_is_read_from_its_channel() {
+        let (base, seen) = crate::atp::test_support::fake_pds().await;
+        let session = Session {
+            client: Some(crate::atp::test_support::signed_in(&base).await),
+            did: "did:plc:bot".into(),
+            pds: base,
+            appview_did: DEFAULT_APPVIEW_DID.into(),
+            dry_run: false,
+            modules: None,
+        };
+        let channel = "at:space/did:plc:s/social.colibri.beta.channel.text/3n4a";
+        let target = parse_message_uri(&message_uri(channel, "did:plc:a", "3n4msg")).unwrap();
+        assert!(message_text(&reqwest::Client::new(), &session, &target)
+            .await
+            .is_err());
+        assert!(seen.lock().unwrap().iter().any(|r| {
+            r.path.contains("social.colibri.beta.channel.listMessages")
+                && r.query.contains("around=3n4msg")
+                && r.query.contains("channel=at%3Aspace%2F")
+        }));
     }
 }
 
