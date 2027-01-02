@@ -1,0 +1,14 @@
+{
+	// Clyde's website is the static files in site/public/, built from
+	// site/source/ by build.py. The bot itself is not this Worker: it
+	// runs elsewhere and holds its own credentials, none of which are
+	// needed to serve the site. Workers Builds deploys this config
+	// from main; clyde.croft.click is attached as a custom domain.
+	"name": "clyde",
+	"compatibility_date": "2026-12-08",
+	"workers_dev": true,
+	"assets": {
+		"directory": "./public",
+		"not_found_handling": "404-page"
+	}
+}
