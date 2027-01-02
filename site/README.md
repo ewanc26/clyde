@@ -13,7 +13,8 @@ site/
       favicon.svg         the browser tab icon (same mark as the logo)
       apple-touch-icon.png  180×180 home-screen icon
       og.png              1200×630 link-preview image
-    _headers              Cloudflare Pages response headers (strict CSP)
+    _headers              Cloudflare response headers (strict CSP)
+  wrangler.jsonc          the static-assets Worker config
     *.html                built pages; don't edit these by hand
   source/
     build.py              wraps each page in the shared header and footer
@@ -60,13 +61,9 @@ CLYDE_SITE_URL=https://your-domain.example python3 site/source/build.py
 
 ## Deploying
 
-The site is served by a static-assets Cloudflare Worker named `clyde`, with the custom domain `clyde.croft.click`. Deploy by hand from the repository root with the Cloudflare CLI (`npm install --global cf`):
+The site is served by a static-assets Cloudflare Worker named `clyde`, with the custom domain `clyde.croft.click`. Cloudflare Workers Builds deploys it automatically from `main`: it runs `python3 site/source/build.py`, then `npx wrangler deploy --config site/wrangler.jsonc`. The bot itself is not this Worker and no bot credentials are involved in serving the site.
 
-```sh
-cf deploy site/public
-```
-
-Cloudflare serves `404.html` for missing pages, applies `_headers`, and redirects `page.html` to `/page`. The deploy writes build output to `.cloudflare/`, which is ignored by git. Deploys are not automatic: run the command after merging site changes.
+Cloudflare serves `404.html` for missing pages, applies `_headers`, and redirects `page.html` to `/page`.
 
 ## Checks before publishing
 
